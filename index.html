@@ -1,0 +1,804 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>비개발자를 위한 클로드코드 입문</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+
+    :root {
+      --primary: #6c47ff;
+      --primary-light: #8b6bff;
+      --accent: #ff6b35;
+      --bg: #0d0d1a;
+      --surface: #16162a;
+      --surface2: #1e1e35;
+      --text: #f0f0f8;
+      --text-muted: #9090b0;
+      --border: #2a2a45;
+    }
+
+    body {
+      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+    }
+
+    /* ── Nav ── */
+    nav {
+      position: fixed;
+      top: 0; left: 0; right: 0;
+      z-index: 100;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 1rem 2rem;
+      background: rgba(13, 13, 26, 0.85);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .nav-logo {
+      font-weight: 700;
+      font-size: 1.1rem;
+      color: var(--primary-light);
+      letter-spacing: -0.5px;
+    }
+
+    .nav-cta {
+      background: var(--primary);
+      color: #fff;
+      border: none;
+      padding: 0.5rem 1.25rem;
+      border-radius: 8px;
+      font-size: 0.9rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.2s, transform 0.1s;
+    }
+
+    .nav-cta:hover { background: var(--primary-light); transform: translateY(-1px); }
+
+    /* ── Hero ── */
+    .hero {
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 6rem 1.5rem 4rem;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .hero-glow {
+      position: absolute;
+      width: 600px; height: 600px;
+      border-radius: 50%;
+      background: radial-gradient(circle, rgba(108,71,255,0.18) 0%, transparent 70%);
+      top: 50%; left: 50%;
+      transform: translate(-50%, -50%);
+      pointer-events: none;
+    }
+
+    .badge {
+      display: inline-block;
+      background: rgba(108,71,255,0.15);
+      border: 1px solid rgba(108,71,255,0.4);
+      color: var(--primary-light);
+      padding: 0.35rem 1rem;
+      border-radius: 999px;
+      font-size: 0.82rem;
+      font-weight: 600;
+      letter-spacing: 0.5px;
+      margin-bottom: 1.5rem;
+    }
+
+    .hero h1 {
+      font-size: clamp(2rem, 5vw, 3.6rem);
+      font-weight: 800;
+      line-height: 1.2;
+      letter-spacing: -1px;
+      margin-bottom: 1.25rem;
+    }
+
+    .hero h1 span {
+      background: linear-gradient(135deg, #6c47ff, #c084fc, #ff6b35);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      background-clip: text;
+    }
+
+    .hero-sub {
+      font-size: 1.15rem;
+      color: var(--text-muted);
+      max-width: 540px;
+      margin: 0 auto 2.5rem;
+    }
+
+    .hero-actions {
+      display: flex;
+      gap: 1rem;
+      justify-content: center;
+      flex-wrap: wrap;
+    }
+
+    .btn-primary {
+      background: linear-gradient(135deg, var(--primary), var(--primary-light));
+      color: #fff;
+      border: none;
+      padding: 0.9rem 2rem;
+      border-radius: 12px;
+      font-size: 1rem;
+      font-weight: 700;
+      cursor: pointer;
+      transition: opacity 0.2s, transform 0.15s, box-shadow 0.2s;
+      box-shadow: 0 4px 20px rgba(108,71,255,0.35);
+    }
+
+    .btn-primary:hover { opacity: 0.9; transform: translateY(-2px); box-shadow: 0 8px 30px rgba(108,71,255,0.45); }
+
+    .btn-outline {
+      background: transparent;
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 0.9rem 2rem;
+      border-radius: 12px;
+      font-size: 1rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: border-color 0.2s, background 0.2s;
+    }
+
+    .btn-outline:hover { border-color: var(--primary); background: rgba(108,71,255,0.08); }
+
+    .hero-stats {
+      display: flex;
+      gap: 2.5rem;
+      justify-content: center;
+      flex-wrap: wrap;
+      margin-top: 3.5rem;
+    }
+
+    .stat { text-align: center; }
+    .stat-num { font-size: 1.8rem; font-weight: 800; color: var(--primary-light); }
+    .stat-label { font-size: 0.82rem; color: var(--text-muted); margin-top: 0.2rem; }
+
+    /* ── Section common ── */
+    section { padding: 5rem 1.5rem; }
+
+    .section-label {
+      text-align: center;
+      font-size: 0.8rem;
+      font-weight: 700;
+      letter-spacing: 2px;
+      text-transform: uppercase;
+      color: var(--primary-light);
+      margin-bottom: 0.75rem;
+    }
+
+    .section-title {
+      text-align: center;
+      font-size: clamp(1.6rem, 3.5vw, 2.4rem);
+      font-weight: 800;
+      letter-spacing: -0.5px;
+      margin-bottom: 0.75rem;
+    }
+
+    .section-desc {
+      text-align: center;
+      color: var(--text-muted);
+      max-width: 520px;
+      margin: 0 auto 3rem;
+    }
+
+    /* ── For whom ── */
+    .for-whom { background: var(--surface); }
+
+    .cards {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 1.25rem;
+      max-width: 960px;
+      margin: 0 auto;
+    }
+
+    .card {
+      background: var(--surface2);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 1.75rem;
+      transition: border-color 0.2s, transform 0.2s;
+    }
+
+    .card:hover { border-color: var(--primary); transform: translateY(-4px); }
+
+    .card-icon {
+      font-size: 2rem;
+      margin-bottom: 0.75rem;
+    }
+
+    .card h3 {
+      font-size: 1rem;
+      font-weight: 700;
+      margin-bottom: 0.5rem;
+    }
+
+    .card p { font-size: 0.88rem; color: var(--text-muted); }
+
+    /* ── Curriculum ── */
+    .curriculum { background: var(--bg); }
+
+    .curr-list {
+      max-width: 680px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 0;
+    }
+
+    .curr-item {
+      display: flex;
+      align-items: flex-start;
+      gap: 1rem;
+      padding: 1.25rem 0;
+      border-bottom: 1px solid var(--border);
+      cursor: pointer;
+    }
+
+    .curr-item:last-child { border-bottom: none; }
+
+    .curr-num {
+      min-width: 2rem;
+      height: 2rem;
+      border-radius: 8px;
+      background: rgba(108,71,255,0.15);
+      border: 1px solid rgba(108,71,255,0.3);
+      color: var(--primary-light);
+      font-size: 0.82rem;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .curr-body { flex: 1; }
+
+    .curr-title {
+      font-weight: 700;
+      font-size: 0.98rem;
+      margin-bottom: 0.25rem;
+    }
+
+    .curr-desc { font-size: 0.84rem; color: var(--text-muted); }
+
+    .curr-duration {
+      font-size: 0.78rem;
+      color: var(--text-muted);
+      white-space: nowrap;
+      margin-top: 0.1rem;
+    }
+
+    /* ── Features ── */
+    .features { background: var(--surface); }
+
+    .feature-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 1.25rem;
+      max-width: 960px;
+      margin: 0 auto;
+    }
+
+    .feature-card {
+      background: var(--surface2);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 1.75rem;
+      display: flex;
+      gap: 1rem;
+      align-items: flex-start;
+      transition: border-color 0.2s;
+    }
+
+    .feature-card:hover { border-color: rgba(108,71,255,0.5); }
+
+    .feature-icon {
+      font-size: 1.6rem;
+      min-width: 2.4rem;
+    }
+
+    .feature-card h3 { font-size: 0.98rem; font-weight: 700; margin-bottom: 0.35rem; }
+    .feature-card p { font-size: 0.85rem; color: var(--text-muted); }
+
+    /* ── Testimonials ── */
+    .testimonials { background: var(--bg); }
+
+    .testi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 1.25rem;
+      max-width: 960px;
+      margin: 0 auto;
+    }
+
+    .testi-card {
+      background: var(--surface2);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 1.75rem;
+    }
+
+    .testi-text {
+      font-size: 0.9rem;
+      color: var(--text-muted);
+      margin-bottom: 1.25rem;
+      line-height: 1.7;
+    }
+
+    .testi-author {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+    }
+
+    .testi-avatar {
+      width: 2.2rem; height: 2.2rem;
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 1rem;
+      background: rgba(108,71,255,0.2);
+    }
+
+    .testi-name { font-weight: 700; font-size: 0.88rem; }
+    .testi-role { font-size: 0.78rem; color: var(--text-muted); }
+
+    .stars { color: #f5c518; font-size: 0.85rem; margin-bottom: 0.75rem; }
+
+    /* ── Pricing ── */
+    .pricing { background: var(--surface); }
+
+    .pricing-box {
+      max-width: 440px;
+      margin: 0 auto;
+      background: var(--surface2);
+      border: 1px solid rgba(108,71,255,0.4);
+      border-radius: 24px;
+      padding: 2.5rem;
+      text-align: center;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .pricing-box::before {
+      content: '';
+      position: absolute;
+      top: 0; left: 0; right: 0;
+      height: 3px;
+      background: linear-gradient(90deg, #6c47ff, #c084fc, #ff6b35);
+    }
+
+    .pricing-label {
+      display: inline-block;
+      background: rgba(255,107,53,0.15);
+      border: 1px solid rgba(255,107,53,0.4);
+      color: var(--accent);
+      padding: 0.25rem 0.75rem;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 700;
+      margin-bottom: 1.25rem;
+    }
+
+    .pricing-price {
+      font-size: 3rem;
+      font-weight: 800;
+      letter-spacing: -2px;
+      color: var(--text);
+      margin-bottom: 0.25rem;
+    }
+
+    .pricing-price span { font-size: 1.2rem; color: var(--text-muted); font-weight: 400; vertical-align: super; }
+
+    .pricing-period { font-size: 0.85rem; color: var(--text-muted); margin-bottom: 2rem; }
+
+    .pricing-features {
+      list-style: none;
+      text-align: left;
+      margin-bottom: 2rem;
+    }
+
+    .pricing-features li {
+      font-size: 0.9rem;
+      padding: 0.5rem 0;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      gap: 0.6rem;
+      color: var(--text-muted);
+    }
+
+    .pricing-features li:last-child { border-bottom: none; }
+
+    .pricing-features .check { color: #22d87a; font-size: 1rem; }
+
+    .pricing-cta {
+      width: 100%;
+      background: linear-gradient(135deg, var(--primary), var(--primary-light));
+      color: #fff;
+      border: none;
+      padding: 1rem;
+      border-radius: 12px;
+      font-size: 1rem;
+      font-weight: 700;
+      cursor: pointer;
+      transition: opacity 0.2s, transform 0.15s;
+      box-shadow: 0 4px 20px rgba(108,71,255,0.35);
+    }
+
+    .pricing-cta:hover { opacity: 0.9; transform: translateY(-2px); }
+
+    /* ── CTA Banner ── */
+    .cta-banner {
+      background: linear-gradient(135deg, rgba(108,71,255,0.15), rgba(192,132,252,0.1));
+      border-top: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+      padding: 5rem 1.5rem;
+      text-align: center;
+    }
+
+    .cta-banner h2 {
+      font-size: clamp(1.6rem, 3.5vw, 2.4rem);
+      font-weight: 800;
+      margin-bottom: 1rem;
+      letter-spacing: -0.5px;
+    }
+
+    .cta-banner p { color: var(--text-muted); margin-bottom: 2rem; }
+
+    /* ── Footer ── */
+    footer {
+      text-align: center;
+      padding: 2rem;
+      font-size: 0.82rem;
+      color: var(--text-muted);
+      border-top: 1px solid var(--border);
+    }
+
+    /* ── Scroll reveal ── */
+    .reveal {
+      opacity: 0;
+      transform: translateY(24px);
+      transition: opacity 0.6s ease, transform 0.6s ease;
+    }
+
+    .reveal.visible { opacity: 1; transform: translateY(0); }
+
+    /* ── Responsive ── */
+    @media (max-width: 600px) {
+      nav { padding: 0.75rem 1rem; }
+      .hero-stats { gap: 1.5rem; }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Nav -->
+  <nav>
+    <div class="nav-logo">Claude Code 입문</div>
+    <button class="nav-cta" onclick="scrollToSection('pricing')">수강 신청</button>
+  </nav>
+
+  <!-- Hero -->
+  <section class="hero">
+    <div class="hero-glow"></div>
+    <div style="position:relative; z-index:1; max-width: 720px;">
+      <div class="badge">코딩 경험 ZERO도 OK</div>
+      <h1>비개발자를 위한<br /><span>클로드코드 입문</span></h1>
+      <p class="hero-sub">
+        AI 시대, 코드를 몰라도 원하는 것을 만들 수 있습니다.
+        클로드코드와 함께라면 아이디어가 곧 현실이 됩니다.
+      </p>
+      <div class="hero-actions">
+        <button class="btn-primary" onclick="scrollToSection('pricing')">지금 시작하기</button>
+        <button class="btn-outline" onclick="scrollToSection('curriculum')">커리큘럼 보기</button>
+      </div>
+      <div class="hero-stats">
+        <div class="stat">
+          <div class="stat-num" data-target="1200">0</div>
+          <div class="stat-label">수강생</div>
+        </div>
+        <div class="stat">
+          <div class="stat-num" data-target="98">0</div>
+          <div class="stat-label">만족도 %</div>
+        </div>
+        <div class="stat">
+          <div class="stat-num" data-target="8">0</div>
+          <div class="stat-label">강의 시간</div>
+        </div>
+        <div class="stat">
+          <div class="stat-num" data-target="12">0</div>
+          <div class="stat-label">실습 프로젝트</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- For whom -->
+  <section class="for-whom">
+    <div class="section-label">이런 분께 추천해요</div>
+    <h2 class="section-title">코딩을 몰라도 괜찮아요</h2>
+    <p class="section-desc">기획자, 마케터, 디자이너, 창업가 — 누구든 AI로 원하는 것을 만들 수 있습니다.</p>
+    <div class="cards">
+      <div class="card reveal">
+        <div class="card-icon">💼</div>
+        <h3>직장인 & 기획자</h3>
+        <p>반복 업무를 자동화하고 업무 효율을 10배 높이고 싶은 분</p>
+      </div>
+      <div class="card reveal">
+        <div class="card-icon">🚀</div>
+        <h3>스타트업 창업가</h3>
+        <p>개발자 없이 MVP를 빠르게 만들어 아이디어를 검증하고 싶은 분</p>
+      </div>
+      <div class="card reveal">
+        <div class="card-icon">🎨</div>
+        <h3>디자이너 & 크리에이터</h3>
+        <p>디자인을 실제 동작하는 웹/앱으로 직접 구현하고 싶은 분</p>
+      </div>
+      <div class="card reveal">
+        <div class="card-icon">📚</div>
+        <h3>학생 & 취준생</h3>
+        <p>포트폴리오를 빠르게 완성하고 AI 활용 역량을 키우고 싶은 분</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- Curriculum -->
+  <section class="curriculum" id="curriculum">
+    <div class="section-label">커리큘럼</div>
+    <h2 class="section-title">무엇을 배우나요?</h2>
+    <p class="section-desc">처음부터 차근차근, 실습 중심으로 진행합니다.</p>
+    <div class="curr-list">
+      <div class="curr-item reveal">
+        <div class="curr-num">01</div>
+        <div class="curr-body">
+          <div class="curr-title">클로드코드란 무엇인가?</div>
+          <div class="curr-desc">AI 코딩 어시스턴트의 개념과 가능성, 설치 및 환경 설정</div>
+        </div>
+        <div class="curr-duration">40분</div>
+      </div>
+      <div class="curr-item reveal">
+        <div class="curr-num">02</div>
+        <div class="curr-body">
+          <div class="curr-title">첫 번째 명령: 대화하듯 코드 만들기</div>
+          <div class="curr-desc">자연어로 원하는 것을 설명하고 결과물 받아보기</div>
+        </div>
+        <div class="curr-duration">50분</div>
+      </div>
+      <div class="curr-item reveal">
+        <div class="curr-num">03</div>
+        <div class="curr-body">
+          <div class="curr-title">웹페이지 만들기 실습</div>
+          <div class="curr-desc">HTML/CSS 없이 나만의 소개 페이지 30분 만에 완성하기</div>
+        </div>
+        <div class="curr-duration">60분</div>
+      </div>
+      <div class="curr-item reveal">
+        <div class="curr-num">04</div>
+        <div class="curr-body">
+          <div class="curr-title">업무 자동화 스크립트 작성</div>
+          <div class="curr-desc">엑셀 데이터 처리, 파일 정리, 보고서 자동 생성</div>
+        </div>
+        <div class="curr-duration">70분</div>
+      </div>
+      <div class="curr-item reveal">
+        <div class="curr-num">05</div>
+        <div class="curr-body">
+          <div class="curr-title">나만의 챗봇 만들기</div>
+          <div class="curr-desc">Claude API를 활용한 간단한 FAQ 챗봇 구축</div>
+        </div>
+        <div class="curr-duration">80분</div>
+      </div>
+      <div class="curr-item reveal">
+        <div class="curr-num">06</div>
+        <div class="curr-body">
+          <div class="curr-title">실전 미니 프로젝트</div>
+          <div class="curr-desc">배운 내용을 종합해 나만의 프로젝트 완성 & 배포</div>
+        </div>
+        <div class="curr-duration">90분</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Features -->
+  <section class="features">
+    <div class="section-label">강의 특징</div>
+    <h2 class="section-title">저희 강의가 특별한 이유</h2>
+    <p class="section-desc">이론보다 실습, 설명보다 경험을 중심으로 설계했습니다.</p>
+    <div class="feature-grid">
+      <div class="feature-card reveal">
+        <div class="feature-icon">🧩</div>
+        <div>
+          <h3>비개발자 눈높이 설명</h3>
+          <p>전문 용어 없이 누구나 이해할 수 있는 언어로 설명합니다.</p>
+        </div>
+      </div>
+      <div class="feature-card reveal">
+        <div class="feature-icon">🔨</div>
+        <div>
+          <h3>100% 실습 중심</h3>
+          <p>모든 개념은 즉시 실습으로 연결됩니다. 보고 따라하면 완성됩니다.</p>
+        </div>
+      </div>
+      <div class="feature-card reveal">
+        <div class="feature-icon">♾️</div>
+        <div>
+          <h3>평생 소장 & 업데이트</h3>
+          <p>한 번 구매로 모든 업데이트 강의를 무료로 받아볼 수 있습니다.</p>
+        </div>
+      </div>
+      <div class="feature-card reveal">
+        <div class="feature-icon">💬</div>
+        <div>
+          <h3>전용 커뮤니티 제공</h3>
+          <p>수강생 전용 Discord에서 질문하고 함께 성장하세요.</p>
+        </div>
+      </div>
+      <div class="feature-card reveal">
+        <div class="feature-icon">📱</div>
+        <div>
+          <h3>모바일 & PC 수강 가능</h3>
+          <p>언제 어디서나 원하는 기기로 편하게 학습하세요.</p>
+        </div>
+      </div>
+      <div class="feature-card reveal">
+        <div class="feature-icon">🎯</div>
+        <div>
+          <h3>결과물이 있는 강의</h3>
+          <p>강의가 끝나면 실제로 동작하는 프로젝트가 손에 남습니다.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Testimonials -->
+  <section class="testimonials">
+    <div class="section-label">수강생 후기</div>
+    <h2 class="section-title">먼저 경험한 분들의 이야기</h2>
+    <p class="section-desc">코딩을 한 번도 해본 적 없는 분들의 솔직한 후기입니다.</p>
+    <div class="testi-grid">
+      <div class="testi-card reveal">
+        <div class="stars">★★★★★</div>
+        <p class="testi-text">"마케터인데 매번 개발팀에 요청하던 랜딩페이지를 이제 직접 만들어요. 반응 속도가 달라지니 캠페인도 훨씬 빠르게 돌릴 수 있어요."</p>
+        <div class="testi-author">
+          <div class="testi-avatar">👩</div>
+          <div>
+            <div class="testi-name">김지은</div>
+            <div class="testi-role">퍼포먼스 마케터, 2년차</div>
+          </div>
+        </div>
+      </div>
+      <div class="testi-card reveal">
+        <div class="stars">★★★★★</div>
+        <p class="testi-text">"창업 아이디어가 있었는데 개발자 구하는 게 막막했어요. 이 강의 듣고 나서 혼자서 프로토타입을 만들어 투자자 미팅에 나갔어요."</p>
+        <div class="testi-author">
+          <div class="testi-avatar">👨</div>
+          <div>
+            <div class="testi-name">박준혁</div>
+            <div class="testi-role">스타트업 창업자</div>
+          </div>
+        </div>
+      </div>
+      <div class="testi-card reveal">
+        <div class="stars">★★★★★</div>
+        <p class="testi-text">"40대인데도 따라갈 수 있을지 걱정했는데 설명이 너무 친절해서 문제없었어요. 이제 팀 내에서 'AI 전문가' 소리 듣고 있어요."</p>
+        <div class="testi-author">
+          <div class="testi-avatar">👩</div>
+          <div>
+            <div class="testi-name">이수경</div>
+            <div class="testi-role">HR 매니저, 12년차</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Pricing -->
+  <section class="pricing" id="pricing">
+    <div class="section-label">수강 신청</div>
+    <h2 class="section-title">지금 시작하세요</h2>
+    <p class="section-desc">단 한 번의 결제로 모든 콘텐츠를 무제한으로 이용하세요.</p>
+    <div class="pricing-box reveal">
+      <div class="pricing-label">얼리버드 특가 · 48시간 한정</div>
+      <div class="pricing-price"><span>₩</span>49,000</div>
+      <div class="pricing-period">정가 89,000원 → 45% 할인</div>
+      <ul class="pricing-features">
+        <li><span class="check">✓</span> 전체 강의 영상 (총 8시간+)</li>
+        <li><span class="check">✓</span> 실습 예제 파일 전체 제공</li>
+        <li><span class="check">✓</span> 수강생 전용 Discord 커뮤니티</li>
+        <li><span class="check">✓</span> 평생 업데이트 무료</li>
+        <li><span class="check">✓</span> 수료증 발급</li>
+        <li><span class="check">✓</span> 7일 환불 보장</li>
+      </ul>
+      <button class="pricing-cta" onclick="handleEnroll()">지금 수강 신청하기</button>
+    </div>
+  </section>
+
+  <!-- CTA Banner -->
+  <section class="cta-banner">
+    <h2>AI 시대, 당신도 만드는 사람이 될 수 있어요</h2>
+    <p>코딩을 몰라도, 경험이 없어도 — 클로드코드와 함께라면 됩니다.</p>
+    <button class="btn-primary" onclick="scrollToSection('pricing')">무료 맛보기 강의 보기</button>
+  </section>
+
+  <!-- Footer -->
+  <footer>
+    <p>© 2026 클로드코드 입문 · 문의: hello@claudecode-kr.io</p>
+    <p style="margin-top: 0.4rem;">본 강의는 Anthropic의 공식 파트너십과 무관한 독립 교육 콘텐츠입니다.</p>
+  </footer>
+
+  <script>
+    // Smooth scroll
+    function scrollToSection(id) {
+      document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+
+    // Counter animation
+    function animateCounter(el) {
+      const target = parseInt(el.dataset.target, 10);
+      const duration = 1800;
+      const start = performance.now();
+      const suffix = el.closest('.stat').querySelector('.stat-label').textContent.includes('%') ? '' : '';
+
+      const tick = (now) => {
+        const elapsed = now - start;
+        const progress = Math.min(elapsed / duration, 1);
+        const eased = 1 - Math.pow(1 - progress, 3);
+        el.textContent = Math.round(eased * target).toLocaleString();
+        if (progress < 1) requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    }
+
+    // Scroll reveal + counter trigger
+    const observer = new IntersectionObserver((entries) => {
+      entries.forEach(entry => {
+        if (entry.isIntersecting) {
+          entry.target.classList.add('visible');
+          observer.unobserve(entry.target);
+        }
+      });
+    }, { threshold: 0.12 });
+
+    document.querySelectorAll('.reveal').forEach(el => observer.observe(el));
+
+    // Trigger counters when hero stats come into view
+    const statsObserver = new IntersectionObserver((entries) => {
+      entries.forEach(entry => {
+        if (entry.isIntersecting) {
+          entry.target.querySelectorAll('[data-target]').forEach(animateCounter);
+          statsObserver.unobserve(entry.target);
+        }
+      });
+    }, { threshold: 0.3 });
+
+    const statsEl = document.querySelector('.hero-stats');
+    if (statsEl) statsObserver.observe(statsEl);
+
+    // Enroll button
+    function handleEnroll() {
+      const btn = document.querySelector('.pricing-cta');
+      btn.textContent = '처리 중...';
+      btn.disabled = true;
+      setTimeout(() => {
+        btn.textContent = '신청이 완료되었습니다!';
+        btn.style.background = 'linear-gradient(135deg, #22d87a, #16c06a)';
+      }, 1200);
+    }
+  </script>
+</body>
+</html>
