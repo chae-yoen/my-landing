@@ -1,0 +1,150 @@
+import React, { useEffect, useState } from 'react';
+import { Card, downloadText, useApp } from '../components/common.jsx';
+import { clearPosts, listPosts, savePost, storageEstimate, kvDel } from '../lib/db.js';
+import { api } from '../lib/api.js';
+
+export default function SettingsPage() {
+  const { settings, setSettings, health, toast, refreshCounts, style, setStyle } = useApp();
+  const [h, setH] = useState(health);
+  const [est, setEst] = useState(null);
+  const refresh = async () => {
+    try {
+      setH(await api('health'));
+    } catch (e) {
+      setH({ configured: false, error: e.message });
+    }
+    setEst(await storageEstimate());
+  };
+  useEffect(() => {
+    refresh();
+  }, []);
+
+  const exportAll = async () => {
+    const posts = await listPosts();
+    downloadText(`blog-mate-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), style, settings, posts }));
+  };
+  const importAll = async (file) => {
+    try {
+      const data = JSON.parse(await file.text());
+      for (const p of data.posts || []) await savePost(p);
+      if (data.style && confirm('백업에 들어있는 스타일 설정도 불러올까요?')) await setStyle(data.style);
+      toast(`포스팅 ${data.posts?.length || 0}개를 불러왔어요`);
+      refreshCounts();
+    } catch (e) {
+      toast(`백업 파일을 읽지 못했어요: ${e.message}`);
+    }
+  };
+  const mb = (n) => (n / 1024 / 1024).toFixed(1);
+
+  return (
+    <div>
+      <h1>⚙️ 환경 설정</h1>
+      <p className="sub">AI 연결 상태, 데이터 저장·삭제, 개인정보 안내</p>
+
+      <Card title="🤖 AI 연결 상태" actions={<button className="btn sm" onClick={refresh}>새로고침</button>}>
+        <table className="tbl">
+          <tbody>
+            <tr><td>앱 서버</td><td>{h?.error ? <span className="badge danger">연결 안 됨</span> : <span className="badge ok">연결됨</span>}</td></tr>
+            <tr><td>Claude API 키</td><td>{h?.configured ? <span className="badge ok">설정됨</span> : <span className="badge danger">없음</span>}</td></tr>
+            <tr><td>모델</td><td>{h?.model || '-'}</td></tr>
+            <tr><td>매장 정보 웹 검색</td><td>{h?.webSearch ? <span className="badge ok">사용</span> : <span className="badge warn">사용 안 함 → 매장 정보 직접 입력</span>}</td></tr>
+          </tbody>
+        </table>
+        {!h?.configured && (
+          <div className="alert info" style={{ marginTop: 12 }}>
+            <b>API 키 설정 방법</b>
+            <ol style={{ margin: '6px 0 0', paddingLeft: 18 }}>
+              <li>console.anthropic.com 에서 API 키를 만들어요</li>
+              <li>blog-mate 폴더의 <code>.env.example</code>을 복사해 <code>.env</code>를 만들고 <code>ANTHROPIC_API_KEY=</code> 뒤에 키를 붙여넣어요</li>
+              <li>터미널에서 서버를 껐다가 <code>npm run dev</code>로 다시 실행해요</li>
+            </ol>
+            API 키는 서버(.env)에만 있고 브라우저에는 전달되지 않아요. 웹 검색은 Claude 콘솔에서 웹 검색 사용이 허용된 키여야 해요
+          </div>
+        )}
+      </Card>
+
+      <Card title="🛠️ 작업 기본값">
+        <div className="grid2">
+          <label className="field">
+            <span>기본 생성 모드</span>
+            <select className="input" value={settings.defaultMode} onChange={(e) => setSettings({ ...settings, defaultMode: e.target.value })}>
+              <option value="oneclick">원클릭 자동 생성</option>
+              <option value="step">단계별 생성</option>
+            </select>
+          </label>
+          <label className="field">
+            <span>사진 저장·분석 크기 (긴 변, px)</span>
+            <select className="input" value={settings.imageMaxSize} onChange={(e) => setSettings({ ...settings, imageMaxSize: Number(e.target.value) })}>
+              <option value={1024}>1024 (가볍게)</option>
+              <option value={1568}>1568 (권장)</option>
+              <option value={2000}>2000 (메뉴판 글자가 작을 때)</option>
+            </select>
+          </label>
+        </div>
+      </Card>
+
+      <Card title="🔒 데이터 저장과 개인정보 안내">
+        <ul style={{ paddingLeft: 18, margin: 0, lineHeight: 1.8 }}>
+          <li><b>저장 위치</b>: 포스팅, 사진, 스타일 설정은 모두 <b>지금 쓰는 브라우저(IndexedDB)</b>에만 저장돼요. 앱 서버에는 저장하지 않아요</li>
+          <li><b>외부 전송</b>: AI 기능을 쓸 때만 해당 작업에 필요한 데이터가 Anthropic의 Claude API로 전송돼요
+            <ul style={{ paddingLeft: 18 }}>
+              <li>사진 분석: 사진 (축소된 JPEG)</li>
+              <li>매장 조사: 가게명, 주소 (Claude가 웹 검색 수행)</li>
+              <li>원고 생성: 입력한 정보, 사진 분석 결과(사진 자체는 아님), 스타일 규칙과 참고 원고</li>
+              <li>스타일 분석: 등록한 참고 원고와 스크린샷</li>
+            </ul>
+          </li>
+          <li>Anthropic API로 보낸 데이터의 보관 정책은 Anthropic 상업 약관·개인정보 처리방침을 따라요 (API 데이터는 기본적으로 모델 학습에 쓰이지 않아요)</li>
+          <li>사진 속 다른 손님 얼굴, 차량 번호판 등 개인정보는 올리기 전에 가려 주세요</li>
+          <li>브라우저 데이터를 지우면 저장된 포스팅도 지워져요. 중요한 글은 백업해 두세요</li>
+        </ul>
+        {est && <p className="small">현재 사용량: 약 {mb(est.usage)}MB / 가능 {mb(est.quota)}MB</p>}
+      </Card>
+
+      <Card title="💾 백업 · 삭제">
+        <div className="row">
+          <button className="btn" onClick={exportAll}>전체 백업 (JSON)</button>
+          <label className="btn">
+            백업 불러오기
+            <input type="file" accept=".json" hidden onChange={(e) => e.target.files[0] && importAll(e.target.files[0])} />
+          </label>
+          <button
+            className="btn danger"
+            onClick={async () => {
+              if (!confirm('작성 완료된 포스팅의 사진을 모두 지울까요? 원고 텍스트는 남아요')) return;
+              const posts = await listPosts();
+              let n = 0;
+              for (const p of posts) if (p.status === 'done' && p.photos?.length) { n += p.photos.length; await savePost({ ...p, photos: p.photos.map((ph) => ({ ...ph, dataUrl: '' })) }); }
+              toast(`사진 ${n}장을 지웠어요`);
+              refresh();
+            }}
+          >
+            완료 포스팅 사진만 삭제
+          </button>
+          <button
+            className="btn danger"
+            onClick={async () => {
+              if (!confirm('모든 포스팅과 사진을 삭제할까요? 되돌릴 수 없어요')) return;
+              await clearPosts();
+              refreshCounts();
+              toast('모든 포스팅을 삭제했어요');
+              refresh();
+            }}
+          >
+            모든 포스팅 삭제
+          </button>
+          <button
+            className="btn danger"
+            onClick={async () => {
+              if (!confirm('스타일 설정(참고 원고, 스크린샷, 학습 규칙 포함)을 모두 지우고 기본값으로 돌릴까요?')) return;
+              await kvDel('style');
+              location.reload();
+            }}
+          >
+            스타일 설정 초기화
+          </button>
+        </div>
+      </Card>
+    </div>
+  );
+}

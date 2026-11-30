@@ -1,0 +1,143 @@
+// 깨비의 AI 블로그 메이트 - API 서버
+// - Claude API 키는 서버 환경 변수(.env)에만 저장하고 브라우저로 보내지 않음
+// - 사진/원고는 서버에 저장하지 않음 (요청 처리 중에만 메모리에 있다가 Claude API로 전달)
+import 'dotenv/config';
+import express from 'express';
+import path from 'node:path';
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { AppError, callClaude, isConfigured, MODEL } from './claude.js';
+import * as P from './prompts.js';
+import { fetchNaverPost } from './naver.js';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const root = path.resolve(here, '..');
+const isDev = process.argv.includes('--dev');
+const PORT = Number(process.env.PORT || 5173);
+const HOST = process.env.HOST || '127.0.0.1';
+
+const app = express();
+app.use(express.json({ limit: '80mb' }));
+
+const route = (fn) => async (req, res) => {
+  const started = Date.now();
+  try {
+    const out = await fn(req.body || {}, req);
+    res.json({ ok: true, ...out, elapsedMs: Date.now() - started });
+  } catch (err) {
+    const e = err instanceof AppError ? err : new AppError(err.message || String(err), { status: 500, code: 'error' });
+    console.error(`[${req.path}]`, e.code, e.message, e.detail || '');
+    res.status(e.status || 500).json({ ok: false, error: { message: e.message, code: e.code, detail: e.detail, retryable: e.retryable } });
+  }
+};
+
+const need = (cond, msg) => {
+  if (!cond) throw new AppError(msg, { status: 400, code: 'invalid_input', retryable: false });
+};
+
+app.get('/api/health', (_req, res) => {
+  res.json({
+    ok: true,
+    configured: isConfigured(),
+    model: MODEL,
+    webSearch: isConfigured() && (process.env.WEB_SEARCH || 'on') !== 'off',
+    storage: 'browser',
+  });
+});
+
+// 1. 매장 정보 조사
+app.post(
+  '/api/research',
+  route(async ({ name, address }) => {
+    need(name && address, '가게명과 주소를 입력해 주세요');
+    if ((process.env.WEB_SEARCH || 'on') === 'off')
+      throw new AppError('웹 검색이 꺼져 있어요 (WEB_SEARCH=off). 매장 정보를 직접 입력해 주세요', { status: 503, code: 'search_off', retryable: false });
+    const { data, searchResults } = await callClaude(P.researchTask({ name, address }));
+    // 검색 도구가 실제로 반환한 URL만 출처 목록에 남김 (모델이 만든 URL 검증)
+    const seen = new Set(searchResults.map((r) => r.url));
+    const sources = (data.sources || []).map((s) => ({ ...s, verifiedBySearch: seen.has(s.url) }));
+    return {
+      research: { ...data, sources, searchResults: searchResults.slice(0, 30), checkedAt: new Date().toISOString() },
+    };
+  }),
+);
+
+// 2. 사진 분석
+app.post(
+  '/api/photos/analyze',
+  route(async ({ photos, startNumber = 1, storeName }) => {
+    need(Array.isArray(photos) && photos.length, '분석할 사진이 없어요');
+    need(photos.length <= 10, '사진은 한 번에 10장까지 분석할 수 있어요');
+    const { data } = await callClaude(P.photosTask({ photos, startNumber, storeName }));
+    return { photos: data.photos };
+  }),
+);
+
+const ctxTask = (builder) =>
+  route(async (body) => {
+    need(body.post, '포스팅 데이터가 없어요');
+    const { data } = await callClaude(builder(body));
+    return { result: data };
+  });
+
+app.post('/api/titles', ctxTask(P.titlesTask));
+app.post('/api/outline', ctxTask(P.outlineTask));
+app.post('/api/body', ctxTask(P.bodyTask));
+app.post('/api/section', ctxTask(P.sectionTask));
+app.post('/api/paragraph', ctxTask(P.paragraphTask));
+app.post('/api/keyword-fix', ctxTask(P.keywordFixTask));
+app.post('/api/closing', ctxTask(P.closingTask));
+app.post('/api/recommend', ctxTask(P.recommendTask));
+app.post('/api/hashtags', ctxTask(P.hashtagsTask));
+
+// 스타일 학습
+app.post(
+  '/api/style/analyze',
+  route(async ({ posts, screenshots }) => {
+    need((posts && posts.length) || (screenshots && screenshots.length), '분석할 원고나 스크린샷을 등록해 주세요');
+    const { data } = await callClaude(P.styleAnalyzeTask({ posts: posts || [], screenshots: screenshots || [] }));
+    return { result: data };
+  }),
+);
+app.post(
+  '/api/style/learn-edits',
+  route(async ({ pairs }) => {
+    need(Array.isArray(pairs) && pairs.length, '비교할 수정 내역이 없어요');
+    const { data } = await callClaude(P.editLearnTask({ pairs: pairs.slice(0, 40) }));
+    return { result: data };
+  }),
+);
+app.post(
+  '/api/style/fetch-url',
+  route(async ({ url }) => {
+    need(url, '블로그 주소를 입력해 주세요');
+    try {
+      return { post: await fetchNaverPost(url) };
+    } catch (e) {
+      throw new AppError(e.message, { status: 502, code: 'fetch_failed' });
+    }
+  }),
+);
+
+app.use('/api', (_req, res) => res.status(404).json({ ok: false, error: { message: '없는 API 경로예요', code: 'not_found' } }));
+
+async function start() {
+  if (isDev) {
+    const { createServer } = await import('vite');
+    const vite = await createServer({ root, server: { middlewareMode: true }, appType: 'spa' });
+    app.use(vite.middlewares);
+  } else {
+    const dist = path.join(root, 'dist');
+    if (!fs.existsSync(dist)) {
+      console.error('dist 폴더가 없어요. 먼저 npm run build 를 실행해 주세요');
+      process.exit(1);
+    }
+    app.use(express.static(dist));
+    app.get('*', (_req, res) => res.sendFile(path.join(dist, 'index.html')));
+  }
+  app.listen(PORT, HOST, () => {
+    console.log(`\n🌿 깨비의 AI 블로그 메이트 → http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`);
+    console.log(`   Claude API: ${isConfigured() ? `연결 준비됨 (${MODEL})` : '키 없음 - .env 에 ANTHROPIC_API_KEY 를 넣어 주세요'}\n`);
+  });
+}
+start();
