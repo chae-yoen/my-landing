@@ -142,6 +142,14 @@ export function OptionsPanel({ settings, onChange, catalog, status }) {
       </div>
       <div className="opt row gap-m wrap">
         <label className="check" title="AI가 가장 눈에 띄는 사진과 후킹 문구를 골라 영상 맨 앞 약 1초에 커버를 넣어요. 플랫폼 썸네일로 쓰기 좋아요."><input type="checkbox" checked={settings.cover !== false} onChange={(e) => set('cover', e.target.checked)} /> 🖼️ 첫 장면에 후킹 커버 자동 넣기</label>
+        <label className="check" title="영상 끝에 배경 + 끝맺는 멘트로 부드럽게 마무리해요"><input type="checkbox" checked={settings.outro !== false} onChange={(e) => set('outro', e.target.checked)} /> 🎬 마무리(엔딩) 장면 자동 넣기</label>
+        {settings.outro !== false && (
+          <select value={settings.outroBg || 'color'} onChange={(e) => set('outroBg', e.target.value)} title="엔딩 배경">
+            <option value="color">엔딩 배경: 스타일 색상 (무료)</option>
+            <option value="blur">엔딩 배경: 사진 블러 (무료)</option>
+            <option value="ai" disabled={!status?.ai?.image}>엔딩 배경: AI 생성 이미지 (약 $0.04, Gemini 키 필요)</option>
+          </select>
+        )}
         <label className="check"><input type="checkbox" checked={settings.sfxEnabled !== false} onChange={(e) => set('sfxEnabled', e.target.checked)} /> 효과음 자동 삽입</label>
         <label className="check" title={status?.ai?.tts ? '' : 'Google TTS API 키가 필요해요'}>
           <input type="checkbox" checked={!!settings.narration} disabled={!status?.ai?.tts && !settings.narration} onChange={(e) => set('narration', e.target.checked)} /> AI 내레이션 {status?.ai?.tts ? '' : '(키 필요)'}
@@ -167,7 +175,7 @@ export default function NewVideo() {
 
   useEffect(() => {
     if (status && !settings) {
-      setSettings({ platform: status.settings.defaultPlatform, duration: status.settings.defaultDuration, style: status.settings.defaultStyle, mood: '자동', subtitleStyle: status.settings.defaultSubtitleStyle, sfxEnabled: status.settings.sfxEnabled, cover: status.settings.autoCover !== false, narration: false, voice: 'natural-female' });
+      setSettings({ platform: status.settings.defaultPlatform, duration: status.settings.defaultDuration, style: status.settings.defaultStyle, mood: '자동', subtitleStyle: status.settings.defaultSubtitleStyle, sfxEnabled: status.settings.sfxEnabled, cover: status.settings.autoCover !== false, outro: status.settings.autoOutro !== false, outroBg: status.settings.outroBg || 'color', narration: false, voice: 'natural-female' });
       setMode(status.settings.defaultMode || 'oneclick');
     }
   }, [status]); // eslint-disable-line

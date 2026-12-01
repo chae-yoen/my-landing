@@ -48,6 +48,16 @@ export class PreviewRenderer {
     this.tl = tl;
     this.layout = layoutScenes(tl.scenes);
     for (const s of tl.scenes) {
+      if (s.bgFile) {
+        const src = fileUrl(project.id, s.bgFile);
+        if (!this.images.has(src)) {
+          const img = new Image();
+          img.onload = () => this.onNeedRedraw?.();
+          img.src = src;
+          this.images.set(src, img);
+        }
+        continue;
+      }
       const m = project.media.find((x) => x.id === s.mediaId);
       if (!m) continue;
       if (m.kind === 'image') {
@@ -74,6 +84,7 @@ export class PreviewRenderer {
   }
 
   sceneSource(scene) {
+    if (scene.bgFile) return { kind: 'image', el: this.images.get(fileUrl(this.project.id, scene.bgFile)), m: null };
     const m = this.project.media.find((x) => x.id === scene.mediaId);
     if (!m) return null;
     if (m.kind === 'image') {
@@ -118,7 +129,7 @@ export class PreviewRenderer {
     const scene = this.tl.scenes[i];
     const it = this.layout.items[i];
     const src = this.sceneSource(scene);
-    const color = { ...(this.tl.color || {}), ...(scene.color || {}) };
+    const color = scene.bgFile ? {} : { ...(this.tl.color || {}), ...(scene.color || {}) };
     ctx.save();
     ctx.fillStyle = '#000';
     ctx.fillRect(0, 0, OUT_W, OUT_H);
@@ -234,6 +245,12 @@ export class PreviewRenderer {
       if (this.tl.subtitlesEnabled !== false) {
         for (const c of this.tl.captions) if (t >= c.start && t < c.end && c.lines?.length) this.drawCaption(ctx, c, t, platformId);
       }
+    }
+    // 엔딩: 영상 끝으로 갈수록 검게 (FFmpeg fade out과 같은 선형 페이드)
+    const ef = Number(this.tl.endFade) || 0;
+    if (ef > 0 && t > this.layout.total - ef) {
+      ctx.fillStyle = `rgba(0,0,0,${Math.min(1, (t - (this.layout.total - ef)) / ef)})`;
+      ctx.fillRect(0, 0, OUT_W, OUT_H);
     }
     if (safeArea) this.drawSafeArea(ctx, platformId);
   }

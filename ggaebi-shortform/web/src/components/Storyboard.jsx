@@ -120,7 +120,7 @@ export default function Storyboard({ project, tl, updateTl, tracks, toast, setSe
                 <tr key={s.id} className={s.isHighlight ? 'hl-row' : ''}>
                   <td>{i + 1}{s.isHighlight && <div title="음악 후렴에 맞춘 하이라이트">⭐</div>}</td>
                   <td className="mono small">{fmtTime(it.start)}<br />~{fmtTime(it.end)}</td>
-                  <td><img className="sb-thumb" src={m ? fileUrl(project.id, m.thumbFile) : ''} alt="" onClick={() => setSelection({ type: 'scene', id: s.id })} /></td>
+                  <td><img className="sb-thumb" src={s.bgFile ? fileUrl(project.id, s.bgFile) : m ? fileUrl(project.id, m.thumbFile) : ''} alt="" onClick={() => setSelection({ type: 'scene', id: s.id })} /></td>
                   <td><input value={s.label} onChange={(e) => updateTl((x) => { x.scenes[i].label = e.target.value.replace(/[\\/:*?"<>|\s]/g, ''); })} /><div className="small muted">{s.purpose}</div></td>
                   <td>
                     <textarea rows={2} value={cap ? cap.lines.join('\n') : ''} placeholder="(자막 없음)" onChange={(e) => updateTl((x) => setSceneCaption(x, s, e.target.value))} />
@@ -207,6 +207,7 @@ export function reflowAfterReorder(x, prevScenes) {
     if (i < 0) return;
     const it = layout.items[i];
     if (c.isCover) { c.start = it.start; c.end = it.end; return; }
+    if (c.isOutro) { const delay = c.id === 'cap_outro_title' ? 0.25 : c.id === 'cap_outro_sub' ? 0.5 : 0.8; c.start = +(it.start + Math.min(delay, it.duration - 0.4)).toFixed(3); c.end = it.end; return; }
     let rel0 = 0.15, rel1 = it.duration - 0.12;
     if (prevLayout) {
       const pi = prevScenes.findIndex((s) => s.id === c.sceneId);

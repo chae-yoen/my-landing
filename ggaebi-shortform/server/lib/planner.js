@@ -5,7 +5,7 @@
 import crypto from 'node:crypto';
 import { VIDEO_STYLES, SUBTITLE_STYLES, COLOR_PRESETS, subtitleStyleById, PLATFORMS, activeLearnedStyle } from './styles.js';
 import { applyLearnedRules } from './styleLearn.js';
-import { COVER_DESIGNS, coverDesignForStyle, applyCover, removeCover } from '../../shared/cover.js';
+import { COVER_DESIGNS, coverDesignForStyle, applyCover, removeCover, applyOutro, removeOutro } from '../../shared/cover.js';
 import { getTrack, recommendTracks } from './music/library.js';
 import { ruleHooks, shortenForCaption, wrapCaption, containsBanned } from './ruleAnalysis.js';
 import { qualityScore, categorySetFor } from './media.js';
@@ -203,32 +203,70 @@ export function chooseCover(project, plan, styleId) {
   return { mediaId: best.id, title: hookText, sub, design: coverDesignForStyle(styleId), reason: `후킹 점수가 가장 높고 선명한 사진이에요 (${best.ai ? 'AI 사진 분석' : '이 PC의 사진 품질 분석'} 기준)`, by: 'rules' };
 }
 
+/** 마무리(엔딩) 멘트: AI 추천이 있으면 사용, 없으면 블로그의 추천 대상·총평 기반 */
+export function chooseOutroText(project, plan, lastCaption) {
+  const b = project.blog || {};
+  const regionShort = b.region ? String(b.region).split(' ').slice(-1)[0] : null;
+  const sub = [b.placeName, regionShort].filter(Boolean).join(' · ') || null;
+  const norm = (t) => String(t || '').replace(/\s/g, '');
+  const ai = plan.outro;
+  const cands = [];
+  if (ai?.title && !containsBanned(ai.title)) cands.push(ai.title);
+  if (b.recommendedFor?.length) cands.push(`${b.recommendedFor.slice(0, 2).join('·')}에 추천해요`);
+  if (b.conclusion) cands.push(shortenForCaption(b.conclusion, 20));
+  cands.push('오늘의 기록은 여기까지');
+  const title = cands.find((t) => t && norm(t) !== norm(lastCaption)) || cands[cands.length - 1];
+  return {
+    title,
+    sub: ai?.sub ?? sub,
+    cta: ai?.cta && !containsBanned(ai.cta) ? ai.cta : '자세한 후기는 블로그에서',
+    by: ai?.title && title === ai.title ? 'claude' : 'rules',
+  };
+}
+
 /**
- * 기획(plan) → 타임라인 (+ 첫 장면 커버)
+ * 기획(plan) → 타임라인 (+ 첫 장면 커버, 마무리 엔딩 장면)
+ * 커버·엔딩을 넣어도 전체 길이는 사용자가 고른 길이 그대로 유지한다.
  */
 export function buildTimeline(project, plan, opts = {}) {
   const styleId = plan.styleId || 'emotional';
   const fullTotal = opts.total || resolveDuration(project.settings.duration, project.media, styleId);
   const cover = project.settings.cover !== false ? chooseCover(project, plan, styleId) : null;
-  if (!cover) {
-    const tl = buildTimelineCore(project, plan, { ...opts, total: fullTotal });
-    tl.cover = { enabled: false };
-    return tl;
-  }
-  // 커버 길이: 약 1초, 음악 박자의 배수로 맞춰 뒤 장면들의 비트 정렬이 유지되게
+  const wantOutro = project.settings.outro !== false;
+  // 커버(약 1초)·엔딩(약 2초) 길이는 음악 박자의 배수로 맞춰 본편 컷의 비트 정렬을 유지
   const recs = recommendTracks(styleId, { category: project.blog?.category, moods: project.blog?.musicMood || [], aiCategories: plan.musicCategories || [] });
   const track = getTrack(opts.trackId || project.timeline?.music?.trackId || recs[0]?.id);
   const beat = track?.bpm ? 60 / track.bpm : 0.5;
-  const d = +(beat * Math.max(1, Math.round(1.0 / beat))).toFixed(3);
-  const tl = buildTimelineCore(project, plan, { ...opts, total: Math.max(5, fullTotal - d) });
-  // 커버 제목과 첫 후킹 자막이 같으면, 후킹 장면은 다음 후보 문구로 바꿔 반복을 피함
-  const hookCap = tl.captions.find((c) => c.isHook);
-  if (hookCap && hookCap.lines.join(' ').replace(/\s/g, '') === String(cover.title).replace(/\s/g, '')) {
-    const alt = (plan.hooks || []).map((h) => h.text).find((t) => t && t.replace(/\s/g, '') !== String(cover.title).replace(/\s/g, '') && !containsBanned(t));
-    if (alt) hookCap.lines = wrapCaption(alt);
+  const coverD = cover ? +(beat * Math.max(1, Math.round(1.0 / beat))).toFixed(3) : 0;
+  const outroD = wantOutro ? +(beat * Math.max(2, Math.round(2.0 / beat))).toFixed(3) : 0;
+  const tl = buildTimelineCore(project, plan, { ...opts, total: Math.max(5, fullTotal - coverD - outroD) });
+
+  if (cover) {
+    // 커버 제목과 첫 후킹 자막이 같으면, 후킹 장면은 다음 후보 문구로 바꿔 반복을 피함
+    const hookCap = tl.captions.find((c) => c.isHook);
+    if (hookCap && hookCap.lines.join(' ').replace(/\s/g, '') === String(cover.title).replace(/\s/g, '')) {
+      const alt = (plan.hooks || []).map((h) => h.text).find((t) => t && t.replace(/\s/g, '') !== String(cover.title).replace(/\s/g, '') && !containsBanned(t));
+      if (alt) hookCap.lines = wrapCaption(alt);
+    }
+    tl.cover = { enabled: true, ...cover, duration: coverD, highlight: [] };
+    applyCover(tl, project.media.find((m) => m.id === cover.mediaId));
+  } else {
+    tl.cover = { enabled: false };
   }
-  tl.cover = { enabled: true, ...cover, duration: d, highlight: [] };
-  return applyCover(tl, project.media.find((m) => m.id === cover.mediaId));
+
+  if (wantOutro) {
+    const lastScene = tl.scenes[tl.scenes.length - 1];
+    const lastCap = tl.captions.filter((c) => c.sceneId === lastScene?.id).pop();
+    const text = chooseOutroText(project, plan, lastCap?.lines?.join(' '));
+    // 엔딩에 매장 정보가 들어가므로 마지막 장면 위 정보 카드는 생략
+    tl.texts = (tl.texts || []).filter((t) => t.kind !== 'infoCard');
+    if (lastCap) lastCap.position = lastCap.position === 'top' ? 'top' : 'bottom';
+    tl.outro = { enabled: true, ...text, duration: outroD, bgType: project.settings.outroBg || 'color', bgFile: null, mediaId: null, endFade: 0.6 };
+    applyOutro(tl);
+  } else {
+    tl.outro = { enabled: false };
+  }
+  return tl;
 }
 
 function buildTimelineCore(project, plan, opts = {}) {
@@ -476,10 +514,15 @@ export { SUBTITLE_STYLES };
 /** 음악 교체/비트 재정렬: 하이라이트 장면이 후렴에 오도록 음악 시작 위치를 다시 잡고, 원하면 컷 지점을 비트에 다시 맞춤 */
 export function realignToMusic(project, tl, trackId, opts = {}) {
   // 커버 장면은 빼고 정렬한 뒤 다시 붙임
-  if (!tl.scenes.some((s) => s.isCover)) return realignCore(project, tl, trackId, opts);
-  removeCover(tl);
+  const hasCover = tl.scenes.some((s) => s.isCover);
+  const hasOutro = tl.scenes.some((s) => s.isOutro);
+  if (!hasCover && !hasOutro) return realignCore(project, tl, trackId, opts);
+  if (hasOutro) removeOutro(tl);
+  if (hasCover) removeCover(tl);
   realignCore(project, tl, trackId, opts);
-  return applyCover(tl, project.media.find((m) => m.id === tl.cover?.mediaId));
+  if (hasCover) applyCover(tl, project.media.find((m) => m.id === tl.cover?.mediaId));
+  if (hasOutro) applyOutro(tl);
+  return tl;
 }
 
 function realignCore(project, tl, trackId, { resnap = true } = {}) {

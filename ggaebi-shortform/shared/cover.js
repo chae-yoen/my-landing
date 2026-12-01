@@ -113,3 +113,77 @@ export function applyCover(tl, media) {
   tl.total = +tl.scenes.reduce((a, s) => a + s.duration, 0).toFixed(3);
   return tl;
 }
+
+// ---------------- 마무리(엔딩) 장면 ----------------
+// 마지막에 배경(스타일 색상 / 사진 블러 / AI 생성 이미지) + 끝맺는 멘트로 부드럽게 끝낸다.
+// 배경 이미지는 서버가 만든 파일(bgFile)을 미리보기와 렌더링이 똑같이 사용한다.
+
+export const OUTRO_PALETTES = {
+  emotional: { colors: ['#F3E6D3', '#D8C1A3'], tone: 'dark', text: '#4A3A2C', accent: '#8A6A44', font: 'pretendard-extrabold' },
+  premium: { colors: ['#1E1915', '#3B2F27'], tone: 'light', text: '#F7F1E6', accent: '#E8C98B', font: 'nanummyeongjo-bold' },
+  cinematic: { colors: ['#0E1012', '#262B30'], tone: 'light', text: '#FFFFFF', accent: '#D9C7A0', font: 'pretendard-bold' },
+  trendy: { colors: ['#FF6A88', '#FFB36B'], tone: 'light', text: '#FFFFFF', accent: '#FFF2A8', font: 'blackhansans' },
+  cute: { colors: ['#FFE3EC', '#FFF3D9'], tone: 'dark', text: '#6B3A50', accent: '#FF6F9A', font: 'jua' },
+  info: { colors: ['#E8F5EC', '#BFE3C8'], tone: 'dark', text: '#24503A', accent: '#2F6B48', font: 'pretendard-extrabold' },
+  vlog: { colors: ['#DFE6D8', '#B7C6AE'], tone: 'dark', text: '#2F3E34', accent: '#4F7A5C', font: 'nanumpen' },
+};
+
+export function outroPalette(styleId) {
+  return OUTRO_PALETTES[styleId] || OUTRO_PALETTES.emotional;
+}
+
+export function removeOutro(tl) {
+  const o = tl.scenes.find((s) => s.isOutro);
+  tl.captions = (tl.captions || []).filter((c) => !c.isOutro);
+  if (o) {
+    tl.scenes = tl.scenes.filter((s) => !s.isOutro);
+    const last = tl.scenes[tl.scenes.length - 1];
+    if (last && tl.outro?.prevTransition) last.transitionOut = tl.outro.prevTransition;
+  }
+  tl.endFade = 0;
+  tl.total = +tl.scenes.reduce((a, s) => a + s.duration, 0).toFixed(3);
+  return tl;
+}
+
+/** tl.outro 설정대로 마지막 장면(엔딩)을 다시 만든다 */
+export function applyOutro(tl) {
+  removeOutro(tl);
+  const o = tl.outro;
+  if (!o?.enabled) return tl;
+  const d = Math.max(1, Math.min(6, Number(o.duration) || 2));
+  const start = tl.scenes.reduce((a, s) => a + s.duration, 0);
+  const last = tl.scenes[tl.scenes.length - 1];
+  if (last) {
+    o.prevTransition = { ...(last.transitionOut || { type: 'cut', duration: 0 }) };
+    last.transitionOut = { type: o.transition || 'fade', duration: Math.min(0.6, last.duration * 0.4, d * 0.4) };
+  }
+  tl.scenes.push({
+    id: 'sc_outro', isOutro: true, mediaId: o.mediaId || null, bgFile: o.bgFile || null, kind: 'image',
+    label: '엔딩', purpose: '마무리(엔딩)', duration: +d.toFixed(3),
+    motion: { type: 'subtle', intensity: 0.5 }, fit: 'cover', focus: { x: 0.5, y: 0.5 },
+    trimIn: 0, speed: 1, keepAudio: false, transitionOut: { type: 'cut', duration: 0 }, color: null, isHighlight: false,
+  });
+  const pal = outroPalette(tl.styleId);
+  const light = (o.textTone || pal.tone) === 'light';
+  const textColor = light ? '#FFFFFF' : pal.text;
+  const accent = light ? (pal.tone === 'light' ? pal.accent : '#FFE9B0') : pal.accent;
+  const base = { outlineColor: '#000000', outlineWidth: 0, shadowColor: '#000000', shadowDepth: light ? 3 : 0, shadowOpacity: 0.5, boxEnabled: false, boxPadding: 14, lineSpacing: 1.3, letterSpacing: 0, opacity: 1 };
+  const titleStyle = { ...base, font: o.font || pal.font, size: 92, color: textColor, highlightColor: accent };
+  const subStyle = { ...base, font: 'pretendard-bold', size: 50, color: accent, highlightColor: accent };
+  const ctaStyle = { ...base, font: 'pretendard-regular', size: 42, color: textColor, highlightColor: textColor, opacity: 0.88 };
+  const end = +(start + d).toFixed(3);
+  const titleLines = wrapCoverTitle(o.title, 12).slice(0, 2);
+  const pos = typeof o.position === 'number' ? o.position : 0.43;
+  const titleH = titleLines.length * titleStyle.size * titleStyle.lineSpacing;
+  let y = pos * OUT_H + titleH / 2;
+  const add = (id, lines, style, delay, anim, posY) => tl.captions.push({
+    id, sceneId: 'sc_outro', isOutro: true, lines, highlight: [], start: +Math.min(end - 0.4, start + delay).toFixed(3), end, position: +(posY / OUT_H).toFixed(4), animIn: anim, animOut: 'none', styleOverride: style,
+  });
+  if (titleLines.length && titleLines[0]) add('cap_outro_title', titleLines, titleStyle, 0.25, 'slideUp', pos * OUT_H);
+  if (o.sub) { y += 40 + subStyle.size / 2; add('cap_outro_sub', [String(o.sub).slice(0, 30)], subStyle, 0.5, 'fade', y); y += subStyle.size / 2; }
+  if (o.cta) { y += 36 + ctaStyle.size / 2; add('cap_outro_cta', [String(o.cta).slice(0, 30)], ctaStyle, 0.8, 'fade', y); }
+  tl.captions.sort((a, b) => a.start - b.start);
+  tl.endFade = Math.max(0, Math.min(1.5, o.endFade ?? 0.6));
+  tl.total = +tl.scenes.reduce((a, s) => a + s.duration, 0).toFixed(3);
+  return tl;
+}

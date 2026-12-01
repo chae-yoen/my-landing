@@ -29,7 +29,7 @@ export const TABS = [
   { id: 'render', n: 9, label: '최종 렌더링' },
   { id: 'export', n: 10, label: '캡컷 내보내기' },
   { id: 'posts', n: null, label: '게시글' },
-  { id: 'cover', n: null, label: '커버' },
+  { id: 'cover', n: null, label: '커버·엔딩' },
 ];
 
 export default function Editor({ id, tab }) {

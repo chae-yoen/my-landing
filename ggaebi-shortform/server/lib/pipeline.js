@@ -11,6 +11,8 @@ import { projectDir, addLog } from './store.js';
 import { prepareClips, composeFinal, VARIANTS } from './render.js';
 import { generatePostsRules } from './posts.js';
 import { runFfmpeg } from './ffmpeg.js';
+import { makeOutroBackground, aiImageAvailable } from './outroBg.js';
+import { applyOutro } from '../../shared/cover.js';
 
 export async function analyzeBlogStep(p) {
   if (!p.blogRaw) throw new Error('블로그 본문이 아직 없어요. URL을 분석하거나 본문을 붙여넣어 주세요.');
@@ -109,6 +111,7 @@ export async function planStep(p, opts = {}) {
   const finalTotal = resolveDuration(p.settings.duration, p.media.filter((m) => !m.excluded), styleId);
   p.plan = plan;
   p.timeline = buildTimeline(p, plan, { total: finalTotal, trackId: opts.trackId });
+  if (p.timeline.outro?.enabled) await ensureOutroBackground(p, p.timeline);
   p.timelineOriginal = JSON.parse(JSON.stringify(p.timeline));
   p.steps.plan = { done: true, by: plan.generatedBy, at: new Date().toISOString() };
   const used = new Set(p.timeline.scenes.map((s) => s.mediaId));
@@ -151,6 +154,23 @@ export async function extractCoverImages(tl, videoFile, outDir, base) {
   await runFfmpeg(['-ss', t.toFixed(3), '-i', videoFile, '-frames:v', '1', png]);
   await runFfmpeg(['-i', png, '-q:v', '2', jpg]);
   return { png, jpg };
+}
+
+/** 엔딩 배경 이미지 생성 (AI 배경이 실패하면 스타일 색상 배경으로 대체) */
+export async function ensureOutroBackground(p, tl) {
+  const want = tl.outro.bgType || 'color';
+  let r;
+  try {
+    if (want === 'ai' && !aiImageAvailable()) throw new Error('Gemini API 키 없음');
+    r = await makeOutroBackground(p, tl, { type: want, mediaId: tl.outro.mediaId });
+  } catch (e) {
+    addLog(p, `엔딩 배경(${want}) 생성 실패 → 스타일 색상 배경 사용: ${e.message}`, 'warn');
+    r = await makeOutroBackground(p, tl, { type: 'color' });
+    r.fallbackReason = e.message;
+  }
+  Object.assign(tl.outro, r);
+  applyOutro(tl);
+  return r;
 }
 
 export async function postsStep(p) {

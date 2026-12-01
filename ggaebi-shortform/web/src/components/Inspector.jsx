@@ -7,7 +7,7 @@ import SubtitleStyleEditor from './SubtitleStyleEditor.jsx';
 import ColorPanel from './ColorPanel.jsx';
 import { reflowAfterReorder, setSceneCaption } from './Storyboard.jsx';
 import { useApp } from '../App.jsx';
-import { removeCover } from '@shared/cover.js';
+import { removeCover, removeOutro } from '@shared/cover.js';
 
 export default function Inspector(props) {
   const { selection, tl } = props;
@@ -127,6 +127,7 @@ function SceneInspector({ project, tl, updateTl, selection, setSelection, toast,
   return (
     <div className="inspector">
       <Head title={`장면 ${idx + 1} · ${s.label}`} onBack={() => setSelection({ type: 'global' })} />
+      {s.isOutro && <div className="alert small">🎬 마무리(엔딩) 장면이에요. 배경·멘트는 <a href={`#/p/${project.id}/cover`}>커버·엔딩 탭</a>에서 바꿀 수 있어요.</div>}
       {s.isCover && <div className="alert small">🖼️ 영상 첫 장면 커버(썸네일)예요. 사진·문구·디자인은 <a href={`#/p/${project.id}/cover`}>커버 탭</a>에서 바꾸는 게 편해요.</div>}
       <div className="focus-pick" onClick={focusClick} title="클릭해서 피사체 중심(자동 크롭·확대 기준점)을 지정">
         {m && <img src={fileUrl(project.id, m.thumbFile)} alt="" />}
@@ -137,7 +138,7 @@ function SceneInspector({ project, tl, updateTl, selection, setSelection, toast,
         <button className="btn small" onClick={() => setPick('replace')}>🔄 사진 교체</button>
         <button className="btn small" onClick={() => setPick('add')}>＋ 뒤에 장면 추가</button>
         <button className="btn small" onClick={() => updateTl((x) => { const prev = JSON.parse(JSON.stringify(x.scenes)); x.scenes.splice(idx + 1, 0, { ...JSON.parse(JSON.stringify(s)), id: `sc_${Math.random().toString(36).slice(2, 10)}`, isHighlight: false }); return reflowAfterReorder(x, prev); })}>복제</button>
-        <button className="btn small ghost danger" disabled={tl.scenes.length <= 1} onClick={() => { updateTl((x) => { if (s.isCover) { x.cover = { ...(x.cover || {}), enabled: false }; return removeCover(x); } x.scenes.splice(idx, 1); x.captions = x.captions.filter((c) => c.sceneId !== s.id); return reflowAfterReorder(x); }); setSelection({ type: 'global' }); }}>장면 삭제</button>
+        <button className="btn small ghost danger" disabled={tl.scenes.length <= 1} onClick={() => { updateTl((x) => { if (s.isCover) { x.cover = { ...(x.cover || {}), enabled: false }; return removeCover(x); } if (s.isOutro) { x.outro = { ...(x.outro || {}), enabled: false }; return removeOutro(x); } x.scenes.splice(idx, 1); x.captions = x.captions.filter((c) => c.sceneId !== s.id); return reflowAfterReorder(x); }); setSelection({ type: 'global' }); }}>장면 삭제</button>
       </div>
       <label className="field"><span className="field-label">장면 이름 (내보내기 파일명)</span><input value={s.label} onChange={(e) => set((sc) => { sc.label = e.target.value.replace(/[\\/:*?"<>|\s]/g, ''); })} /></label>
       <Slider label="장면 길이" value={s.duration} min={0.5} max={m?.kind === 'video' ? Math.max(0.5, ((m.duration || 10) - (s.trimIn || 0)) / (s.speed || 1)) : 12} step={0.05} fmt={(v) => `${v.toFixed(2)}초`} onChange={(v) => set((sc) => { sc.duration = v; })} />

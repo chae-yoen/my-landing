@@ -84,6 +84,7 @@ async function renderFrame(canvas, scene, p) {
 
 // ---------- 색감 필터 ----------
 export function colorSettings(tl, scene) {
+  if (scene?.bgFile) return { ...COLOR_PRESETS.natural };
   return { ...(COLOR_PRESETS[tl.color?.preset] || COLOR_PRESETS.natural), ...(tl.color || {}), ...(scene?.color || {}) };
 }
 
@@ -102,6 +103,11 @@ export function colorFilter(c) {
 
 // ---------- 장면 클립 ----------
 function clipSpec(project, tl, scene, layoutItem, quality) {
+  if (scene.isOutro || scene.bgFile) {
+    // 엔딩 배경: 생성된 배경 이미지 (색 보정 없이 그대로)
+    if (!scene.bgFile) throw new Error('마무리 장면 배경이 아직 없어요. 커버·엔딩 탭에서 배경을 만들어 주세요.');
+    return { v: 3, media: 'bg', sha1: scene.bgFile, kind: 'image', bgFile: scene.bgFile, fit: 'cover', motion: scene.motion, focus: scene.focus, trimIn: 0, speed: 1, leadIn: layoutItem.leadIn, clipDuration: layoutItem.clipDuration, color: COLOR_PRESETS.natural, quality, ai: null };
+  }
   const m = project.media.find((x) => x.id === scene.mediaId);
   if (!m) throw new Error(`장면 ${scene.label}의 사진/영상을 찾을 수 없어요 (삭제되었을 수 있어요)`);
   return {
@@ -136,7 +142,7 @@ function x264Args(quality, intermediate) {
 async function renderImageClip(project, scene, spec, outFile, { signal, onFrame }) {
   const m = project.media.find((x) => x.id === scene.mediaId);
   const dir = projectDir(project.id);
-  const src = spec.ai ? null : path.join(dir, m.workFile);
+  const src = spec.bgFile ? path.join(dir, spec.bgFile) : path.join(dir, m.workFile);
   const zMid = (() => {
     const a = viewportAt(scene.motion, 1, scene.focus, 0).z, b = viewportAt(scene.motion, 1, scene.focus, 1).z;
     return (a + b) / 2;
@@ -251,6 +257,12 @@ function relForFfmpeg(from, to) {
   return path.relative(from, to).split(path.sep).join('/').replace(/:/g, '\\:').replace(/'/g, "\\'");
 }
 
+/** 영상 끝 부드럽게 어두워지기 (엔딩 장면) — 미리보기와 같은 길이 */
+function endFadeFilter(tl, total) {
+  const d = Math.max(0, Math.min(1.5, Number(tl.endFade) || 0));
+  return d > 0 ? `,fade=t=out:st=${Math.max(0, total - d).toFixed(3)}:d=${d.toFixed(3)}` : '';
+}
+
 export async function composeFinal(project, tl, clipsInfo, variantId, outFile, { signal, onProgress, quality } = {}) {
   const variant = VARIANTS[variantId] || VARIANTS.full;
   const dir = projectDir(project.id);
@@ -284,9 +296,9 @@ export async function composeFinal(project, tl, clipsInfo, variantId, outFile, {
   const wantSubs = (variant.captions && tl.subtitlesEnabled !== false && tl.captions.length) || (variant.texts && (tl.texts || []).length);
   if (wantSubs) {
     fs.writeFileSync(assFile, buildAss({ ...tl, subtitlesEnabled: variant.captions && tl.subtitlesEnabled !== false }, { includeCaptions: variant.captions, includeTexts: variant.texts }));
-    fc.push(`${acc}ass=${relForFfmpeg(workDir, assFile)}:fontsdir=${relForFfmpeg(workDir, FONTS_DIR)},format=yuv420p[vout]`);
+    fc.push(`${acc}ass=${relForFfmpeg(workDir, assFile)}:fontsdir=${relForFfmpeg(workDir, FONTS_DIR)}${endFadeFilter(tl, total)},format=yuv420p[vout]`);
   } else {
-    fc.push(`${acc}format=yuv420p[vout]`);
+    fc.push(`${acc}${endFadeFilter(tl, total).replace(/^,/, '')}${tl.endFade > 0 ? ',' : ''}format=yuv420p[vout]`);
   }
 
   // 오디오
@@ -395,7 +407,7 @@ export async function exportSceneClips(project, tl, clipsInfo, outDir, { signal,
 export async function renderStill(project, tl, sceneId, { graded = true, p = 0.5 } = {}) {
   const scene = tl.scenes.find((s) => s.id === sceneId);
   if (!scene) throw new Error('장면 없음');
-  const m = project.media.find((x) => x.id === scene.mediaId);
+  const m = scene.bgFile ? { kind: 'image', workFile: scene.bgFile } : project.media.find((x) => x.id === scene.mediaId);
   const dir = projectDir(project.id);
   let frame;
   if (m.kind === 'image') {

@@ -2,6 +2,7 @@
 // 실제 Claude 품질을 검증하는 것이 아니라, 프로그램의 요청/응답 처리 코드가 동작하는지 확인하는 용도.
 import http from 'node:http';
 import fs from 'node:fs';
+import sharp from 'sharp';
 
 const PORT = Number(process.argv[2] || 5299);
 const LOG = process.argv[3] || 'test/tmp/mock-requests.jsonl';
@@ -31,6 +32,7 @@ function respondFor(body) {
       chosenHook: 0,
       scenes: ids.slice(0, 6).map((id, i) => ({ mediaId: id, purpose: ['후킹', '매장 소개', '분위기', '대표 메뉴', '음식 디테일', '마무리'][i], label: ['후킹장면', '매장외관', '인테리어', '대표메뉴', '음식클로즈업', '마무리'][i], captionLines: [['기념일 저녁', '어디 갈지 고민이라면'], ['테스트식당 성수점'], ['따뜻한 조명의', '아늑한 공간'], ['트러플 크림 파스타'], ['육즙 가득한 스테이크'], ['기념일 데이트로', '추천해요']][i], highlight: i === 3 ? ['트러플'] : [], motion: ['focusZoom', 'zoomIn', 'panRight', 'zoomIn', 'focusZoom', 'zoomOut'][i], weight: i === 3 ? 1.4 : 1, sfx: i === 3 ? 'ding' : 'none', narration: null, isHighlight: i === 3 })),
       infoCard: ['테스트식당 성수점', '서울 성수동', '트러플 크림 파스타 24,000원'], endingLines: ['기념일 데이트로 추천해요'], musicCategories: ['잔잔한 재즈', '세련된 라운지 음악'], unusedReason: '흐린 사진과 저화질 사진 제외',
+      outro: { title: '기념일 데이트로 추천해요', sub: '테스트식당 · 성수', cta: '자세한 후기는 블로그에서' },
       cover: { mediaId: ids[3] || ids[0], title: '트러플 향 가득한 기념일 저녁', sub: '테스트식당 · 성수', design: 'box', reason: '가장 맛있어 보이는 대표 메뉴 컷' },
     };
   }
@@ -49,6 +51,22 @@ http.createServer((req, res) => {
   let data = '';
   req.on('data', (d) => { data += d; });
   req.on('end', () => {
+    // ---- Gemini 이미지 생성 흉내 ----
+    if (req.method === 'GET' && req.url.startsWith('/v1beta/models?')) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({ models: [{ name: 'models/gemini-mock-text', supportedGenerationMethods: ['generateContent'] }, { name: 'models/gemini-mock-image', supportedGenerationMethods: ['generateContent'] }] }));
+    }
+    if (req.method === 'POST' && /\/v1beta\/models\/gemini-mock-image:generateContent/.test(req.url)) {
+      const body = JSON.parse(data);
+      fs.appendFileSync(LOG, `${JSON.stringify({ gemini: true, aspect: body.generationConfig?.imageConfig?.aspectRatio, prompt: body.contents?.[0]?.parts?.[0]?.text?.slice(0, 80) })}\n`);
+      // 2x2 보라색 PNG
+      const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="90" height="160"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3a2a4a"/><stop offset="1" stop-color="#c9a27a"/></linearGradient></defs><rect width="100%" height="100%" fill="url(#g)"/><circle cx="30" cy="50" r="14" fill="#fff" opacity=".25"/></svg>';
+      sharp(Buffer.from(svg)).png().toBuffer().then((buf) => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ candidates: [{ content: { parts: [{ inlineData: { mimeType: 'image/png', data: buf.toString('base64') } }] } }] }));
+      });
+      return;
+    }
     if (req.method === 'GET' && req.url.startsWith('/v1/models/')) {
       res.writeHead(200, { 'content-type': 'application/json' });
       return res.end(JSON.stringify({ type: 'model', id: req.url.split('/').pop(), display_name: 'Mock Model', created_at: '2026-01-01T00:00:00Z' }));

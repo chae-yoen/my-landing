@@ -262,6 +262,7 @@ const PLAN_SCHEMA = obj({
   musicCategories: arr(S),
   unusedReason: S,
   cover: obj({ mediaId: S, title: S, sub: SN, design: en(['clean', 'box', 'bold']), reason: S }),
+  outro: obj({ title: S, sub: SN, cta: SN }),
 });
 
 export async function aiPlanVideo({ blog, media, settings, styleHint, learnedStyle, narration }) {
@@ -318,7 +319,11 @@ ${narration ? '- AI 내레이션 사용: 각 장면 narration에 1문장(15자~3
    - title: 썸네일 제목 6~16자. 후킹 문구와 겹치지 않게, 블로그에서 확인된 특징·메뉴·상황만으로 궁금증을 주는 문구. 과장 표현 금지.
    - sub: 매장명·지역 등 짧은 보조 문구 (없으면 null).
    - design: clean(사진이 주인공, 하단 흰 글씨) / box(감성·고급, 명조 박스) / bold(트렌디, 노란 굵은 글씨) 중 영상 스타일에 어울리는 것.
-   - reason: 이 사진·문구를 고른 이유 한 문장.`,
+   - reason: 이 사진·문구를 고른 이유 한 문장.
+16. outro: 영상 맨 끝 약 2초 마무리(엔딩) 화면 문구. 갑자기 끝나지 않고 여운이 남게.
+   - title: 끝맺는 멘트 8~18자. 블로그의 총평·추천 대상·재방문 의사 등 실제 내용 기반 (예: '기념일 데이트로 추천해요'). 마지막 장면 자막과 다른 표현.
+   - sub: 매장명·지역 (없으면 null).
+   - cta: 짧은 행동 유도 문구 (예: '자세한 후기는 블로그에서', '저장해두고 다음에 가보세요'). 과장·강요 표현 금지.`,
   });
   // 안전장치: 존재하지 않는 미디어 ID 제거, 과장 표현 필터
   const ids = new Set(media.map((m) => m.id));

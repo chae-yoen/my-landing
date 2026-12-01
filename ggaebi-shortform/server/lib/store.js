@@ -43,6 +43,8 @@ export function createProject(settings = {}) {
       voice: settings.voice || 'natural-female',
       sfxEnabled: settings.sfxEnabled !== false,
       cover: settings.cover !== false,
+      outro: settings.outro !== false,
+      outroBg: settings.outroBg || 'color',
       useAiImages: settings.useAiImages ?? null,
     },
     source: null,

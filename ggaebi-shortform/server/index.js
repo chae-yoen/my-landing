@@ -31,6 +31,8 @@ import { I2V_PRESETS, estimateI2vCost, i2vAvailable, generateI2v } from './lib/i
 import { analyzeReferenceVideo, proposeFromEdits, saveLearnedProposal, approveLearned } from './lib/styleLearn.js';
 import { wrapCaption, shortenForCaption, containsBanned } from './lib/ruleAnalysis.js';
 import { CAPCUT_SUPPORT } from './lib/capcut.js';
+import { makeOutroBackground, aiImageAvailable, findImageModel, AI_IMAGE_COST } from './lib/outroBg.js';
+import { OUTRO_PALETTES } from '../shared/cover.js';
 
 const app = express();
 app.use(express.json({ limit: '20mb' }));
@@ -61,7 +63,7 @@ app.get('/api/status', wrap(async (req, res) => {
     app: '깨비의 AI 숏폼 메이커',
     version: '1.0.0',
     ffmpeg: ffmpegStatus(),
-    ai: { claude: aiAvailable(), tts: ttsAvailable(), i2v: i2vAvailable() },
+    ai: { claude: aiAvailable(), tts: ttsAvailable(), i2v: i2vAvailable(), image: aiImageAvailable() },
     music: libraryStatus(),
     settings: getSettings(),
     dataDir: DATA_DIR,
@@ -71,7 +73,7 @@ app.get('/api/status', wrap(async (req, res) => {
 
 app.get('/api/settings', (req, res) => res.json(getSettings()));
 app.put('/api/settings', wrap(async (req, res) => {
-  const allowed = ['claudeModel', 'claudeEffort', 'allowPhotoUpload', 'defaultPlatform', 'defaultDuration', 'defaultStyle', 'defaultMode', 'defaultSubtitleStyle', 'renderQuality', 'sfxEnabled', 'autoCover'];
+  const allowed = ['claudeModel', 'claudeEffort', 'allowPhotoUpload', 'defaultPlatform', 'defaultDuration', 'defaultStyle', 'defaultMode', 'defaultSubtitleStyle', 'renderQuality', 'sfxEnabled', 'autoCover', 'autoOutro', 'outroBg', 'geminiImageModel'];
   const patch = Object.fromEntries(Object.entries(req.body || {}).filter(([k]) => allowed.includes(k)));
   if (patch.claudeModel && !MODEL_PRICES[patch.claudeModel]) throw new Error('지원하지 않는 모델');
   res.json(saveSettings(patch));
@@ -97,6 +99,14 @@ app.post('/api/secrets/test', wrap(async (req, res) => {
     try {
       const v = await listAvailableVoices();
       return res.json({ ok: true, message: `연결 성공: 사용 가능한 한국어 음성 ${v.styles.filter((s) => s.available).length}개` });
+    } catch (e) {
+      return res.json({ ok: false, message: e.message });
+    }
+  }
+  if (name === 'GEMINI_API_KEY') {
+    try {
+      const model = await findImageModel();
+      return res.json({ ok: true, message: `연결 성공: 이미지 생성 모델 '${model}' 사용 가능 (확인에는 비용이 들지 않아요)` });
     } catch (e) {
       return res.json({ ok: false, message: e.message });
     }
@@ -129,6 +139,8 @@ app.get('/api/catalog', wrap(async (req, res) => {
     voices,
     i2vPresets: I2V_PRESETS,
     i2vCost: estimateI2vCost(5),
+    aiImageCost: AI_IMAGE_COST,
+    outroPalettes: OUTRO_PALETTES,
     models: MODEL_PRICES,
     sfx: listSfx().map(({ file, ...s }) => s),
   });
@@ -159,7 +171,7 @@ app.get('/api/projects', wrap(async (req, res) => {
 
 app.post('/api/projects', wrap(async (req, res) => {
   const s = getSettings();
-  const p = createProject({ platform: s.defaultPlatform, duration: s.defaultDuration, style: s.defaultStyle, mode: s.defaultMode, subtitleStyle: s.defaultSubtitleStyle, sfxEnabled: s.sfxEnabled, cover: s.autoCover !== false, ...(req.body || {}) });
+  const p = createProject({ platform: s.defaultPlatform, duration: s.defaultDuration, style: s.defaultStyle, mode: s.defaultMode, subtitleStyle: s.defaultSubtitleStyle, sfxEnabled: s.sfxEnabled, cover: s.autoCover !== false, outro: s.autoOutro !== false, outroBg: s.outroBg, ...(req.body || {}) });
   res.json(p);
 }));
 
@@ -544,6 +556,20 @@ app.post('/api/projects/:id/cover', upload.single('file'), wrap(async (req, res)
   } finally {
     cleanupFiles([req.file]);
   }
+}));
+
+// ---- 마무리(엔딩) 배경 ----
+app.post('/api/projects/:id/outro/background', wrap(async (req, res) => {
+  const { type = 'color', colors, mediaId, approved, timeline } = req.body || {};
+  if (type === 'ai') {
+    if (!aiImageAvailable()) throw Object.assign(new Error('Gemini API 키가 없어요. 환경 설정에서 입력해 주세요.'), { code: 'NO_KEY' });
+    if (!approved) throw new Error('AI 이미지 생성은 예상 비용을 확인하고 승인해야 실행돼요.');
+  }
+  const p = loadProject(req.params.id);
+  const tl = timeline || p.timeline;
+  const r = await makeOutroBackground(p, tl, { type, colors, mediaId });
+  if (r.model) await withProject(p.id, (pp) => addLog(pp, `AI 엔딩 배경 생성 (${r.model})`));
+  res.json(r);
 }));
 
 // ---- 내레이션 (TTS) ----

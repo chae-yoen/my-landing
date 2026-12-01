@@ -7,6 +7,7 @@ const KEY_GUIDE = {
   ANTHROPIC_API_KEY: { url: 'https://console.anthropic.com/settings/keys', what: '블로그 분석, 사진 분석, 영상 기획, 후킹 문구·자막·게시글 작성', free: '없으면 규칙 기반 분석으로 대체 (품질 낮음)' },
   GOOGLE_TTS_API_KEY: { url: 'https://console.cloud.google.com/apis/library/texttospeech.googleapis.com', what: 'AI 내레이션 (한국어 Neural2/WaveNet 음성)', free: '내레이션 없이 제작 (기본값)' },
   RUNWAY_API_KEY: { url: 'https://dev.runwayml.com/', what: 'AI 이미지 투 비디오 (선택, 유료)', free: '원본 사진 기반 움직임 편집 (기본값, 무료)' },
+  GEMINI_API_KEY: { url: 'https://aistudio.google.com/apikey', what: 'AI 엔딩 배경 이미지 생성 (선택, 유료 — 음식·사람·글자 없는 추상 배경만)', free: '스타일 색상·사진 블러 배경 (무료)' },
 };
 
 export default function Settings() {
@@ -84,6 +85,8 @@ export default function Settings() {
           <label className="field"><span className="field-label">렌더링 품질</span><select value={s.renderQuality} onChange={(e) => saveSetting({ renderQuality: e.target.value })}><option value="draft">빠른 확인용</option><option value="standard">표준</option><option value="high">고화질</option></select></label>
           <label className="check"><input type="checkbox" checked={s.sfxEnabled !== false} onChange={(e) => saveSetting({ sfxEnabled: e.target.checked })} /> 효과음 자동 삽입</label>
           <label className="check"><input type="checkbox" checked={s.autoCover !== false} onChange={(e) => saveSetting({ autoCover: e.target.checked })} /> 첫 장면에 후킹 커버 자동 넣기</label>
+          <label className="check"><input type="checkbox" checked={s.autoOutro !== false} onChange={(e) => saveSetting({ autoOutro: e.target.checked })} /> 마무리(엔딩) 장면 자동 넣기</label>
+          <label className="field"><span className="field-label">엔딩 배경 기본값</span><select value={s.outroBg || 'color'} onChange={(e) => saveSetting({ outroBg: e.target.value })}><option value="color">스타일 색상 (무료)</option><option value="blur">사진 블러 (무료)</option><option value="ai">AI 생성 이미지 (Gemini, 영상당 약 $0.04 — 선택하면 비용 발생에 동의하는 거예요)</option></select></label>
         </div>
       </section>
       <section className="card">
@@ -95,6 +98,7 @@ export default function Settings() {
             <tr><td>스크린샷 본문 인식</td><td>{status.ai.claude ? <Badge kind="ok">사용 가능</Badge> : <Badge kind="bad">불가</Badge>}</td><td className="small muted">Claude API 필요 — 대신 본문 붙여넣기 사용</td></tr>
             <tr><td>AI 내레이션</td><td>{status.ai.tts ? <Badge kind="ok">사용 가능</Badge> : <Badge kind="bad">불가</Badge>}</td><td className="small muted">Google Cloud TTS</td></tr>
             <tr><td>AI 이미지 투 비디오</td><td>{status.ai.i2v ? <Badge kind="ok">사용 가능</Badge> : <Badge kind="bad">불가</Badge>}</td><td className="small muted">Runway API</td></tr>
+            <tr><td>AI 엔딩 배경 이미지</td><td>{status.ai.image ? <Badge kind="ok">사용 가능</Badge> : <Badge kind="warn">색상·블러 배경으로 대체</Badge>}</td><td className="small muted">Google Gemini API</td></tr>
             <tr><td>배경음악·효과음 (내장 합성)</td><td><Badge kind="ok">사용 가능</Badge></td><td className="small muted">외부 연결 불필요</td></tr>
           </tbody>
         </table>

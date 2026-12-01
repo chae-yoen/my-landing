@@ -56,6 +56,9 @@ export const DEFAULT_SETTINGS = {
   renderQuality: 'standard',
   sfxEnabled: true,
   autoCover: true, // 영상 첫 장면에 후킹 커버(썸네일) 자동 삽입
+  autoOutro: true, // 영상 끝에 마무리(엔딩) 장면 자동 삽입
+  outroBg: 'color', // 엔딩 배경: color(스타일 색상) | blur(사진 블러) | ai(Gemini 이미지, 유료)
+  geminiImageModel: '', // 비워두면 계정에서 사용 가능한 이미지 모델 자동 선택
   port: 5178,
 };
 
@@ -73,6 +76,7 @@ const SECRET_KEYS = {
   ANTHROPIC_API_KEY: 'Claude API (블로그·사진 분석, 기획, 자막, 게시글)',
   GOOGLE_TTS_API_KEY: 'Google Cloud Text-to-Speech (AI 내레이션)',
   RUNWAY_API_KEY: 'Runway (AI 이미지 투 비디오)',
+  GEMINI_API_KEY: 'Google Gemini API (AI 엔딩 배경 이미지)',
 };
 
 export function getSecret(name) {

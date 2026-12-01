@@ -3,7 +3,9 @@ import { fileUrl, upload } from '../api.js';
 import { ensureFonts, hexA } from '../player/renderer.js';
 import { Slider, ColorInput, Modal } from './common.jsx';
 import MediaGrid from './MediaGrid.jsx';
-import { COVER_DESIGNS, coverDesignForStyle, applyCover } from '@shared/cover.js';
+import { COVER_DESIGNS, coverDesignForStyle, applyCover, applyOutro, outroPalette } from '@shared/cover.js';
+import { api } from '../api.js';
+import { useApp } from '../App.jsx';
 import { Badge, DataSourceTag } from './common.jsx';
 
 const W = 1080, H = 1920;
@@ -163,6 +165,86 @@ function VideoCoverPanel({ project, tl, updateTl }) {
   );
 }
 
+/** 영상 끝 마무리(엔딩) 장면 — 배경(스타일 색상 / 사진 블러 / AI 생성 이미지) + 끝맺는 멘트 */
+function OutroPanel({ project, tl, updateTl }) {
+  const { status, catalog, toast } = useApp();
+  const o = tl.outro || { enabled: false };
+  const pal = outroPalette(tl.styleId);
+  const [busy, setBusy] = useState(false);
+  const [colors, setColors] = useState(o.bgType === 'color' && o.colors ? o.colors : pal.colors);
+  const [approve, setApprove] = useState(false);
+  const [pick, setPick] = useState(false);
+  const b = project.blog || {};
+  const regionShort = b.region ? String(b.region).split(' ').slice(-1)[0] : null;
+  const defaults = () => ({
+    title: b.recommendedFor?.length ? `${b.recommendedFor.slice(0, 2).join('·')}에 추천해요` : '오늘의 기록은 여기까지',
+    sub: [b.placeName, regionShort].filter(Boolean).join(' · ') || null,
+    cta: '자세한 후기는 블로그에서', duration: 2, endFade: 0.6, bgType: 'color', by: 'rules',
+  });
+  const apply = (patch) => updateTl((x) => {
+    x.outro = { ...(x.outro?.title ? x.outro : { ...defaults(), ...(x.outro || {}) }), ...patch };
+    return applyOutro(x);
+  });
+  const makeBg = async (type, extra = {}) => {
+    setBusy(true);
+    try {
+      const r = await api.post(`/api/projects/${project.id}/outro/background`, { type, colors: type === 'color' ? colors : extra.colors, mediaId: extra.mediaId, approved: type === 'ai' ? approve : undefined, timeline: tl });
+      apply({ enabled: true, ...r, colors: type === 'color' ? colors : undefined, fallbackReason: null });
+      toast(type === 'ai' ? `AI 배경을 만들었어요 (${r.model})` : '엔딩 배경을 바꿨어요');
+    } catch (e) { toast(e.message, 'err'); } finally { setBusy(false); }
+  };
+  const toggle = async (on) => {
+    if (!on) return apply({ enabled: false });
+    if (o.bgFile) return apply({ enabled: true });
+    await makeBg('color');
+  };
+  return (
+    <section className="card">
+      <div className="row space-between wrap gap-s">
+        <h2>🎬 마무리(엔딩) 장면 {o.enabled && <DataSourceTag by={o.by} />}</h2>
+        <label className="check"><input type="checkbox" checked={!!o.enabled} disabled={busy} onChange={(e) => toggle(e.target.checked)} /> 엔딩 넣기</label>
+      </div>
+      <p className="small muted">영상이 갑자기 끝나지 않도록 마지막 {o.enabled ? `${(o.duration || 2).toFixed(2)}초` : '약 2초'}에 배경 + 끝맺는 멘트를 넣고, 화면이 부드럽게 어두워지며 끝나요. 전체 영상 길이는 처음 정한 길이 안에서 맞춰져요(새로 기획할 때).</p>
+      {o.fallbackReason && <div className="alert small">AI 배경 대신 스타일 색상 배경을 썼어요: {o.fallbackReason}</div>}
+      {o.enabled && (
+        <div className="cover-pick-row">
+          <div>{o.bgFile && <img className="cover-thumb" src={fileUrl(project.id, o.bgFile)} alt="엔딩 배경" />}</div>
+          <div className="stack">
+            <label className="field"><span className="field-label">끝맺는 멘트</span><textarea rows={2} value={o.title || ''} onChange={(e) => apply({ title: e.target.value })} /></label>
+            <label className="field"><span className="field-label">매장명·지역</span><input value={o.sub || ''} onChange={(e) => apply({ sub: e.target.value || null })} /></label>
+            <label className="field"><span className="field-label">행동 유도 문구 (비우면 생략)</span><input value={o.cta || ''} onChange={(e) => apply({ cta: e.target.value || null })} /></label>
+            <div className="field-label">배경</div>
+            <div className="chips">
+              <button className={`btn chip ${o.bgType === 'color' ? 'on' : ''}`} disabled={busy} onClick={() => makeBg('color')}>🎨 스타일 색상</button>
+              <button className={`btn chip ${o.bgType === 'blur' ? 'on' : ''}`} disabled={busy} onClick={() => setPick(true)}>📷 사진 블러</button>
+              <button className={`btn chip ${o.bgType === 'ai' ? 'on' : ''}`} disabled={busy || !status?.ai?.image || !approve} onClick={() => makeBg('ai')}>✨ AI 생성 이미지</button>
+            </div>
+            <div className="row gap-xs wrap">
+              <span className="small">색상</span>
+              <ColorInput value={colors[0]} onChange={(v) => setColors([v, colors[1]])} />
+              <ColorInput value={colors[1]} onChange={(v) => setColors([colors[0], v])} />
+              <button className="btn tiny" disabled={busy} onClick={() => makeBg('color')}>이 색으로 적용</button>
+              <button className="btn tiny ghost" onClick={() => setColors(pal.colors)}>스타일 기본색</button>
+            </div>
+            {status?.ai?.image ? (
+              <label className="check small"><input type="checkbox" checked={approve} onChange={(e) => setApprove(e.target.checked)} /> AI 이미지 1장 생성 비용(약 ${catalog?.aiImageCost?.usd}, Gemini)에 동의해요 — 음식·사람·글자 없는 추상 배경만 만들어요</label>
+            ) : (
+              <span className="hint">AI 생성 이미지는 환경 설정에서 Google Gemini API 키를 넣으면 쓸 수 있어요.</span>
+            )}
+            {busy && <span className="small muted">배경 만드는 중…</span>}
+            <Slider label="엔딩 길이" value={o.duration || 2} min={1} max={4} step={0.05} fmt={(v) => `${v.toFixed(2)}초`} onChange={(v) => apply({ duration: v })} />
+            <Slider label="마지막 어두워지기" value={o.endFade ?? 0.6} min={0} max={1.5} step={0.05} fmt={(v) => `${v.toFixed(2)}초`} onChange={(v) => apply({ endFade: v })} />
+            <Slider label="문구 위치 (위 ↔ 아래)" value={typeof o.position === 'number' ? o.position : 0.43} min={0.25} max={0.7} step={0.01} fmt={(v) => `${Math.round(v * 100)}%`} onChange={(v) => apply({ position: v })} />
+          </div>
+        </div>
+      )}
+      <Modal open={pick} onClose={() => setPick(false)} title="블러 배경에 쓸 사진 선택" wide>
+        <MediaGrid project={project} onProject={() => {}} selectable showUsage onSelect={(mm) => { setPick(false); makeBg('blur', { mediaId: mm.id, colors: [pal.colors[1]] }); }} />
+      </Modal>
+    </section>
+  );
+}
+
 export default function CoverMaker({ project, catalog, toast, setProject, tl, updateTl }) {
   const auto = bestCover(project);
   const hook = project.plan?.hooks?.[project.timeline?.hookIndex || 0]?.text || project.blog?.placeName || project.title || '';
@@ -216,6 +298,7 @@ export default function CoverMaker({ project, catalog, toast, setProject, tl, up
   return (
     <div className="stack">
     {tl && <VideoCoverPanel project={project} tl={tl} updateTl={updateTl} />}
+    {tl && <OutroPanel project={project} tl={tl} updateTl={updateTl} />}
     <div className="grid-side">
       <section className="card">
         <h2>별도 커버 이미지 직접 꾸미기</h2>

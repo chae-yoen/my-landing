@@ -27,7 +27,7 @@ export default function NarrationPanel({ project, tl, updateTl, catalog, toast }
     x.narration = { ...(x.narration || {}), enabled: true, voice: x.narration?.voice || 'natural-female', rate: 1, volume: 1, duckLevel: 0.3, segments: x.narration?.segments?.length ? x.narration.segments : [] };
     if (!x.narration.segments.length) {
       x.scenes.forEach((s, i) => {
-        const cap = x.captions.find((c) => c.sceneId === s.id && !c.isCover);
+        const cap = x.captions.find((c) => c.sceneId === s.id && !c.isCover && !c.isOutro);
         if (cap) x.narration.segments.push({ id: `nr_${Math.random().toString(36).slice(2, 8)}`, sceneId: s.id, text: cap.lines.join(' '), start: +(layout.items[i].start + 0.2).toFixed(3), duration: 0, file: null });
       });
     }

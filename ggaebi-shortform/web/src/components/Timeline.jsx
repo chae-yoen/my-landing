@@ -141,7 +141,7 @@ export default function Timeline({ project, tl, updateTl, selection, setSelectio
                     <div key={s.id} className={`clip ${sel('scene', s.id) ? 'sel' : ''} ${s.isHighlight ? 'hl' : ''}`}
                       style={{ left: it.start * pps + mv, width: Math.max(14, it.duration * pps + rs), zIndex: mv ? 5 : 1 }}
                       onPointerDown={(e) => { setSelection({ type: 'scene', id: s.id }); startDrag(e, { kind: 'scene-move', id: s.id }); }}>
-                      {m && <img src={fileUrl(project.id, m.thumbFile)} alt="" draggable={false} />}
+                      {(m || s.bgFile) && <img src={s.bgFile ? fileUrl(project.id, s.bgFile) : fileUrl(project.id, m.thumbFile)} alt="" draggable={false} />}
                       <span className="clip-label">{i + 1}. {s.label}{s.aiVideo ? ' 🤖' : ''}</span>
                       <span className="clip-dur">{(it.duration + rs / pps).toFixed(1)}s</span>
                       <div className="handle r" onPointerDown={(e) => { setSelection({ type: 'scene', id: s.id }); startDrag(e, { kind: 'scene-resize', id: s.id }); }} />
