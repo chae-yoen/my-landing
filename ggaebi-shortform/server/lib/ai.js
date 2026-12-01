@@ -51,6 +51,20 @@ const TRUTH_RULES = `당신은 네이버 블로거의 숏폼 영상 제작을 �
 - "무조건 가야 하는 곳", "1등", "역대급", "인생 최고", "웨이팅 필수", "현지인만 아는 숨은 맛집" 같은 근거 없는 과장 표현을 쓰지 않습니다.
 - 자연스럽고 담백한 한국어 구어체를 사용합니다. 광고 문구처럼 쓰지 않습니다.`;
 
+// 자막·후킹·내레이션 말투 규칙 — 사람이 말하듯 자연스럽게
+export const CAPTION_VOICE = `[자막 말투 — 아주 중요]
+- 블로거 본인이 팔로워에게 직접 말하듯 쓴 구어체로 쓰세요. 아래 '블로거 말투 참고 문장'의 존댓말/반말, 어미 습관, 감탄 표현을 따라 하세요.
+- 좋은 예: "여기 분위기 진짜 좋더라고요", "소스가 꾸덕해서 계속 손이 가요", "창가 자리 꼭 앉아보세요", "기념일에 왔는데 대만족이에요", "이 육즙 보이세요?"
+- 피할 예: "차분하고 고급스러운 인테리어", "다양하게 구성된 코스 메뉴", "따뜻한 조명의 아늑한 공간"처럼 명사로 끝나는 광고 카피·설명문, 번역투, '~를 제공합니다', '~를 경험할 수 있는'.
+- 어미를 다양하게 섞으세요(~요, ~더라고요, ~네요, ~죠?, 짧은 감탄, 질문). 같은 어미를 3장면 연속 쓰지 마세요.
+- 메뉴·가격 장면도 말하듯: "트러플 크림 파스타는 24,000원이에요", "이게 대표 메뉴예요".
+- '진짜·완전·너무' 같은 강조어는 영상 전체에서 2번 이하. 이모지·해시태그 금지(영상에 안 보여요).
+- 말투만 자연스럽게 바꾸고, 내용은 블로그에 있는 사실·감상만 쓰세요.`;
+
+function toneBlock(toneSamples) {
+  return toneSamples?.length ? `\n[블로거 말투 참고 문장 — 블로그 원문]\n${toneSamples.map((t) => `- ${t}`).join('\n')}\n` : '';
+}
+
 async function callJson({ system, content, schema, maxTokens = 16000, effort, purpose }) {
   const settings = getSettings();
   const model = settings.claudeModel || 'claude-opus-5-5';
@@ -236,7 +250,7 @@ export async function aiAnalyzeImages(items, blog, categories) {
 - matchedBlogPoint: 이 사진과 연결되는 블로그 내용 (없으면 null)
 - visibleItems: 사진에 실제로 보이는 대상 3~6개 (예: '파스타 접시', '원목 테이블', '간판', '창가 좌석')
 - menuMatch: 블로그 메뉴 목록 중 이 사진에 '확실히' 보이는 메뉴 이름 (애매하면 null, 음식 사진이 아니면 null)
-- captionIdeas: 이 사진 위에 올리기 좋은 자막 후보 2개 (각 8~16자). 사진에 보이는 것 + 블로그에 있는 사실만 사용. 사진에 없는 메뉴·장소·맛 이야기 금지`,
+- captionIdeas: 이 사진 위에 올리기 좋은 자막 후보 2개 (각 8~16자). 블로거가 말하듯 자연스러운 구어체(예: '소스가 꾸덕해요', '창가 자리 분위기 좋더라고요'), 명사로 끝나는 광고 카피 금지. 사진에 보이는 것 + 블로그에 있는 사실만 사용. 사진에 없는 메뉴·장소·맛 이야기 금지`,
     });
     const { data } = await callJson({ purpose: 'image-analysis', system: TRUTH_RULES, schema: IMAGE_SCHEMA, content, effort: 'low' });
     results.push(...data.results);
@@ -271,7 +285,7 @@ const PLAN_SCHEMA = obj({
   outro: obj({ title: S, sub: SN, cta: SN }),
 });
 
-export async function aiPlanVideo({ blog, media, settings, styleHint, learnedStyle, narration, images }) {
+export async function aiPlanVideo({ blog, media, settings, styleHint, learnedStyle, narration, images, toneSamples }) {
   const mediaList = media.map((m) => ({
     id: m.id,
     kind: m.kind,
@@ -314,13 +328,15 @@ ${JSON.stringify(mediaList)}
 - 영상 분위기: ${settings.mood || '자동'}
 - 장면 수: 약 ${sceneCount}개 (사진이 부족하면 줄이고, 같은 사진은 최대 1번만 사용)
 ${learnedStyle ? `- 사용자가 승인한 편집 스타일 규칙: ${JSON.stringify(learnedStyle)}` : ''}
-${narration ? '- AI 내레이션 사용: 각 장면 narration에 1문장(15자~30자)의 자연스러운 구어체 문장. 블로그 내용 기반.' : '- 내레이션 미사용: narration은 모두 null'}
+${narration ? '- AI 내레이션 사용: 각 장면 narration에 친구에게 말하듯 자연스러운 1문장(10~25자). 자막을 그대로 읽지 말고 같은 내용을 말로 풀어서. 장면이 짧으면 더 짧게. 블로그 내용 기반.' : '- 내레이션 미사용: narration은 모두 null'}
+${toneBlock(toneSamples)}
+${CAPTION_VOICE}
 
 [작성 규칙]
-1. hooks: 첫 1~3초용 후킹 문구 후보 5개 (각 8~18자). 블로그의 실제 특징·경험 기반. basis에 근거. chosenHook은 가장 적합한 후보의 인덱스(0~4).
+1. hooks: 첫 1~3초용 후킹 문구 후보 5개 (각 8~18자). 블로그의 실제 특징·경험 기반, 말 걸듯 자연스럽게 (예: '기념일 장소 고민이죠?', '성수에서 조용히 밥 먹고 싶다면'). 5개는 서로 다른 느낌(질문형·공감형·정보형·감탄형 등)으로. basis에 근거. chosenHook은 가장 적합한 후보의 인덱스(0~4).
 2. scenes: 시청자의 관심을 끄는 순서로 재구성 (블로그 순서를 그대로 따르지 말 것). 첫 장면은 hookScore가 높은 가장 매력적인 사진 + 선택된 후킹 문구를 captionLines로.
 3. 품질이 '흐림·흔들림·저화질'이거나 유사 사진 중 차선인 것은 가급적 제외. 모든 사진을 쓸 필요 없음.
-4. captionLines: 1~2줄, 줄당 8~16자. 한 장면에 핵심 하나만. 같은 표현 반복 금지. 블로그에 없는 맛·서비스 평가 금지.
+4. captionLines: 1~2줄, 줄당 8~16자. 한 장면에 핵심 하나만. 위 [자막 말투] 규칙대로 말하듯 쓰기. 같은 표현 반복 금지. 블로그에 없는 맛·서비스 평가 금지.
    ★ 가장 중요: 자막은 그 장면 사진에 실제로 보이는 것을 말해야 해요. 먼저 사진에 무엇이 보이는지 확인하고, 그와 관련된 블로그 사실을 골라 자막을 쓰세요.
    - 메뉴 이름·가격은 그 메뉴가 사진에 보일 때만 (menuMatch 또는 사진으로 확인). 인테리어·외관 사진에 음식 맛 이야기 금지, 음식 사진에 인테리어 이야기 금지.
    - 블로그 내용 중 어떤 사진과도 맞지 않는 내용은 자막에 쓰지 말고 버려도 돼요. 장면 순서를 위해 사진과 다른 내용을 억지로 붙이지 마세요.
@@ -363,7 +379,7 @@ ${narration ? '- AI 내레이션 사용: 각 장면 narration에 1문장(15자~3
 }
 
 // ---------------- 장면 하나만 재생성 ----------------
-export async function aiRegenerateScene({ blog, scene, media, neighbors, instruction, imageFile }) {
+export async function aiRegenerateScene({ blog, scene, media, neighbors, instruction, imageFile, toneSamples }) {
   const content = [];
   if (imageFile) {
     const buf = await analysisJpeg(imageFile, 768);
@@ -381,7 +397,9 @@ export async function aiRegenerateScene({ blog, scene, media, neighbors, instruc
 장면 목적: ${scene.purpose}
 앞뒤 장면 자막(중복 피하기): ${neighbors.join(' | ')}
 ${instruction ? `사용자 요청: ${instruction}` : ''}
-규칙: 1~2줄, 줄당 8~16자, 블로그 근거만, 앞뒤와 다른 표현, 사진에 보이지 않는 메뉴·장소 언급 금지.` }],
+규칙: 1~2줄, 줄당 8~16자, 블로그 근거만, 앞뒤와 다른 표현·어미, 사진에 보이지 않는 메뉴·장소 언급 금지.
+${toneBlock(toneSamples)}
+${CAPTION_VOICE}` }],
   });
   return data.options.filter((o) => !o.captionLines.some(containsBanned));
 }
@@ -392,7 +410,7 @@ const VERIFY_SCHEMA = obj({
 });
 
 /** 각 장면의 사진과 자막이 맞는지 Claude가 사진을 보며 검사하고, 안 맞으면 고친 자막을 제안 */
-export async function aiVerifyCaptions({ blog, items }) {
+export async function aiVerifyCaptions({ blog, items, toneSamples }) {
   const results = [];
   for (let i = 0; i < items.length; i += 8) {
     const batch = items.slice(i, i + 8);
@@ -409,7 +427,9 @@ export async function aiVerifyCaptions({ blog, items }) {
 - verdict: match(자막이 사진 내용과 맞음) / partial(대체로 맞지만 어긋난 부분 있음) / mismatch(사진과 다른 대상을 말함 — 예: 인테리어 사진인데 파스타 맛 이야기)
 - reason: 판단 이유 한 문장
 - fixedLines: match면 빈 배열. partial·mismatch면 이 사진에 맞게 고친 자막 1~2줄(줄당 8~16자). 사진에 보이는 것 + 블로그에 있는 사실만 사용, 과장 금지
-- fixedHighlight: 고친 자막 속 강조 단어 0~1개` });
+- fixedHighlight: 고친 자막 속 강조 단어 0~1개
+${toneBlock(toneSamples)}
+${CAPTION_VOICE}` });
     const { data } = await callJson({ purpose: 'caption-check', system: TRUTH_RULES, schema: VERIFY_SCHEMA, content, effort: 'low' });
     results.push(...data.results.map((r) => ({ ...r, fixedLines: (r.fixedLines || []).filter((l) => l && !containsBanned(l)).slice(0, 2) })));
   }

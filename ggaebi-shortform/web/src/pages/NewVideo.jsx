@@ -3,6 +3,7 @@ import { api, upload } from '../api.js';
 import { useApp, go } from '../App.jsx';
 import MediaGrid, { ACCEPT_MEDIA, uploadMedia } from '../components/MediaGrid.jsx';
 import { Dropzone, JobProgress, useJob, Badge } from '../components/common.jsx';
+import VoicePicker from '../components/VoicePicker.jsx';
 
 const DURATIONS = [
   { v: 15, l: '15초' }, { v: 20, l: '20초' }, { v: 30, l: '30초' }, { v: 45, l: '45초' }, { v: 60, l: '60초' }, { v: 'custom', l: '직접 설정' }, { v: 'auto', l: 'AI 자동 추천' },
@@ -154,11 +155,14 @@ export function OptionsPanel({ settings, onChange, catalog, status }) {
         <label className="check" title={status?.ai?.tts ? '' : 'Google TTS API 키가 필요해요'}>
           <input type="checkbox" checked={!!settings.narration} disabled={!status?.ai?.tts && !settings.narration} onChange={(e) => set('narration', e.target.checked)} /> AI 내레이션 {status?.ai?.tts ? '' : '(키 필요)'}
         </label>
-        {settings.narration && (
-          <select value={settings.voice} onChange={(e) => set('voice', e.target.value)}>
-            {(catalog?.voices?.styles || []).map((v) => <option key={v.id} value={v.id} disabled={catalog?.voices?.configured && !v.available}>{v.label} ({v.voice}){catalog?.voices?.configured && !v.available ? ' - 사용 불가' : ''}</option>)}
-          </select>
-        )}
+      </div>
+      {settings.narration && (
+        <div className="opt">
+          <div className="opt-label">🎙️ 내레이션 목소리</div>
+          <VoicePicker value={settings.voice || 'natural-female'} onChange={(v) => set('voice', v)} catalog={catalog} compact />
+        </div>
+      )}
+      <div className="opt row gap-m wrap">
       </div>
     </div>
   );

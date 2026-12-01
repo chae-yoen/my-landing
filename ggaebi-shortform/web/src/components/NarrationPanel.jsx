@@ -3,6 +3,7 @@ import { api, waitJob, fileUrl } from '../api.js';
 import { useApp } from '../App.jsx';
 import { Slider, JobProgress } from './common.jsx';
 import { layoutScenes } from '@shared/timeline.js';
+import VoicePicker from './VoicePicker.jsx';
 
 export default function NarrationPanel({ project, tl, updateTl, catalog, toast }) {
   const { status } = useApp();
@@ -40,13 +41,11 @@ export default function NarrationPanel({ project, tl, updateTl, catalog, toast }
       <label className="check"><input type="checkbox" checked={!!n.enabled} onChange={(e) => (e.target.checked ? addForScenes() : updateTl((x) => { x.narration = { ...x.narration, enabled: false }; }))} /> 내레이션 사용</label>
       {n.enabled && (
         <>
-          <label className="field">
+          <div className="field">
             <span className="field-label">목소리</span>
-            <select value={n.voice} onChange={(e) => updateTl((x) => { x.narration.voice = e.target.value; })}>
-              {(catalog?.voices?.styles || []).map((v) => <option key={v.id} value={v.id} disabled={catalog?.voices?.configured && !v.available}>{v.label} — {v.voice}{catalog?.voices?.configured && !v.available ? ' (계정에서 사용 불가)' : ''}</option>)}
-            </select>
-            <span className="hint">Google의 실제 한국어 음성(Neural2/WaveNet)만 제공해요. 키가 있으면 계정에서 사용 가능한지 확인해요.</span>
-          </label>
+            <VoicePicker value={n.voice} onChange={(v) => updateTl((x) => { x.narration.voice = v; })} catalog={catalog} />
+            <span className="hint">목소리를 바꾼 뒤 [전체 내레이션 생성]을 누르면 새 목소리로 다시 만들어져요.</span>
+          </div>
           <Slider label="말하기 속도" value={n.rate ?? 1} min={0.7} max={1.4} step={0.05} fmt={(v) => `${v.toFixed(2)}x`} onChange={(v) => updateTl((x) => { x.narration.rate = v; })} />
           <Slider label="내레이션 음량" value={n.volume ?? 1} min={0} max={2} step={0.05} fmt={(v) => `${Math.round(v * 100)}%`} onChange={(v) => updateTl((x) => { x.narration.volume = v; })} />
           <Slider label="내레이션 중 배경음악 음량" value={n.duckLevel ?? 0.3} min={0} max={1} step={0.05} fmt={(v) => `${Math.round(v * 100)}%`} onChange={(v) => updateTl((x) => { x.narration.duckLevel = v; })} />

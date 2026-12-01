@@ -84,7 +84,7 @@ export function rulePlan(project, styleId, totalSec) {
     const confident = !!(m.manualCategory || m.ai?.category);
     const aiMenu = m.ai?.menuMatch ? (blog.menus || []).find((x) => x.name === m.ai.menuMatch) || { name: m.ai.menuMatch } : null;
     if (aiMenu) {
-      caption = [aiMenu.name, aiMenu.price].filter(Boolean).join('\n');
+      caption = [aiMenu.name, aiMenu.price ? `${aiMenu.price}이에요` : null].filter(Boolean).join('\n');
       highlight = [aiMenu.name];
       const k = menus.findIndex((x) => x.name === aiMenu.name);
       if (k >= 0) menus.splice(k, 1);
@@ -100,7 +100,7 @@ export function rulePlan(project, styleId, totalSec) {
       if (blog.placeName) highlight = [blog.placeName];
     } else if (/대표 메뉴|메뉴 정보|추가 메뉴|디저트|음료/.test(purpose) && menus.length) {
       const mm = menus.shift();
-      caption = [mm.name, mm.price].filter(Boolean).join('\n');
+      caption = [mm.name, mm.price ? `${mm.price}이에요` : null].filter(Boolean).join('\n');
       highlight = [mm.name];
     } else if (/디테일|대표 메뉴|조리/.test(purpose)) {
       caption = take(tastes) || take(pros);
@@ -277,6 +277,17 @@ export function buildTimeline(project, plan, opts = {}) {
     if (lastCap) lastCap.position = lastCap.position === 'top' ? 'top' : 'bottom';
     tl.outro = { enabled: true, ...text, duration: outroD, bgType: project.settings.outroBg || 'color', bgFile: null, mediaId: null, endFade: 0.6 };
     applyOutro(tl);
+    // 엔딩 내레이션: 마지막 장면 내레이션과 겹치는 말이면 행동 유도 문구로 대신
+    const normN = (t) => String(t || '').replace(/[^가-힣A-Za-z0-9]/g, '');
+    const lastN = tl.narration?.segments?.[tl.narration.segments.length - 1]?.text;
+    const bigrams = (t) => { const x = normN(t); const set = new Set(); for (let i = 0; i < x.length - 1; i++) set.add(x.slice(i, i + 2)); return set; };
+    const sim = (a, b) => { const A = bigrams(a), Bs = bigrams(b); if (!A.size || !Bs.size) return 0; let n = 0; for (const g of A) if (Bs.has(g)) n++; return n / Math.min(A.size, Bs.size); };
+    const outroSay = lastN && sim(lastN, text.title) >= 0.6 ? text.cta : text.title;
+    if (tl.narration?.enabled && outroSay) {
+      const os = tl.scenes.find((x) => x.isOutro);
+      const ostart = tl.scenes.slice(0, tl.scenes.indexOf(os)).reduce((a, x) => a + x.duration, 0);
+      tl.narration.segments.push({ id: uid('nr'), sceneId: 'sc_outro', text: outroSay, start: +(ostart + 0.25).toFixed(3), duration: 0, file: null });
+    }
   } else {
     tl.outro = { enabled: false };
   }
@@ -447,7 +458,8 @@ function buildTimelineCore(project, plan, opts = {}) {
   if (narration.enabled) {
     let acc = 0;
     scenes.forEach((s) => {
-      if (s.narration) narration.segments.push({ id: uid('nr'), sceneId: s.id, text: s.narration, start: +(acc + 0.2).toFixed(3), duration: 0, file: null });
+      const text = s.narration || (s.captionLines || []).join(' ');
+      if (text) narration.segments.push({ id: uid('nr'), sceneId: s.id, text, start: +(acc + 0.2).toFixed(3), duration: 0, file: null });
       acc += s.duration;
     });
   }

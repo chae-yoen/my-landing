@@ -3,6 +3,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import sharp from 'sharp';
+import { spawnSync } from 'node:child_process';
 
 const PORT = Number(process.argv[2] || 5299);
 const LOG = process.argv[3] || 'test/tmp/mock-requests.jsonl';
@@ -34,7 +35,7 @@ function respondFor(body) {
       styleId: 'premium', styleReason: '기념일 코스 레스토랑이라 프리미엄 스타일', concept: '기념일 저녁의 차분한 분위기',
       hooks: [{ text: '기념일 저녁, 어디 갈지 고민이라면', reason: '방문 목적 기반', basis: '결혼기념일' }, { text: '성수에서 조용히 식사하고 싶다면', reason: '프라이빗 룸', basis: '프라이빗 룸' }, { text: '트러플 향 가득한 파스타', reason: '메뉴', basis: '트러플 크림 파스타' }, { text: '역대급 맛집 발견', reason: 'x', basis: 'x' }, { text: '음식만큼 공간도 좋았던 곳', reason: '인테리어', basis: '인테리어' }],
       chosenHook: 0,
-      scenes: ids.slice(0, 6).map((id, i) => ({ mediaId: id, purpose: ['후킹', '매장 소개', '분위기', '대표 메뉴', '음식 디테일', '마무리'][i], label: ['후킹장면', '매장외관', '인테리어', '대표메뉴', '음식클로즈업', '마무리'][i], captionLines: [['기념일 저녁', '어디 갈지 고민이라면'], ['테스트식당 성수점'], ['따뜻한 조명의', '아늑한 공간'], ['트러플 크림 파스타'], ['육즙 가득한 스테이크'], ['기념일 데이트로', '추천해요']][i], highlight: i === 3 ? ['트러플'] : [], motion: ['focusZoom', 'zoomIn', 'panRight', 'zoomIn', 'focusZoom', 'zoomOut'][i], weight: i === 3 ? 1.4 : 1, sfx: i === 3 ? 'ding' : 'none', narration: null, isHighlight: i === 3 })),
+      scenes: ids.slice(0, 6).map((id, i) => ({ mediaId: id, purpose: ['후킹', '매장 소개', '분위기', '대표 메뉴', '음식 디테일', '마무리'][i], label: ['후킹장면', '매장외관', '인테리어', '대표메뉴', '음식클로즈업', '마무리'][i], captionLines: [['기념일 저녁', '어디 갈지 고민이라면'], ['테스트식당 성수점'], ['따뜻한 조명의', '아늑한 공간'], ['트러플 크림 파스타'], ['육즙 가득한 스테이크'], ['기념일 데이트로', '추천해요']][i], highlight: i === 3 ? ['트러플'] : [], motion: ['focusZoom', 'zoomIn', 'panRight', 'zoomIn', 'focusZoom', 'zoomOut'][i], weight: i === 3 ? 1.4 : 1, sfx: i === 3 ? 'ding' : 'none', narration: /내레이션 사용/.test(text) ? ['기념일이라 여기 와봤어요', '성수에 있는 테스트식당이에요', '조명이 따뜻해서 분위기가 좋더라고요', '트러플 크림 파스타 꼭 드셔보세요', '스테이크 육즙이 정말 많았어요', '기념일 데이트로 추천해요'][i] : null, isHighlight: i === 3 })),
       infoCard: ['테스트식당 성수점', '서울 성수동', '트러플 크림 파스타 24,000원'], endingLines: ['기념일 데이트로 추천해요'], musicCategories: ['잔잔한 재즈', '세련된 라운지 음악'], unusedReason: '흐린 사진과 저화질 사진 제외',
       outro: { title: '기념일 데이트로 추천해요', sub: '테스트식당 · 성수', cta: '자세한 후기는 블로그에서' },
       cover: { mediaId: ids[3] || ids[0], title: '트러플 향 가득한 기념일 저녁', sub: '테스트식당 · 성수', design: 'box', reason: '가장 맛있어 보이는 대표 메뉴 컷' },
@@ -55,6 +56,24 @@ http.createServer((req, res) => {
   let data = '';
   req.on('data', (d) => { data += d; });
   req.on('end', () => {
+    // ---- Google TTS 흉내 ----
+    if (req.method === 'GET' && req.url.startsWith('/v1/voices')) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({ voices: [
+        { name: 'ko-KR-Neural2-A', languageCodes: ['ko-KR'], ssmlGender: 'FEMALE' }, { name: 'ko-KR-Neural2-B', languageCodes: ['ko-KR'], ssmlGender: 'FEMALE' },
+        { name: 'ko-KR-Neural2-C', languageCodes: ['ko-KR'], ssmlGender: 'MALE' }, { name: 'ko-KR-Wavenet-A', languageCodes: ['ko-KR'], ssmlGender: 'FEMALE' },
+        { name: 'ko-KR-Wavenet-B', languageCodes: ['ko-KR'], ssmlGender: 'FEMALE' }, { name: 'ko-KR-Wavenet-D', languageCodes: ['ko-KR'], ssmlGender: 'MALE' },
+        { name: 'ko-KR-Chirp3-HD-Aoede', languageCodes: ['ko-KR'], ssmlGender: 'FEMALE' }, { name: 'ko-KR-Chirp3-HD-Charon', languageCodes: ['ko-KR'], ssmlGender: 'MALE' },
+      ] }));
+    }
+    if (req.method === 'POST' && req.url.startsWith('/v1/text:synthesize')) {
+      const body = JSON.parse(data);
+      const len = Math.max(0.6, (body.input?.text || '').length * 0.16 / (body.audioConfig?.speakingRate || 1));
+      fs.appendFileSync(LOG, `${JSON.stringify({ tts: body.voice?.name, rate: body.audioConfig?.speakingRate, pitch: body.audioConfig?.pitch, text: body.input?.text })}\n`);
+      const r = spawnSync('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', `sine=frequency=330:duration=${len.toFixed(2)}`, '-ac', '1', '-c:a', 'libmp3lame', '-b:a', '64k', '-f', 'mp3', 'pipe:1']);
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({ audioContent: r.stdout.toString('base64') }));
+    }
     // ---- Gemini 이미지 생성 흉내 ----
     if (req.method === 'GET' && req.url.startsWith('/v1beta/models?')) {
       res.writeHead(200, { 'content-type': 'application/json' });

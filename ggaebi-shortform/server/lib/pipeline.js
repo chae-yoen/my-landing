@@ -93,6 +93,7 @@ export async function planStep(p, opts = {}) {
         : null;
       plan = await aiPlanVideo({
         images,
+        toneSamples: toneSamples(p.blogRaw),
         blog: p.blog,
         media: p.media.filter((m) => !m.excluded),
         settings: { duration: total, style: styleId, mood: p.settings.mood, platformLabel: PLATFORMS[p.settings.platform] || '전체 플랫폼' },
@@ -200,7 +201,7 @@ export async function verifyCaptionsStep(p, tl, { apply = false, sceneIds = null
     items.push({ sceneId: s.id, file: path.join(dir, m.kind === 'video' ? m.frameFile : m.workFile), lines: cap.lines, purpose: s.purpose, isHook: !!cap.isHook });
   }
   if (!items.length) return { results: [], applied: 0 };
-  const results = await aiVerifyCaptions({ blog: p.blog || {}, items });
+  const results = await aiVerifyCaptions({ blog: p.blog || {}, items, toneSamples: toneSamples(p.blogRaw) });
   let applied = 0;
   if (apply) {
     for (const r of results) {
@@ -216,6 +217,15 @@ export async function verifyCaptionsStep(p, tl, { apply = false, sceneIds = null
   }
   p.captionCheck = { at: new Date().toISOString(), results, applied };
   return { results, applied };
+}
+
+/** 블로그 원문에서 블로거 말투가 드러나는 문장 몇 개 (자막을 사람 말투로 쓰게 하는 참고용) */
+export function toneSamples(raw) {
+  const sents = String(raw?.text || '').split(/(?<=[.!?~ㅎㅋ])\s+|\n+/).map((x) => x.trim())
+    .filter((x) => x.length >= 8 && x.length <= 45 && /[요다죠네음함ㅎㅋ!~]$|[요다죠네]\W*$/.test(x) && !/^\[/.test(x));
+  if (sents.length <= 8) return sents;
+  const step = sents.length / 8;
+  return Array.from({ length: 8 }, (_, i) => sents[Math.floor(i * step)]);
 }
 
 export async function postsStep(p) {

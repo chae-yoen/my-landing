@@ -13,7 +13,7 @@ import {
 } from './lib/store.js';
 import { fetchNaverPost, fromPastedText, fromDocumentFile, BlogFetchError } from './lib/blog.js';
 import { ingestFile, computeQualityFlags, categorySetFor, kindOf } from './lib/media.js';
-import { analyzeBlogStep, analyzeMediaStep, planStep, renderStep, postsStep, verifyCaptionsStep } from './lib/pipeline.js';
+import { analyzeBlogStep, analyzeMediaStep, planStep, renderStep, postsStep, verifyCaptionsStep, toneSamples } from './lib/pipeline.js';
 import { runJob, getJob, cancelJob, jobsForProject, updateJob } from './lib/jobs.js';
 import { aiAvailable, aiOcrScreenshots, aiRegenerateScene, estimateCost, recentUsage, MODEL_PRICES } from './lib/ai.js';
 import {
@@ -26,7 +26,7 @@ import { realignToMusic, reflowTimeline, buildTimeline } from './lib/planner.js'
 import { renderStill, blurFillCanvas, VARIANTS } from './lib/render.js';
 import { buildCapcutPackage } from './lib/exporter.js';
 import { buildSrt, buildAss } from './lib/subtitles.js';
-import { VOICE_STYLES, listAvailableVoices, synthesize, ttsAvailable, estimateTtsCost } from './lib/tts.js';
+import { VOICE_STYLES, listAvailableVoices, synthesize, ttsAvailable, estimateTtsCost, generateNarration, voiceSample } from './lib/tts.js';
 import { I2V_PRESETS, estimateI2vCost, i2vAvailable, generateI2v } from './lib/i2v.js';
 import { analyzeReferenceVideo, proposeFromEdits, saveLearnedProposal, approveLearned } from './lib/styleLearn.js';
 import { wrapCaption, shortenForCaption, containsBanned } from './lib/ruleAnalysis.js';
@@ -436,7 +436,7 @@ app.post('/api/projects/:id/scenes/:sid/regenerate', wrap(async (req, res) => {
   let by = 'rules';
   if (aiAvailable()) {
     const imageFile = getSettings().allowPhotoUpload && media ? path.join(projectDir(p.id), media.kind === 'video' ? media.frameFile : media.workFile) : null;
-    options = await aiRegenerateScene({ blog: p.blog || {}, scene: { ...scene, captionLines: cap?.lines || [] }, media, neighbors, instruction: req.body?.instruction, imageFile });
+    options = await aiRegenerateScene({ blog: p.blog || {}, scene: { ...scene, captionLines: cap?.lines || [] }, media, neighbors, instruction: req.body?.instruction, imageFile, toneSamples: toneSamples(p.blogRaw) });
     by = 'claude';
   } else {
     // 규칙 기반: 블로그에서 아직 쓰지 않은 문장들로 대안 생성
@@ -592,20 +592,20 @@ app.post('/api/projects/:id/narration/generate', wrap(async (req, res) => {
     const ids = req.body.segmentIds;
     const segs = tl.narration.segments.filter((s) => !ids || ids.includes(s.id));
     const dir = projectDir(p0.id);
-    const results = {};
-    for (let i = 0; i < segs.length; i++) {
-      const s = segs[i];
-      updateJob(job, i / segs.length, `음성 생성 ${i + 1}/${segs.length}`);
-      const rel = `narration/${s.id}_${Date.now()}.mp3`;
-      const out = await synthesize(s.text, tl.narration.voice, { rate: tl.narration.rate || 1, outFile: path.join(dir, rel) });
-      results[s.id] = { file: rel, duration: +out.duration.toFixed(3) };
-    }
+    // 겹침 판단은 전체 문장 기준으로 하되, 요청한 문장만 다시 만든다
+    const all = await generateNarration(segs, { voice: tl.narration.voice, rate: tl.narration.rate || 1, dir, total: tl.total, onProgress: (f, st) => updateJob(job, f, st), all: tl.narration.segments });
+    const results = all;
     await withProject(p0.id, (p) => {
       for (const s of p.timeline.narration.segments) if (results[s.id]) Object.assign(s, results[s.id]);
     });
     return { count: segs.length };
   });
   res.json(job);
+}));
+app.post('/api/tts/sample', wrap(async (req, res) => {
+  if (!ttsAvailable()) throw Object.assign(new Error('Google TTS API 키가 필요해요. 환경 설정에서 입력해 주세요.'), { code: 'NO_KEY' });
+  const r = await voiceSample(req.body?.voice);
+  res.json({ url: r.url });
 }));
 app.get('/api/narration/estimate', (req, res) => res.json(estimateTtsCost(Number(req.query.chars) || 0)));
 
@@ -654,14 +654,10 @@ app.post('/api/projects/:id/oneclick', wrap(async (req, res) => {
     if (p1.timeline.narration?.enabled && ttsAvailable() && p1.timeline.narration.segments.length) {
       updateJob(job, 0.25, '4/6 AI 내레이션 생성');
       const dir = projectDir(id);
-      const results = {};
-      for (const s of p1.timeline.narration.segments) {
-        const rel = `narration/${s.id}.mp3`;
-        try {
-          const out = await synthesize(s.text, p1.timeline.narration.voice, { outFile: path.join(dir, rel) });
-          results[s.id] = { file: rel, duration: +out.duration.toFixed(3) };
-        } catch (e) { job.log.push({ at: Date.now(), stage: `내레이션 실패: ${e.message}` }); break; }
-      }
+      let results = {};
+      try {
+        results = await generateNarration(p1.timeline.narration.segments, { voice: p1.timeline.narration.voice, rate: p1.timeline.narration.rate || 1, dir, total: p1.timeline.total, onProgress: (f, st) => updateJob(job, 0.25 + f * 0.03, `4/6 ${st}`) });
+      } catch (e) { job.log.push({ at: Date.now(), stage: `내레이션 실패: ${e.message}` }); }
       await withProject(id, (p) => { for (const s of p.timeline.narration.segments) if (results[s.id]) Object.assign(s, results[s.id]); });
     }
     check();
@@ -788,6 +784,7 @@ app.get('/files/:pid/*', (req, res) => {
 });
 app.get('/media/music/:kind/:file', (req, res) => sendSafe(path.join(MUSIC_DIR, req.params.kind === 'user' ? 'user' : 'builtin'), req.params.file, res, req.query.download === '1'));
 app.get('/media/sfx/:file', (req, res) => sendSafe(SFX_DIR, req.params.file, res));
+app.get('/media/tts-samples/:file', (req, res) => sendSafe(path.join(DATA_DIR, 'tts-samples'), req.params.file, res));
 app.use('/fonts', express.static(FONTS_DIR, { maxAge: '7d' }));
 
 if (fs.existsSync(WEB_DIST)) {

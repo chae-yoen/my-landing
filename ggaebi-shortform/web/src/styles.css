@@ -347,3 +347,8 @@ input[type=range] { accent-color: var(--green-d); }
 .check-item img { width: 64px; height: 84px; object-fit: cover; border-radius: 8px; flex: none; }
 @media (max-width: 900px) { .pick-layout { grid-template-columns: 1fr; } .pick-player { position: static; } }
 .pick-card .vid-badge { bottom: auto; top: 6px; left: auto; right: 6px; }
+.voice-picker { display: flex; flex-direction: column; gap: 6px; }
+.voice { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--white); cursor: pointer; }
+.voice.on { border-color: var(--green-d); background: #f3faf5; }
+.voice.disabled { opacity: .5; }
+.inspector .voice, .edit-layout .voice { color: var(--text); }
