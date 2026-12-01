@@ -5,6 +5,7 @@ import { Badge, JobProgress, useJob, Slider } from './common.jsx';
 import Player from '../player/Player.jsx';
 import { wrapLines } from './CaptionList.jsx';
 import { go } from '../App.jsx';
+import VoicePicker from './VoicePicker.jsx';
 
 /** 렌더링 전에 후킹 문구(= 썸네일 커버 문구)와 썸네일 사진을 직접 고르는 화면 */
 export default function HookCoverPicker({ project, tl, updateTl, catalog, tracks, sfxList, toast, reload }) {
@@ -48,6 +49,13 @@ export default function HookCoverPicker({ project, tl, updateTl, catalog, tracks
     if (hc) hc.lines = wrapLines(text);
   });
 
+  const writeScript = async () => {
+    try {
+      const p = await api.post(`/api/projects/${project.id}/narration/script`, { timeline: tl });
+      updateTl(() => p.timeline);
+      toast('AI가 내레이션 대본을 썼어요');
+    } catch (e) { toast(e.message, 'err'); }
+  };
   const render = async () => {
     try {
       await api.put(`/api/projects/${project.id}/timeline`, { timeline: tl });
@@ -120,6 +128,19 @@ export default function HookCoverPicker({ project, tl, updateTl, catalog, tracks
             <textarea rows={2} value={hookCap.lines.join('\n')} onChange={(e) => updateTl((x) => { const hc = x.captions.find((k) => k.isHook); hc.lines = e.target.value.split('\n').slice(0, 2); })} />
           </section>
         )}
+
+        <section className="card">
+          <div className="row space-between wrap gap-s">
+            <h2>④ 🎙️ 내레이션</h2>
+            <label className="switch"><input type="checkbox" checked={!!tl.narration?.enabled} onChange={(e) => (e.target.checked && !tl.narration?.segments?.length ? writeScript() : updateTl((x) => { x.narration = { ...(x.narration || {}), enabled: e.target.checked }; }))} /><span>{tl.narration?.enabled ? '켜짐' : '꺼짐'}</span></label>
+          </div>
+          {tl.narration?.enabled && (
+            <>
+              <VoicePicker value={tl.narration.voice || 'natural-female'} onChange={(v) => updateTl((x) => { x.narration.voice = v; })} catalog={catalog} compact />
+              <p className="hint">대본 {tl.narration.segments?.length || 0}문장 — 고치려면 <a href={`#/p/${project.id}/narration`}>🎙️ 내레이션 탭</a>. 음성은 [이대로 영상 만들기]를 누르면 고른 목소리로 자동으로 만들어져요.</p>
+            </>
+          )}
+        </section>
 
         <section className="card generate">
           <button className="btn primary huge" disabled={job?.status === 'running'} onClick={render}>✅ 이대로 영상 만들기</button>

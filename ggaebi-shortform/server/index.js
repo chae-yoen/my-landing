@@ -13,7 +13,7 @@ import {
 } from './lib/store.js';
 import { fetchNaverPost, fromPastedText, fromDocumentFile, BlogFetchError } from './lib/blog.js';
 import { ingestFile, computeQualityFlags, categorySetFor, kindOf } from './lib/media.js';
-import { analyzeBlogStep, analyzeMediaStep, planStep, renderStep, postsStep, verifyCaptionsStep, toneSamples } from './lib/pipeline.js';
+import { analyzeBlogStep, analyzeMediaStep, planStep, renderStep, postsStep, verifyCaptionsStep, toneSamples, ensureNarrationAudio, buildNarrationScript } from './lib/pipeline.js';
 import { runJob, getJob, cancelJob, jobsForProject, updateJob } from './lib/jobs.js';
 import { aiAvailable, aiOcrScreenshots, aiRegenerateScene, estimateCost, recentUsage, MODEL_PRICES } from './lib/ai.js';
 import {
@@ -74,7 +74,7 @@ app.get('/api/status', wrap(async (req, res) => {
 
 app.get('/api/settings', (req, res) => res.json(getSettings()));
 app.put('/api/settings', wrap(async (req, res) => {
-  const allowed = ['claudeModel', 'claudeEffort', 'allowPhotoUpload', 'defaultPlatform', 'defaultDuration', 'defaultStyle', 'defaultMode', 'defaultSubtitleStyle', 'renderQuality', 'sfxEnabled', 'autoCover', 'autoOutro', 'outroBg', 'geminiImageModel', 'reviewHookCover'];
+  const allowed = ['claudeModel', 'claudeEffort', 'allowPhotoUpload', 'defaultPlatform', 'defaultDuration', 'defaultStyle', 'defaultMode', 'defaultSubtitleStyle', 'renderQuality', 'sfxEnabled', 'autoCover', 'autoOutro', 'outroBg', 'geminiImageModel', 'reviewHookCover', 'defaultNarration'];
   const patch = Object.fromEntries(Object.entries(req.body || {}).filter(([k]) => allowed.includes(k)));
   if (patch.claudeModel && !MODEL_PRICES[patch.claudeModel]) throw new Error('지원하지 않는 모델');
   res.json(saveSettings(patch));
@@ -487,6 +487,9 @@ app.post('/api/projects/:id/render', wrap(async (req, res) => {
     const prevStatus = p.status;
     await withProject(p.id, (pp) => { pp.status = 'rendering'; });
     try {
+      if (VARIANTS[variant].narration) {
+        await withProject(p.id, (pp) => ensureNarrationAudio(pp, pp.timeline, { onProgress: (f, s) => updateJob(job, f * 0.08, `내레이션 ${s}`) }).catch((e) => addLog(pp, `내레이션 생성 실패: ${e.message}`, 'warn')));
+      }
       p = loadProject(req.params.id);
       const { rec } = await renderStep(p, variant, { signal, quality: req.body.quality, onProgress: (f, s) => updateJob(job, f, s) });
       await withProject(p.id, (pp) => {
@@ -597,11 +600,19 @@ app.post('/api/projects/:id/narration/generate', wrap(async (req, res) => {
     const all = await generateNarration(segs, { voice: tl.narration.voice, rate: tl.narration.rate || 1, dir, total: tl.total, onProgress: (f, st) => updateJob(job, f, st), all: tl.narration.segments });
     const results = all;
     await withProject(p0.id, (p) => {
-      for (const s of p.timeline.narration.segments) if (results[s.id]) Object.assign(s, results[s.id]);
+      for (const s of p.timeline.narration.segments) if (results[s.id]) Object.assign(s, results[s.id], { voiceUsed: tl.narration.voice, textUsed: s.text, rateUsed: tl.narration.rate || 1 });
     });
     return { count: segs.length };
   });
   res.json(job);
+}));
+app.post('/api/projects/:id/narration/script', wrap(async (req, res) => {
+  const p = await withProject(req.params.id, async (pp) => {
+    if (req.body?.timeline) pp.timeline = req.body.timeline;
+    pp.timeline.narration = { ...(pp.timeline.narration || {}), voice: req.body?.voice || pp.timeline.narration?.voice || 'natural-female' };
+    await buildNarrationScript(pp, pp.timeline);
+  });
+  res.json(p);
 }));
 app.post('/api/tts/sample', wrap(async (req, res) => {
   if (!ttsAvailable()) throw Object.assign(new Error('Google TTS API 키가 필요해요. 환경 설정에서 입력해 주세요.'), { code: 'NO_KEY' });
@@ -651,15 +662,9 @@ app.post('/api/projects/:id/oneclick', wrap(async (req, res) => {
     updateJob(job, 0.18, '3/6 콘셉트·후킹 문구·스토리보드·자막 구성');
     await withProject(id, async (p) => { p.status = 'producing'; await planStep(p); });
     check();
-    const p1 = loadProject(id);
-    if (p1.timeline.narration?.enabled && ttsAvailable() && p1.timeline.narration.segments.length) {
+    if (loadProject(id).timeline.narration?.enabled) {
       updateJob(job, 0.25, '4/6 AI 내레이션 생성');
-      const dir = projectDir(id);
-      let results = {};
-      try {
-        results = await generateNarration(p1.timeline.narration.segments, { voice: p1.timeline.narration.voice, rate: p1.timeline.narration.rate || 1, dir, total: p1.timeline.total, onProgress: (f, st) => updateJob(job, 0.25 + f * 0.03, `4/6 ${st}`) });
-      } catch (e) { job.log.push({ at: Date.now(), stage: `내레이션 실패: ${e.message}` }); }
-      await withProject(id, (p) => { for (const s of p.timeline.narration.segments) if (results[s.id]) Object.assign(s, results[s.id]); });
+      await withProject(id, (p) => ensureNarrationAudio(p, p.timeline, { onProgress: (f, st) => updateJob(job, 0.25 + f * 0.03, `4/6 ${st}`) }).catch((e) => { job.log.push({ at: Date.now(), stage: `내레이션 실패: ${e.message}` }); }));
     }
     check();
     if (req.body?.reviewBeforeRender) {

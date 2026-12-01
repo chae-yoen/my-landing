@@ -413,6 +413,30 @@ ${CAPTION_VOICE}` }],
   return data.options.filter((o) => !o.captionLines.some(containsBanned));
 }
 
+// ---------------- 내레이션 대본 ----------------
+export async function aiNarrationScript({ blog, items, toneSamples }) {
+  const { data } = await callJson({
+    purpose: 'narration-script',
+    system: TRUTH_RULES,
+    effort: 'low',
+    schema: obj({ lines: arr(obj({ id: S, text: S })) }),
+    content: `숏폼 영상에 들어갈 여성 내레이션 대본을 써 주세요. 각 구간마다 한 문장씩.
+블로그 정보: ${JSON.stringify({ placeName: blog.placeName, region: blog.region, menus: blog.menus, tasteImpressions: blog.tasteImpressions, pros: blog.pros, recommendedFor: blog.recommendedFor, conclusion: blog.conclusion }).slice(0, 5000)}
+
+[구간 목록] (id / 화면 자막 / 구간 길이)
+${items.map((it) => `- ${it.id} / "${it.lines.join(' ')}" / ${it.duration.toFixed(1)}초 → 최대 ${Math.max(6, Math.floor(it.duration * 6))}자`).join('\n')}
+
+규칙:
+- 친구에게 말하듯 자연스러운 구어체. 화면 자막을 그대로 읽지 말고 같은 내용을 말로 풀어서.
+- 각 문장은 표시된 최대 글자 수 이하 (말하는 시간이 구간보다 길면 안 돼요).
+- 앞뒤 문장이 자연스럽게 이어지게, 같은 어미 반복 금지.
+- 블로그에 있는 사실·감상만. 과장 금지.
+${toneBlock(toneSamples)}
+${CAPTION_VOICE}`,
+  });
+  return Object.fromEntries((data.lines || []).filter((l) => l.text && !containsBanned(l.text)).map((l) => [l.id, l.text]));
+}
+
 // ---------------- 자막·사진 일치 검사 ----------------
 const VERIFY_SCHEMA = obj({
   results: arr(obj({ sceneId: S, verdict: en(['match', 'partial', 'mismatch']), seen: S, reason: S, fixedLines: arr(S), fixedHighlight: arr(S), offPhotos: arr(I) })),

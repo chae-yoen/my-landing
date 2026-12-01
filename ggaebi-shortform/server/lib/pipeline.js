@@ -1,7 +1,8 @@
 // 제작 파이프라인: 블로그 분석 → 사진 분석 → 기획(콘셉트·후킹·스토리보드·자막) → 타임라인 → 렌더링
 import fs from 'node:fs';
 import path from 'node:path';
-import { aiAvailable, aiAnalyzeBlog, aiAnalyzeImages, aiPlanVideo, aiGeneratePosts, aiVerifyCaptions } from './ai.js';
+import { aiAvailable, aiAnalyzeBlog, aiAnalyzeImages, aiPlanVideo, aiGeneratePosts, aiVerifyCaptions, aiNarrationScript } from './ai.js';
+import { ttsAvailable, generateNarration } from './tts.js';
 import { ruleAnalyzeBlog, ruleHooks } from './ruleAnalysis.js';
 import { computeQualityFlags, ruleClassify, categorySetFor } from './media.js';
 import { rulePlan, buildTimeline, resolveDuration } from './planner.js';
@@ -246,6 +247,44 @@ export function detachScenesFromCaption(tl, cap, offIds) {
   const first = tl.scenes.findIndex((s) => s.id === keep[0]);
   cap.start = +(span.start + (cap.isHook && first === 0 ? 0 : 0.15)).toFixed(3);
   cap.end = +(span.end - 0.12).toFixed(3);
+}
+
+/** 내레이션 대본 만들기: 자막(묶음)마다 1문장 + 엔딩 한마디. AI가 있으면 말하듯 다시 쓰고, 없으면 자막 문장 사용 */
+export async function buildNarrationScript(p, tl) {
+  const layout = layoutScenes(tl.scenes);
+  const items = [];
+  for (const c of tl.captions) {
+    if (c.isCover || c.isOutro || !c.lines?.length) continue;
+    const span = captionSpan(layout, tl.scenes, c);
+    if (span) items.push({ id: c.id, sceneId: captionScenes(c)[0], lines: c.lines, start: span.start, duration: span.end - span.start });
+  }
+  const oi = tl.scenes.findIndex((s) => s.isOutro);
+  if (oi >= 0 && tl.outro?.title) items.push({ id: 'outro', sceneId: tl.scenes[oi].id, lines: [tl.outro.title], start: layout.items[oi].start, duration: layout.items[oi].duration });
+  let texts = {};
+  if (aiAvailable()) {
+    try { texts = await aiNarrationScript({ blog: p.blog || {}, items, toneSamples: toneSamples(p.blogRaw) }); } catch (e) { addLog(p, `AI 내레이션 대본 실패 → 자막 문장 사용: ${e.message}`, 'warn'); }
+  }
+  tl.narration = {
+    voice: 'natural-female', rate: 1, volume: 1, duckLevel: 0.3, ...(tl.narration || {}), enabled: true,
+    segments: items.map((it, k) => ({ id: `nr_${Date.now().toString(36)}${k}`, sceneId: it.sceneId, captionId: it.id, text: texts[it.id] || it.lines.join(' '), start: +(it.start + (it.id === 'outro' ? 0.25 : 0.15)).toFixed(3), duration: 0, file: null })),
+    scriptBy: Object.keys(texts).length ? 'claude' : 'captions',
+  };
+  return tl.narration;
+}
+
+/** 렌더링 전에 내레이션 음성 준비: 대본이 없으면 만들고, 음성이 없거나 목소리·문장이 바뀐 문장만 새로 만든다 */
+export async function ensureNarrationAudio(p, tl, { onProgress } = {}) {
+  const n = tl.narration;
+  if (!n?.enabled) return { made: 0 };
+  if (!ttsAvailable()) { addLog(p, '내레이션이 켜져 있지만 Google TTS 키가 없어 내레이션 없이 만들어요', 'warn'); return { made: 0, reason: 'NO_KEY' }; }
+  if (!n.segments?.length) await buildNarrationScript(p, tl);
+  const dir = projectDir(p.id);
+  const need = tl.narration.segments.filter((s) => s.text && (!s.file || !fs.existsSync(path.join(dir, s.file)) || s.voiceUsed !== tl.narration.voice || s.textUsed !== s.text || (s.rateUsed ?? 1) !== (tl.narration.rate || 1)));
+  if (!need.length) return { made: 0 };
+  const res = await generateNarration(need, { voice: tl.narration.voice, rate: tl.narration.rate || 1, dir, total: tl.total, onProgress, all: tl.narration.segments });
+  for (const s of tl.narration.segments) if (res[s.id]) Object.assign(s, res[s.id], { voiceUsed: tl.narration.voice, textUsed: s.text, rateUsed: tl.narration.rate || 1 });
+  addLog(p, `내레이션 음성 ${need.length}문장 생성`);
+  return { made: need.length };
 }
 
 /** 블로그 원문에서 블로거 말투가 드러나는 문장 몇 개 (자막을 사람 말투로 쓰게 하는 참고용) */

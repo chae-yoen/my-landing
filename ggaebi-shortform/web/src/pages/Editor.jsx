@@ -16,6 +16,7 @@ import CapcutExport from '../components/CapcutExport.jsx';
 import Posts from '../components/Posts.jsx';
 import CoverMaker from '../components/CoverMaker.jsx';
 import HookCoverPicker from '../components/HookCoverPicker.jsx';
+import NarrationPanel from '../components/NarrationPanel.jsx';
 import { layoutScenes } from '@shared/timeline.js';
 
 export const TABS = [
@@ -26,6 +27,7 @@ export const TABS = [
   { id: 'storyboard', n: 4, label: '스토리보드' },
   { id: 'captions', n: 5, label: '자막' },
   { id: 'music', n: 6, label: '배경음악' },
+  { id: 'narration', n: null, label: '🎙️ 내레이션' },
   { id: 'edit', n: 7, label: '영상 편집' },
   { id: 'preview', n: 8, label: '미리보기' },
   { id: 'render', n: 9, label: '최종 렌더링' },
@@ -191,6 +193,12 @@ export default function Editor({ id, tab }) {
       {tl && current === 'storyboard' && <><HookPicker {...editorProps} /><Storyboard {...editorProps} /></>}
       {tl && current === 'captions' && <CaptionList {...editorProps} />}
       {tl && current === 'music' && <MusicPanel {...editorProps} />}
+      {tl && current === 'narration' && (
+        <div className="pick-layout">
+          <div className="pick-player"><Player ref={playerRef} project={project} timeline={tl} catalog={catalog} tracks={tracks} sfxList={sfxList} onTime={setTime} compact /></div>
+          <NarrationPanel {...editorProps} />
+        </div>
+      )}
       {tl && (current === 'edit' || current === 'preview') && (
         <div className={`edit-layout ${current === 'preview' ? 'preview-mode' : ''}`}>
           <div className="edit-player">

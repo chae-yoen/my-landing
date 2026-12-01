@@ -56,6 +56,8 @@ export const DEFAULT_SETTINGS = {
   renderQuality: 'standard',
   sfxEnabled: true,
   autoCover: true, // 영상 첫 장면에 후킹 커버(썸네일) 자동 삽입
+  defaultNarration: 'auto',
+  defaultVoice: 'natural-female', // 'auto' = Google TTS 키가 있으면 내레이션 기본으로 켜기
   reviewHookCover: true, // 원클릭 제작 시 렌더링 전에 후킹 문구·썸네일을 직접 고르기
   autoOutro: true, // 영상 끝에 마무리(엔딩) 장면 자동 삽입
   outroBg: 'color', // 엔딩 배경: color(스타일 색상) | blur(사진 블러) | ai(Gemini 이미지, 유료)

@@ -152,17 +152,19 @@ export function OptionsPanel({ settings, onChange, catalog, status }) {
           </select>
         )}
         <label className="check"><input type="checkbox" checked={settings.sfxEnabled !== false} onChange={(e) => set('sfxEnabled', e.target.checked)} /> 효과음 자동 삽입</label>
-        <label className="check" title={status?.ai?.tts ? '' : 'Google TTS API 키가 필요해요'}>
-          <input type="checkbox" checked={!!settings.narration} disabled={!status?.ai?.tts && !settings.narration} onChange={(e) => set('narration', e.target.checked)} /> AI 내레이션 {status?.ai?.tts ? '' : '(키 필요)'}
-        </label>
       </div>
-      {settings.narration && (
-        <div className="opt">
-          <div className="opt-label">🎙️ 내레이션 목소리</div>
-          <VoicePicker value={settings.voice || 'natural-female'} onChange={(v) => set('voice', v)} catalog={catalog} compact />
+      <div className="narration-box">
+        <div className="row space-between wrap gap-s">
+          <div className="opt-label">🎙️ AI 내레이션 (여성 목소리)</div>
+          <label className="switch"><input type="checkbox" checked={!!settings.narration} onChange={(e) => set('narration', e.target.checked)} /><span>{settings.narration ? '켜짐' : '꺼짐'}</span></label>
         </div>
-      )}
-      <div className="opt row gap-m wrap">
+        <p className="small muted">켜면 AI가 장면마다 말하듯 자연스러운 내레이션 대본을 쓰고, 고른 목소리로 읽어서 영상에 넣어요. 내레이션이 나올 때 배경음악은 자동으로 작아져요.</p>
+        {settings.narration && !status?.ai?.tts && (
+          <div className="alert small">
+            내레이션 음성을 만들려면 <b>Google Cloud Text-to-Speech API 키</b>가 필요해요. <a href="#/settings">⚙️ 환경 설정</a> → 'Google Cloud Text-to-Speech' 칸에 키를 넣어 주세요. 키가 없으면 내레이션 없이 영상이 만들어져요.
+          </div>
+        )}
+        {settings.narration && <VoicePicker value={settings.voice || 'natural-female'} onChange={(v) => set('voice', v)} catalog={catalog} compact />}
       </div>
     </div>
   );
@@ -180,7 +182,7 @@ export default function NewVideo() {
 
   useEffect(() => {
     if (status && !settings) {
-      setSettings({ platform: status.settings.defaultPlatform, duration: status.settings.defaultDuration, style: status.settings.defaultStyle, mood: '자동', subtitleStyle: status.settings.defaultSubtitleStyle, sfxEnabled: status.settings.sfxEnabled, cover: status.settings.autoCover !== false, outro: status.settings.autoOutro !== false, outroBg: status.settings.outroBg || 'color', narration: false, voice: 'natural-female' });
+      setSettings({ platform: status.settings.defaultPlatform, duration: status.settings.defaultDuration, style: status.settings.defaultStyle, mood: '자동', subtitleStyle: status.settings.defaultSubtitleStyle, sfxEnabled: status.settings.sfxEnabled, cover: status.settings.autoCover !== false, outro: status.settings.autoOutro !== false, outroBg: status.settings.outroBg || 'color', narration: status.settings.defaultNarration === true || (status.settings.defaultNarration !== false && !!status.ai?.tts), voice: status.settings.defaultVoice || 'natural-female' });
       setMode(status.settings.defaultMode || 'oneclick');
       setReview(status.settings.reviewHookCover !== false);
     }

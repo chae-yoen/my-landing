@@ -53,6 +53,11 @@ function respondFor(body) {
       shorts: { titles: ['성수 기념일 레스토랑'], description: '테스트', hashtags: ['Shorts'], keywords: ['성수 맛집'] },
     };
   }
+  if (props.includes('lines') && text.includes('내레이션 대본')) {
+    const ids = [...text.matchAll(/- ((?:cap_[a-z0-9_]+)|outro) \//g)].map((m) => m[1]);
+    const say = ['요즘 기념일 장소 고민 많으시죠', '조명이 따뜻해서 아늑하더라고요', '여기 인테리어 진짜 예뻐요', '트러플 파스타가 대표 메뉴예요', '스테이크 육즙이 엄청 많았어요', '데이트하기 딱 좋은 곳이에요', '자세한 후기는 블로그에 남겨둘게요'];
+    return { lines: ids.map((id, i) => ({ id, text: id === 'outro' ? '자세한 후기는 블로그에 남겨둘게요' : say[i % say.length] })) };
+  }
   if (props.includes('options')) return { options: [{ captionLines: ['트러플 향이', '진했던 파스타'], highlight: ['트러플'], narration: null, why: '맛 감상 기반' }] };
   return {};
 }

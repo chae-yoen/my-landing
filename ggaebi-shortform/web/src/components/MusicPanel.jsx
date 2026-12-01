@@ -2,7 +2,6 @@ import React, { useState } from 'react';
 import { api, fmtTime } from '../api.js';
 import { previewTrack, stopPreview } from '../player/audio.js';
 import { Slider, Badge } from './common.jsx';
-import NarrationPanel from './NarrationPanel.jsx';
 
 export function LicenseInfo({ info }) {
   if (!info) return null;
@@ -115,7 +114,10 @@ export default function MusicPanel({ project, tl, updateTl, tracks, setProject, 
           <div className="chips">{(sfxList || []).map((s) => <button key={s.id} className="btn chip" onClick={() => previewTrack(s.url)}>▶ {s.title}</button>)}</div>
           <button className="btn small ghost danger" onClick={() => updateTl((x) => { x.sfx = []; })}>효과음 모두 제거</button>
         </section>
-        <NarrationPanel project={project} tl={tl} updateTl={updateTl} catalog={catalog} toast={toast} />
+        <section className="card">
+          <h2>🎙️ AI 내레이션</h2>
+          <p className="small">내레이션 {tl.narration?.enabled ? `켜짐 · ${tl.narration.segments?.length || 0}문장` : '꺼짐'} — 목소리·대본은 <a href={`#/p/${project.id}/narration`}>🎙️ 내레이션 탭</a>에서 바꿔요.</p>
+        </section>
       </div>
     </div>
   );
