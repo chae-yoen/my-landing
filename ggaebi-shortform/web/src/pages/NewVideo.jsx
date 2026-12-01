@@ -169,6 +169,7 @@ export default function NewVideo() {
   const [project, setProject] = useState(null);
   const [settings, setSettings] = useState(null);
   const [mode, setMode] = useState('oneclick');
+  const [review, setReview] = useState(true);
   const [estimate, setEstimate] = useState(null);
   const [uploading, setUploading] = useState(null);
   const { job, run, cancel } = useJob();
@@ -177,6 +178,7 @@ export default function NewVideo() {
     if (status && !settings) {
       setSettings({ platform: status.settings.defaultPlatform, duration: status.settings.defaultDuration, style: status.settings.defaultStyle, mood: '자동', subtitleStyle: status.settings.defaultSubtitleStyle, sfxEnabled: status.settings.sfxEnabled, cover: status.settings.autoCover !== false, outro: status.settings.autoOutro !== false, outroBg: status.settings.outroBg || 'color', narration: false, voice: 'natural-female' });
       setMode(status.settings.defaultMode || 'oneclick');
+      setReview(status.settings.reviewHookCover !== false);
     }
   }, [status]); // eslint-disable-line
 
@@ -202,8 +204,13 @@ export default function NewVideo() {
       const p = await ensure();
       await api.patch(`/api/projects/${p.id}`, { settings, mode });
       if (mode === 'step') { go(`p/${p.id}/blog`); return; }
-      await run(api.post(`/api/projects/${p.id}/oneclick`));
+      const done = await run(api.post(`/api/projects/${p.id}/oneclick`, { reviewBeforeRender: review }));
       reloadStatus();
+      if (done?.result?.needsReview) {
+        toast('기획 완료! 후킹 문구랑 썸네일을 골라 주세요 ⭐');
+        go(`p/${p.id}/pick`);
+        return;
+      }
       toast('영상이 완성됐어요! 🎉');
       go(`p/${p.id}/result`);
     } catch (e) {
@@ -249,11 +256,18 @@ export default function NewVideo() {
               <button className={`btn chip ${mode === 'oneclick' ? 'on' : ''}`} onClick={() => setMode('oneclick')}>⚡ 원클릭 자동 제작</button>
               <button className={`btn chip ${mode === 'step' ? 'on' : ''}`} onClick={() => setMode('step')}>🪜 단계별 제작 (단계마다 확인·수정)</button>
             </div>
+            {mode === 'oneclick' && <label className="check small" style={{ marginTop: 8 }}><input type="checkbox" checked={review} onChange={(e) => setReview(e.target.checked)} /> ⭐ 렌더링 전에 후킹 문구·썸네일을 내가 직접 고를게요</label>}
           </div>
         </section>
       )}
 
       <section className="card generate">
+        {status?.ai?.claude && !status?.settings?.allowPhotoUpload && (
+          <div className="alert small" style={{ textAlign: 'left' }}>
+            <b>지금은 AI가 사진을 보지 못해요.</b> '사진 외부 전송 동의'가 꺼져 있으면 Claude가 사진 내용을 모른 채 자막을 써서 <b>사진과 안 맞는 자막</b>이 나올 수 있어요.{' '}
+            <button className="btn tiny" onClick={async () => { if (!confirm('사진(줄인 사본)을 Claude로 보내 AI가 사진을 보고 자막을 맞추게 할까요?')) return; await api.put('/api/settings', { allowPhotoUpload: true }); reloadStatus(); toast('동의했어요. 이제 AI가 사진을 보고 자막을 써요'); }}>동의하고 AI가 사진 보게 하기</button>
+          </div>
+        )}
         {estimate?.available && (
           <div className="small muted">
             예상 AI 비용 약 ${estimate.totalUsd} ({status?.settings?.claudeModel}) · 사진 외부 전송: {estimate.photoConsent ? '동의함(사진도 Claude가 분석)' : '동의 안 함(사진은 이 PC에서만 분석)'}

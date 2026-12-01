@@ -15,12 +15,14 @@ import RenderPanel from '../components/RenderPanel.jsx';
 import CapcutExport from '../components/CapcutExport.jsx';
 import Posts from '../components/Posts.jsx';
 import CoverMaker from '../components/CoverMaker.jsx';
+import HookCoverPicker from '../components/HookCoverPicker.jsx';
 import { layoutScenes } from '@shared/timeline.js';
 
 export const TABS = [
   { id: 'blog', n: 1, label: '블로그 분석' },
   { id: 'media', n: 2, label: '사진 분석' },
   { id: 'concept', n: 3, label: '영상 콘셉트' },
+  { id: 'pick', n: null, label: '⭐ 후킹·썸네일' },
   { id: 'storyboard', n: 4, label: '스토리보드' },
   { id: 'captions', n: 5, label: '자막' },
   { id: 'music', n: 6, label: '배경음악' },
@@ -185,6 +187,7 @@ export default function Editor({ id, tab }) {
         </div>
       )}
       {tl && current === 'concept' && <ConceptPanel {...editorProps} runPlan={runPlan} />}
+      {tl && current === 'pick' && <HookCoverPicker {...editorProps} />}
       {tl && current === 'storyboard' && <><HookPicker {...editorProps} /><Storyboard {...editorProps} /></>}
       {tl && current === 'captions' && <CaptionList {...editorProps} />}
       {tl && current === 'music' && <MusicPanel {...editorProps} />}

@@ -85,6 +85,7 @@ export default function Settings() {
           <label className="field"><span className="field-label">렌더링 품질</span><select value={s.renderQuality} onChange={(e) => saveSetting({ renderQuality: e.target.value })}><option value="draft">빠른 확인용</option><option value="standard">표준</option><option value="high">고화질</option></select></label>
           <label className="check"><input type="checkbox" checked={s.sfxEnabled !== false} onChange={(e) => saveSetting({ sfxEnabled: e.target.checked })} /> 효과음 자동 삽입</label>
           <label className="check"><input type="checkbox" checked={s.autoCover !== false} onChange={(e) => saveSetting({ autoCover: e.target.checked })} /> 첫 장면에 후킹 커버 자동 넣기</label>
+          <label className="check"><input type="checkbox" checked={s.reviewHookCover !== false} onChange={(e) => saveSetting({ reviewHookCover: e.target.checked })} /> 원클릭 제작 시 렌더링 전에 후킹 문구·썸네일 직접 고르기</label>
           <label className="check"><input type="checkbox" checked={s.autoOutro !== false} onChange={(e) => saveSetting({ autoOutro: e.target.checked })} /> 마무리(엔딩) 장면 자동 넣기</label>
           <label className="field"><span className="field-label">엔딩 배경 기본값</span><select value={s.outroBg || 'color'} onChange={(e) => saveSetting({ outroBg: e.target.value })}><option value="color">스타일 색상 (무료)</option><option value="blur">사진 블러 (무료)</option><option value="ai">AI 생성 이미지 (Gemini, 영상당 약 $0.04 — 선택하면 비용 발생에 동의하는 거예요)</option></select></label>
         </div>

@@ -1,7 +1,7 @@
 // 제작 파이프라인: 블로그 분석 → 사진 분석 → 기획(콘셉트·후킹·스토리보드·자막) → 타임라인 → 렌더링
 import fs from 'node:fs';
 import path from 'node:path';
-import { aiAvailable, aiAnalyzeBlog, aiAnalyzeImages, aiPlanVideo, aiGeneratePosts } from './ai.js';
+import { aiAvailable, aiAnalyzeBlog, aiAnalyzeImages, aiPlanVideo, aiGeneratePosts, aiVerifyCaptions } from './ai.js';
 import { ruleAnalyzeBlog, ruleHooks } from './ruleAnalysis.js';
 import { computeQualityFlags, ruleClassify, categorySetFor } from './media.js';
 import { rulePlan, buildTimeline, resolveDuration } from './planner.js';
@@ -57,6 +57,7 @@ export async function analyzeMediaStep(p, { signal } = {}) {
           relevance: clamp01(r.relevance), appeal: clamp01(r.appeal), hookScore: clamp01(r.hookScore), verticalScore: clamp01(r.verticalScore),
           composition: r.composition, brightness: r.brightness, colorTone: r.colorTone, sharpnessNote: r.sharpnessNote,
           captionSpace: r.captionSpace, focusX: clamp01(r.focusX), focusY: clamp01(r.focusY), matchedBlogPoint: r.matchedBlogPoint,
+          visibleItems: r.visibleItems || [], menuMatch: r.menuMatch || null, captionIdeas: r.captionIdeas || [],
           by: 'claude',
         };
       }
@@ -85,7 +86,13 @@ export async function planStep(p, opts = {}) {
   if (aiAvailable() && !opts.forceRules) {
     try {
       const learned = activeLearnedStyle();
+      // 사진 외부 전송에 동의했다면, 기획할 때 사진을 직접 보여줘서 사진에 맞는 자막을 쓰게 함
+      const dir = projectDir(p.id);
+      const images = getSettings().allowPhotoUpload
+        ? p.media.filter((m) => !m.excluded && !m.flags?.exactDuplicateOf).slice(0, 24).map((m) => ({ id: m.id, file: path.join(dir, m.kind === 'video' ? m.frameFile : m.workFile) }))
+        : null;
       plan = await aiPlanVideo({
+        images,
         blog: p.blog,
         media: p.media.filter((m) => !m.excluded),
         settings: { duration: total, style: styleId, mood: p.settings.mood, platformLabel: PLATFORMS[p.settings.platform] || '전체 플랫폼' },
@@ -112,6 +119,14 @@ export async function planStep(p, opts = {}) {
   p.plan = plan;
   p.timeline = buildTimeline(p, plan, { total: finalTotal, trackId: opts.trackId });
   if (p.timeline.outro?.enabled) await ensureOutroBackground(p, p.timeline);
+  if (plan.generatedBy === 'claude' && getSettings().allowPhotoUpload) {
+    try {
+      const r = await verifyCaptionsStep(p, p.timeline, { apply: true });
+      addLog(p, `자막·사진 일치 검사: ${r.results.length}장면 중 ${r.applied}개 자막을 사진에 맞게 고침`);
+    } catch (e) {
+      addLog(p, `자막·사진 일치 검사 실패: ${e.message}`, 'warn');
+    }
+  }
   p.timelineOriginal = JSON.parse(JSON.stringify(p.timeline));
   p.steps.plan = { done: true, by: plan.generatedBy, at: new Date().toISOString() };
   const used = new Set(p.timeline.scenes.map((s) => s.mediaId));
@@ -171,6 +186,36 @@ export async function ensureOutroBackground(p, tl) {
   Object.assign(tl.outro, r);
   applyOutro(tl);
   return r;
+}
+
+/** 장면 사진과 자막이 맞는지 AI가 사진을 보며 검사 (apply=true면 안 맞는 자막을 바로 고침) */
+export async function verifyCaptionsStep(p, tl, { apply = false, sceneIds = null } = {}) {
+  const dir = projectDir(p.id);
+  const items = [];
+  for (const s of tl.scenes) {
+    if (s.isCover || s.isOutro || (sceneIds && !sceneIds.includes(s.id))) continue;
+    const cap = tl.captions.find((c) => c.sceneId === s.id && !c.isCover && !c.isOutro);
+    const m = p.media.find((x) => x.id === s.mediaId);
+    if (!cap || !m) continue;
+    items.push({ sceneId: s.id, file: path.join(dir, m.kind === 'video' ? m.frameFile : m.workFile), lines: cap.lines, purpose: s.purpose, isHook: !!cap.isHook });
+  }
+  if (!items.length) return { results: [], applied: 0 };
+  const results = await aiVerifyCaptions({ blog: p.blog || {}, items });
+  let applied = 0;
+  if (apply) {
+    for (const r of results) {
+      const it = items.find((x) => x.sceneId === r.sceneId);
+      // 후킹 문구는 사용자가 고른 문구일 수 있어 자동으로 바꾸지 않음 (결과만 보고)
+      if (!it || it.isHook || r.verdict === 'match' || !r.fixedLines?.length) continue;
+      const cap = tl.captions.find((c) => c.sceneId === r.sceneId && !c.isCover && !c.isOutro);
+      cap.lines = r.fixedLines;
+      cap.highlight = (r.fixedHighlight || []).filter((w) => r.fixedLines.join(' ').includes(w));
+      r.applied = true;
+      applied++;
+    }
+  }
+  p.captionCheck = { at: new Date().toISOString(), results, applied };
+  return { results, applied };
 }
 
 export async function postsStep(p) {

@@ -20,6 +20,10 @@ function respondFor(body) {
       sponsorship: { status: 'self_paid', evidence: '내돈내산' }, highlights: ['트러플 크림 파스타', '프라이빗 룸'], evidence: ['스테이크는 미디엄으로 구워져 나왔는데 육즙이 많고 부드러웠어요.'], musicMood: ['잔잔한', '고급스러운'],
     };
   }
+  if (props.includes('results') && text.includes('장면 ID:')) {
+    const ids = [...text.matchAll(/장면 ID: (sc_[a-z0-9]+)/g)].map((m) => m[1]);
+    return { results: ids.map((id, i) => (i === 1 ? { sceneId: id, verdict: 'mismatch', seen: '원목 테이블과 조명이 있는 실내', reason: '사진은 인테리어인데 자막은 메뉴 이야기예요', fixedLines: ['따뜻한 조명의', '아늑한 실내'], fixedHighlight: ['아늑한'] } : { sceneId: id, verdict: 'match', seen: '사진 내용', reason: '자막과 맞아요', fixedLines: [], fixedHighlight: [] })) };
+  }
   if (props.includes('results')) {
     const ids = [...text.matchAll(/사진 ID: (m_[a-f0-9]+)/g)].map((m) => m[1]);
     return { results: ids.map((id, i) => ({ id, category: ['음식 클로즈업', '메인 메뉴', '인테리어', '매장 외관', '메뉴판'][i % 5], subject: '접시 위 음식', description: '테스트 이미지', relevance: 0.8, appeal: 0.9 - i * 0.05, hookScore: 0.95 - i * 0.07, verticalScore: 0.8, sharpnessNote: null, composition: '중앙 구도', brightness: 'normal', colorTone: '따뜻한 톤', captionSpace: i % 2 ? 'top' : 'bottom', focusX: 0.5, focusY: 0.5, matchedBlogPoint: null })) };

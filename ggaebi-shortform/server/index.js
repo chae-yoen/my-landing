@@ -13,7 +13,7 @@ import {
 } from './lib/store.js';
 import { fetchNaverPost, fromPastedText, fromDocumentFile, BlogFetchError } from './lib/blog.js';
 import { ingestFile, computeQualityFlags, categorySetFor, kindOf } from './lib/media.js';
-import { analyzeBlogStep, analyzeMediaStep, planStep, renderStep, postsStep } from './lib/pipeline.js';
+import { analyzeBlogStep, analyzeMediaStep, planStep, renderStep, postsStep, verifyCaptionsStep } from './lib/pipeline.js';
 import { runJob, getJob, cancelJob, jobsForProject, updateJob } from './lib/jobs.js';
 import { aiAvailable, aiOcrScreenshots, aiRegenerateScene, estimateCost, recentUsage, MODEL_PRICES } from './lib/ai.js';
 import {
@@ -73,7 +73,7 @@ app.get('/api/status', wrap(async (req, res) => {
 
 app.get('/api/settings', (req, res) => res.json(getSettings()));
 app.put('/api/settings', wrap(async (req, res) => {
-  const allowed = ['claudeModel', 'claudeEffort', 'allowPhotoUpload', 'defaultPlatform', 'defaultDuration', 'defaultStyle', 'defaultMode', 'defaultSubtitleStyle', 'renderQuality', 'sfxEnabled', 'autoCover', 'autoOutro', 'outroBg', 'geminiImageModel'];
+  const allowed = ['claudeModel', 'claudeEffort', 'allowPhotoUpload', 'defaultPlatform', 'defaultDuration', 'defaultStyle', 'defaultMode', 'defaultSubtitleStyle', 'renderQuality', 'sfxEnabled', 'autoCover', 'autoOutro', 'outroBg', 'geminiImageModel', 'reviewHookCover'];
   const patch = Object.fromEntries(Object.entries(req.body || {}).filter(([k]) => allowed.includes(k)));
   if (patch.claudeModel && !MODEL_PRICES[patch.claudeModel]) throw new Error('지원하지 않는 모델');
   res.json(saveSettings(patch));
@@ -435,7 +435,8 @@ app.post('/api/projects/:id/scenes/:sid/regenerate', wrap(async (req, res) => {
   let options;
   let by = 'rules';
   if (aiAvailable()) {
-    options = await aiRegenerateScene({ blog: p.blog || {}, scene: { ...scene, captionLines: cap?.lines || [] }, media, neighbors, instruction: req.body?.instruction });
+    const imageFile = getSettings().allowPhotoUpload && media ? path.join(projectDir(p.id), media.kind === 'video' ? media.frameFile : media.workFile) : null;
+    options = await aiRegenerateScene({ blog: p.blog || {}, scene: { ...scene, captionLines: cap?.lines || [] }, media, neighbors, instruction: req.body?.instruction, imageFile });
     by = 'claude';
   } else {
     // 규칙 기반: 블로그에서 아직 쓰지 않은 문장들로 대안 생성
@@ -444,7 +445,7 @@ app.post('/api/projects/:id/scenes/:sid/regenerate', wrap(async (req, res) => {
       .map((s) => shortenForCaption(s)).filter((s) => s && s.length >= 4 && !used.has(s) && !containsBanned(s));
     options = [...new Set(pool)].slice(0, 3).map((s) => ({ captionLines: wrapCaption(s), highlight: [], narration: null, why: '블로그 본문에서 아직 쓰지 않은 문장' }));
   }
-  res.json({ by, options });
+  res.json({ by, options, sawPhoto: by === 'claude' && getSettings().allowPhotoUpload });
 }));
 
 app.get('/api/projects/:id/still/:sid', wrap(async (req, res) => {
@@ -558,6 +559,16 @@ app.post('/api/projects/:id/cover', upload.single('file'), wrap(async (req, res)
   }
 }));
 
+// ---- 자막·사진 일치 검사 ----
+app.post('/api/projects/:id/captions/verify', wrap(async (req, res) => {
+  if (!aiAvailable()) throw Object.assign(new Error('자막·사진 맞춤 검사는 Claude API 키가 필요해요.'), { code: 'NO_KEY' });
+  if (!getSettings().allowPhotoUpload) throw Object.assign(new Error('AI가 사진을 보려면 환경 설정에서 "사진 외부 전송 동의"를 켜야 해요.'), { code: 'NO_CONSENT' });
+  const p = loadProject(req.params.id);
+  const tl = req.body?.timeline || p.timeline;
+  const r = await verifyCaptionsStep(p, tl, { apply: false, sceneIds: req.body?.sceneIds || null });
+  res.json(r);
+}));
+
 // ---- 마무리(엔딩) 배경 ----
 app.post('/api/projects/:id/outro/background', wrap(async (req, res) => {
   const { type = 'color', colors, mediaId, approved, timeline } = req.body || {};
@@ -654,6 +665,11 @@ app.post('/api/projects/:id/oneclick', wrap(async (req, res) => {
       await withProject(id, (p) => { for (const s of p.timeline.narration.segments) if (results[s.id]) Object.assign(s, results[s.id]); });
     }
     check();
+    if (req.body?.reviewBeforeRender) {
+      // 렌더링 전에 사용자가 후킹 문구·썸네일(커버)을 직접 고르도록 여기서 멈춤
+      await withProject(id, (p) => { p.status = 'review'; addLog(p, '기획 완료 — 후킹 문구·썸네일 선택 대기'); });
+      return { needsReview: true };
+    }
     updateJob(job, 0.28, '5/6 영상 렌더링');
     await withProject(id, (p) => { p.status = 'rendering'; });
     const p2 = loadProject(id);

@@ -2,6 +2,7 @@ import React from 'react';
 import { fmtTime } from '../api.js';
 import { CAPTION_IN, CAPTION_OUT } from '@shared/timeline.js';
 import SubtitleStyleEditor from './SubtitleStyleEditor.jsx';
+import CaptionCheck from './CaptionCheck.jsx';
 
 export function wrapLines(text, per = 16) {
   const t = String(text || '').trim();
@@ -28,7 +29,7 @@ export function readingWarning(c) {
   return null;
 }
 
-export default function CaptionList({ project, tl, updateTl, catalog, seek }) {
+export default function CaptionList({ project, tl, updateTl, catalog, seek, toast }) {
   const addCaption = () => updateTl((x) => {
     const t = 0;
     x.captions.push({ id: `cap_${Math.random().toString(36).slice(2, 9)}`, sceneId: null, lines: ['새 자막'], highlight: [], start: t, end: Math.min(x.total, t + 2), position: 'bottom' });
@@ -36,6 +37,8 @@ export default function CaptionList({ project, tl, updateTl, catalog, seek }) {
   });
   const upd = (id, fn) => updateTl((x) => { fn(x.captions.find((c) => c.id === id)); x.captions.sort((a, b) => a.start - b.start); });
   return (
+    <div className="stack">
+    <CaptionCheck project={project} tl={tl} updateTl={updateTl} toast={toast} />
     <div className="grid-side">
       <section className="card">
         <div className="row space-between wrap gap-s">
@@ -82,6 +85,7 @@ export default function CaptionList({ project, tl, updateTl, catalog, seek }) {
         <h2>자막 디자인</h2>
         <SubtitleStyleEditor value={tl.subtitleStyle} catalog={catalog} onChange={(s) => updateTl((x) => { x.subtitleStyle = s; })} />
       </section>
+    </div>
     </div>
   );
 }

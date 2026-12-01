@@ -80,7 +80,21 @@ export function rulePlan(project, styleId, totalSec) {
     const purpose = PURPOSE_BY_CATEGORY[cat] || '장면';
     let caption = null;
     let highlight = [];
-    if (!introDone && /매장 소개|장소 소개|분위기 소개|공간 소개/.test(purpose)) {
+    // 분류가 확실한 사진(직접 고친 분류 또는 AI 사진 분석)에만 메뉴·맛 같은 구체적 자막을 붙임
+    const confident = !!(m.manualCategory || m.ai?.category);
+    const aiMenu = m.ai?.menuMatch ? (blog.menus || []).find((x) => x.name === m.ai.menuMatch) || { name: m.ai.menuMatch } : null;
+    if (aiMenu) {
+      caption = [aiMenu.name, aiMenu.price].filter(Boolean).join('\n');
+      highlight = [aiMenu.name];
+      const k = menus.findIndex((x) => x.name === aiMenu.name);
+      if (k >= 0) menus.splice(k, 1);
+    } else if (m.ai?.captionIdeas?.length) {
+      caption = m.ai.captionIdeas.find((c) => !used.has(c) && !containsBanned(c)) || null;
+      if (caption) used.add(caption);
+    } else if (!confident && /대표 메뉴|메뉴 정보|추가 메뉴|디저트|음료|디테일|조리/.test(purpose)) {
+      // 사진 내용을 확신할 수 없으면 엉뚱한 메뉴 이름 대신 무난한 경험 문장 사용
+      caption = take(pros) || take(tastes);
+    } else if (!introDone && /매장 소개|장소 소개|분위기 소개|공간 소개/.test(purpose)) {
       caption = [blog.placeName, blog.region].filter(Boolean).join('\n') || null;
       introDone = !!caption;
       if (blog.placeName) highlight = [blog.placeName];
