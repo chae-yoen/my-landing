@@ -237,7 +237,7 @@ export function analyzeReferenceLocally(texts) {
   }
   for (const l of lines) {
     const m = l.match(/([가-힣~]{2,4})[!~?]*$/);
-    if (m && /요|까|듯|달까|랄까/.test(m[1])) {
+    if (m && /(요|까|듯)$/.test(m[1])) {
       const key = m[1].slice(-3);
       endingCount[key] = (endingCount[key] || 0) + 1;
     }
