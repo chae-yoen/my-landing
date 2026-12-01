@@ -361,6 +361,9 @@ export function synthesizeTrack(def) {
   const swing = def.style === 'jazz' || def.style === 'lofi' ? 0.16 : 0;
   const sw = (i8) => (i8 % 2 === 1 ? swing * beat : 0); // 8분음표 스윙
 
+  // 곡마다 다른 짧은 멜로디 동기(모티프): 후렴에서 코드에 맞춰 반복된다
+  const motif = [];
+  { const mr = rng(def.seed * 7919 + 3); let at = mr() < 0.5 ? 0 : 0.5; while (at < 3.6 && motif.length < 6) { const len = [0.5, 0.5, 1, 1, 1.5][Math.floor(mr() * 5)]; motif.push({ at, len, tone: Math.floor(mr() * 3), oct: mr() < 0.3 ? 0 : 1 }); at += len + (mr() < 0.25 ? 0.5 : 0); } }
   let barIndex = 0;
   for (const sec of sections) {
     for (let b = 0; b < sec.bars; b++, barIndex++) {
@@ -493,6 +496,47 @@ export function synthesizeTrack(def) {
             for (let i = 0; i < 8; i++) mix.add(hat(0.5 * g, false, r), t0 + i * beat / 2 + sw(i), 1, 0.3, 0.1);
           }
           if (chorus) mix.add(bell(NOTE(triad[(barIndex) % 3] + 12), beat * 1.5, 0.3 * g), t0 + 1.5 * beat, 1, 0.2, 0.5);
+          break;
+        }
+        case 'bossa': {
+          // 보사노바: 나일론 기타 싱코페이션 컴핑 + 루트·5도 베이스 + 림샷·쉐이커
+          for (const cb of [0, 1.5, 2.5, 3.5]) triad.forEach((m, k) => mix.add(pluck(NOTE(m - 12), beat * 0.8, 0.32 * g, 0.996, r), t0 + cb * beat + k * 0.01, 0.9, -0.2 + k * 0.08, 0.25));
+          mix.add(bass(NOTE(bassNote), beat * 1.4, 0.5 * g, 1), t0, 1, 0, 0.05);
+          mix.add(bass(NOTE(bassNote + 7), beat * 0.9, 0.42 * g, 1), t0 + 1.5 * beat, 1, 0, 0.05);
+          mix.add(bass(NOTE(bassNote), beat * 1.4, 0.48 * g, 1), t0 + 2 * beat, 1, 0, 0.05);
+          mix.add(bass(NOTE(bassNote + 7), beat * 0.9, 0.42 * g, 1), t0 + 3.5 * beat, 1, 0, 0.05);
+          if (sec.name !== 'intro') {
+            for (const rb of [0.75, 2, 3.25]) mix.add(snare(0.16 * g, r), t0 + rb * beat, 1, 0.25, 0.15);
+            for (let i = 0; i < 8; i++) mix.add(shaker(0.7 * E * g, r), t0 + i * beat / 2, 1, 0.35, 0.05);
+            mix.add(kick(0.45 * g), t0, 1, 0, 0); mix.add(kick(0.4 * g), t0 + 2 * beat, 1, 0, 0);
+          }
+          if (chorus || sec.name === 'verse') for (const mo of motif) mix.add(epiano(NOTE(triad[mo.tone % 3] + 12 * mo.oct), beat * mo.len, (chorus ? 0.5 : 0.32) * g), t0 + mo.at * beat, 1, 0.25, 0.4);
+          break;
+        }
+        case 'citypop': {
+          // 시티팝: 오프비트 로즈 코드 + 펑키 옥타브 베이스 + 16비트 하이햇 + 벨 리드
+          for (const cb of [0.5, 1.5, 2.5, 3.5]) for (const m of triad) mix.add(epiano(NOTE(m), beat * 0.45, 0.38 * g), t0 + cb * beat, 0.85, -0.1, 0.25);
+          for (let i = 0; i < 8; i++) mix.add(bass(NOTE(bassNote + (i % 2 ? 12 : 0) + (i === 6 ? 7 : 0)), beat * 0.4, (0.55 + 0.2 * E) * g, 1.8), t0 + i * beat / 2, 1, 0, 0);
+          if (sec.name !== 'intro') {
+            mix.add(kick(0.85 * g), t0, 1, 0, 0); mix.add(kick(0.75 * g), t0 + 2.5 * beat, 1, 0, 0);
+            mix.add(snare(0.55 * g, r), t0 + beat, 1, 0, 0.25); mix.add(snare(0.55 * g, r), t0 + 3 * beat, 1, 0, 0.25);
+            for (let i = 0; i < 16; i++) mix.add(hat((i % 4 === 2 ? 0.7 : 0.4) * E * g, false, r), t0 + i * beat / 4, 1, 0.3, 0.05);
+            mix.add(pad(triad.map((m) => NOTE(m + 12)), bar, 0.25 * E * g, 2400), t0, 1, 0, 0.35);
+          }
+          if (chorus) for (const mo of motif) mix.add(bell(NOTE(triad[mo.tone % 3] + 12 * (mo.oct + 1)), beat * mo.len, 0.45 * g), t0 + mo.at * beat, 1, 0.2, 0.4);
+          break;
+        }
+        case 'house': {
+          // 칠 하우스: 4온더플로어 킥 + 오프비트 오픈햇 + 코드 스탭 + 오프비트 베이스
+          for (let i = 0; i < 4; i++) mix.add(kick((sec.name === 'intro' ? 0.55 : 0.9) * g), t0 + i * beat, 1, 0, 0);
+          for (let i = 0; i < 4; i++) mix.add(hat(0.55 * E * g, true, r), t0 + i * beat + beat / 2, 1, 0.2, 0.1);
+          if (sec.name !== 'intro') {
+            mix.add(clap(0.65 * g, r), t0 + beat, 1, 0, 0.3); mix.add(clap(0.65 * g, r), t0 + 3 * beat, 1, 0, 0.3);
+            for (let i = 0; i < 4; i++) mix.add(bass(NOTE(bassNote), beat * 0.35, 0.6 * g, 2), t0 + i * beat + beat / 2, 1, 0, 0);
+          }
+          for (const cb of [0.5, 1.75, 3]) for (const m of triad) mix.add(pluck(NOTE(m), beat * 0.4, 0.3 * g, 0.993, r), t0 + cb * beat, 0.9, 0.1, 0.45);
+          mix.add(pad(triad.map((m) => NOTE(m)), bar, (0.2 + 0.25 * E) * g, chorus ? 2800 : 1400, 0.3), t0, 1, 0, 0.4);
+          if (chorus) for (const mo of motif) mix.add(bell(NOTE(triad[mo.tone % 3] + 12 * (mo.oct + 1)), beat * mo.len, 0.4 * g), t0 + mo.at * beat, 1, -0.2, 0.45);
           break;
         }
         default:

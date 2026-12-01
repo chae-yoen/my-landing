@@ -152,6 +152,10 @@ export function OptionsPanel({ settings, onChange, catalog, status }) {
           </select>
         )}
         <label className="check"><input type="checkbox" checked={settings.sfxEnabled !== false} onChange={(e) => set('sfxEnabled', e.target.checked)} /> 효과음 자동 삽입</label>
+        <select value={settings.musicMode || 'fresh'} onChange={(e) => set('musicMode', e.target.value)} title="배경음악">
+          <option value="fresh">🎼 배경음악: 이 영상만을 위한 새 곡 만들기 (매번 다른 곡)</option>
+          <option value="library">🎵 배경음악: 라이브러리에서 고르기 (최근에 쓴 곡 빼고)</option>
+        </select>
       </div>
       <div className="narration-box">
         <div className="row space-between wrap gap-s">
@@ -182,7 +186,7 @@ export default function NewVideo() {
 
   useEffect(() => {
     if (status && !settings) {
-      setSettings({ platform: status.settings.defaultPlatform, duration: status.settings.defaultDuration, style: status.settings.defaultStyle, mood: '자동', subtitleStyle: status.settings.defaultSubtitleStyle, sfxEnabled: status.settings.sfxEnabled, cover: status.settings.autoCover !== false, outro: status.settings.autoOutro !== false, outroBg: status.settings.outroBg || 'color', narration: status.settings.defaultNarration === true || (status.settings.defaultNarration !== false && !!status.ai?.tts), voice: status.settings.defaultVoice || 'natural-female' });
+      setSettings({ platform: status.settings.defaultPlatform, duration: status.settings.defaultDuration, style: status.settings.defaultStyle, mood: '자동', subtitleStyle: status.settings.defaultSubtitleStyle, sfxEnabled: status.settings.sfxEnabled, cover: status.settings.autoCover !== false, outro: status.settings.autoOutro !== false, outroBg: status.settings.outroBg || 'color', musicMode: status.settings.musicMode || 'fresh', narration: status.settings.defaultNarration === true || (status.settings.defaultNarration !== false && !!status.ai?.tts), voice: status.settings.defaultVoice || 'natural-female' });
       setMode(status.settings.defaultMode || 'oneclick');
       setReview(status.settings.reviewHookCover !== false);
     }

@@ -8,6 +8,7 @@ import { applyLearnedRules } from './styleLearn.js';
 import { COVER_DESIGNS, coverDesignForStyle, applyCover, removeCover, applyOutro, removeOutro } from '../../shared/cover.js';
 import { captionScenes, layoutScenes, remapTimedItems } from '../../shared/timeline.js';
 import { getTrack, recommendTracks } from './music/library.js';
+import { recentMusicIds } from './store.js';
 import { ruleHooks, shortenForCaption, wrapCaption, containsBanned } from './ruleAnalysis.js';
 import { qualityScore, categorySetFor } from './media.js';
 
@@ -363,9 +364,10 @@ function buildTimelineCore(project, plan, opts = {}) {
   if (!planScenes.length) throw new Error('영상에 사용할 수 있는 사진이 없어요. 사진을 추가해 주세요.');
 
   // ---- 음악 ----
-  const recs = recommendTracks(styleId, { category: project.blog?.category, moods: project.blog?.musicMood || [], aiCategories: plan.musicCategories || [] });
+  let recs = recommendTracks(styleId, { category: project.blog?.category, moods: project.blog?.musicMood || [], aiCategories: plan.musicCategories || [], avoid: recentMusicIds(project.id) });
   const trackId = opts.trackId || project.timeline?.music?.trackId || recs[0]?.id || null;
   const track = trackId ? getTrack(trackId) : null;
+  if (track?.kind === 'generated') recs = [{ id: track.id, rank: 1, reason: '이 영상을 위해 새로 만든 곡' }, ...recs.filter((r) => r.id !== track.id).slice(0, 4).map((r, i) => ({ ...r, rank: i + 2 }))];
   const chorus = track?.sections?.find((s) => s.name === 'chorus');
 
   // 1차: 비트 없이 배분 → 하이라이트 장면 위치 → 음악 시작 위치 결정 → 비트 격자 생성 → 재배분

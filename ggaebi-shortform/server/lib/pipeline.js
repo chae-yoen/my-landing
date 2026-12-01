@@ -8,13 +8,14 @@ import { computeQualityFlags, ruleClassify, categorySetFor } from './media.js';
 import { rulePlan, buildTimeline, resolveDuration } from './planner.js';
 import { ruleRecommendStyle, VIDEO_STYLES, PLATFORMS, activeLearnedStyle } from './styles.js';
 import { getSettings } from './config.js';
-import { projectDir, addLog } from './store.js';
+import { projectDir, addLog, recentMusicIds } from './store.js';
+import { generateTrack, recommendTracks, getTrack } from './music/library.js';
 import { prepareClips, composeFinal, VARIANTS } from './render.js';
 import { generatePostsRules } from './posts.js';
 import { runFfmpeg } from './ffmpeg.js';
 import { makeOutroBackground, aiImageAvailable } from './outroBg.js';
 import { applyOutro } from '../../shared/cover.js';
-import { captionScenes, captionSpan, layoutScenes } from '../../shared/timeline.js';
+import { captionScenes, captionSpan, layoutScenes, narrNeedsAudio } from '../../shared/timeline.js';
 
 export async function analyzeBlogStep(p) {
   if (!p.blogRaw) throw new Error('블로그 본문이 아직 없어요. URL을 분석하거나 본문을 붙여넣어 주세요.');
@@ -120,7 +121,8 @@ export async function planStep(p, opts = {}) {
   styleId = plan.styleId;
   const finalTotal = resolveDuration(p.settings.duration, p.media.filter((m) => !m.excluded), styleId);
   p.plan = plan;
-  p.timeline = buildTimeline(p, plan, { total: finalTotal, trackId: opts.trackId });
+  const trackId = opts.trackId || await chooseMusicForProject(p, plan);
+  p.timeline = buildTimeline(p, plan, { total: finalTotal, trackId });
   if (p.timeline.outro?.enabled) await ensureOutroBackground(p, p.timeline);
   if (plan.generatedBy === 'claude' && getSettings().allowPhotoUpload) {
     try {
@@ -279,12 +281,35 @@ export async function ensureNarrationAudio(p, tl, { onProgress } = {}) {
   if (!ttsAvailable()) { addLog(p, '내레이션이 켜져 있지만 Google TTS 키가 없어 내레이션 없이 만들어요', 'warn'); return { made: 0, reason: 'NO_KEY' }; }
   if (!n.segments?.length) await buildNarrationScript(p, tl);
   const dir = projectDir(p.id);
-  const need = tl.narration.segments.filter((s) => s.text && (!s.file || !fs.existsSync(path.join(dir, s.file)) || s.voiceUsed !== tl.narration.voice || s.textUsed !== s.text || (s.rateUsed ?? 1) !== (tl.narration.rate || 1)));
+  const need = tl.narration.segments.filter((s) => s.text && (narrNeedsAudio(tl.narration, s) || !fs.existsSync(path.join(dir, s.file))));
   if (!need.length) return { made: 0 };
   const res = await generateNarration(need, { voice: tl.narration.voice, rate: tl.narration.rate || 1, dir, total: tl.total, onProgress, all: tl.narration.segments });
-  for (const s of tl.narration.segments) if (res[s.id]) Object.assign(s, res[s.id], { voiceUsed: tl.narration.voice, textUsed: s.text, rateUsed: tl.narration.rate || 1 });
+  for (const s of tl.narration.segments) if (res[s.id]) Object.assign(s, res[s.id], { voiceUsed: tl.narration.voice, textUsed: s.text });
   addLog(p, `내레이션 음성 ${need.length}문장 생성`);
   return { made: need.length };
+}
+
+/**
+ * 새 영상의 배경음악 정하기. 이전 영상들과 겹치지 않게:
+ *  - fresh(기본): 영상 분위기(AI 분석 음악 분위기·추천 카테고리·영상 스타일)에 맞춰 새 곡을 만든다
+ *  - library: 라이브러리에서 고르되 최근 영상에 쓴 곡은 뒤로 미룬다
+ */
+export async function chooseMusicForProject(p, plan, { forceNew = false } = {}) {
+  const avoid = recentMusicIds(p.id);
+  const current = p.timeline?.music?.trackId;
+  if (!forceNew && current && getTrack(current)) return current; // 다시 기획할 때는 쓰던 곡 유지
+  const ctx = { styleId: plan?.styleId, category: p.blog?.category, moods: p.blog?.musicMood || [], aiCategories: plan?.musicCategories || [], avoid };
+  const mode = p.settings?.musicMode || getSettings().musicMode || 'fresh';
+  if (mode === 'fresh' || forceNew) {
+    try {
+      const t = await generateTrack({ ...ctx, projectId: p.id });
+      addLog(p, `이 영상만을 위한 새 배경음악을 만들었어요: ${t.title} (${t.category}, ${t.bpm} BPM)`);
+      return t.id;
+    } catch (e) {
+      addLog(p, `새 배경음악 만들기 실패 → 라이브러리에서 선택: ${e.message}`, 'warn');
+    }
+  }
+  return recommendTracks(ctx.styleId, ctx)[0]?.id || null;
 }
 
 /** 블로그 원문에서 블로거 말투가 드러나는 문장 몇 개 (자막을 사람 말투로 쓰게 하는 참고용) */

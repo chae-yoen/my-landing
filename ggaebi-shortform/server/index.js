@@ -13,11 +13,11 @@ import {
 } from './lib/store.js';
 import { fetchNaverPost, fromPastedText, fromDocumentFile, BlogFetchError } from './lib/blog.js';
 import { ingestFile, computeQualityFlags, categorySetFor, kindOf } from './lib/media.js';
-import { analyzeBlogStep, analyzeMediaStep, planStep, renderStep, postsStep, verifyCaptionsStep, toneSamples, ensureNarrationAudio, buildNarrationScript } from './lib/pipeline.js';
+import { analyzeBlogStep, analyzeMediaStep, planStep, renderStep, postsStep, verifyCaptionsStep, toneSamples, ensureNarrationAudio, buildNarrationScript, chooseMusicForProject } from './lib/pipeline.js';
 import { runJob, getJob, cancelJob, jobsForProject, updateJob } from './lib/jobs.js';
 import { aiAvailable, aiOcrScreenshots, aiRegenerateScene, estimateCost, recentUsage, MODEL_PRICES } from './lib/ai.js';
 import {
-  ensureBuiltinLibrary, libraryStatus, allTracks, getTrack, addUserTrack, updateUserTrack, deleteUserTrack, listSfx, recommendTracks,
+  ensureBuiltinLibrary, libraryStatus, allTracks, getTrack, addUserTrack, updateUserTrack, deleteUserTrack, deleteGeneratedTrack, listSfx, recommendTracks,
 } from './lib/music/library.js';
 import { VIDEO_STYLES, SUBTITLE_STYLES, COLOR_PRESETS, MOODS, PLATFORMS, userStyles, saveUserStyles, allSubtitleStyles } from './lib/styles.js';
 import { TRANSITIONS, MOTIONS, FITS, SAFE_AREAS, CAPTION_IN, CAPTION_OUT, layoutScenes } from '../shared/timeline.js';
@@ -424,6 +424,21 @@ app.post('/api/projects/:id/music/realign', wrap(async (req, res) => {
   res.json(p);
 }));
 
+// 이 영상 분위기에 맞는 새 배경음악을 하나 더 만들어서 바로 적용 (최근 영상에 쓴 장르·빠르기는 피함)
+app.post('/api/projects/:id/music/generate', wrap(async (req, res) => {
+  const p0 = loadProject(req.params.id);
+  if (req.body?.timeline) p0.timeline = req.body.timeline;
+  const trackId = await chooseMusicForProject(p0, p0.plan, { forceNew: true });
+  const p = await withProject(req.params.id, (p) => {
+    if (req.body?.timeline) p.timeline = req.body.timeline;
+    p.timeline = realignToMusic(p, p.timeline, trackId, { resnap: req.body?.resnap !== false });
+    const t = getTrack(trackId);
+    p.timeline.musicRecommendations = [{ id: trackId, rank: 1, reason: '이 영상을 위해 새로 만든 곡' }, ...(p.timeline.musicRecommendations || []).filter((r) => r.id !== trackId).slice(0, 5).map((r, i) => ({ ...r, rank: i + 2 }))];
+    addLog(p, `새 배경음악 적용: ${t?.title}`);
+  });
+  res.json(p);
+}));
+
 app.post('/api/projects/:id/scenes/:sid/regenerate', wrap(async (req, res) => {
   const p = loadProject(req.params.id);
   const tl = p.timeline;
@@ -600,7 +615,8 @@ app.post('/api/projects/:id/narration/generate', wrap(async (req, res) => {
     const all = await generateNarration(segs, { voice: tl.narration.voice, rate: tl.narration.rate || 1, dir, total: tl.total, onProgress: (f, st) => updateJob(job, f, st), all: tl.narration.segments });
     const results = all;
     await withProject(p0.id, (p) => {
-      for (const s of p.timeline.narration.segments) if (results[s.id]) Object.assign(s, results[s.id], { voiceUsed: tl.narration.voice, textUsed: s.text, rateUsed: tl.narration.rate || 1 });
+      // 생성하는 동안 사용자가 대본을 또 고쳤을 수 있으니, 그때 쓴 대본을 기록해 둔다(바뀌었으면 다시 만들기 대상으로 남음)
+      for (const s of p.timeline.narration.segments) if (results[s.id]) Object.assign(s, results[s.id], { voiceUsed: tl.narration.voice, textUsed: segs.find((x) => x.id === s.id)?.text ?? s.text });
     });
     return { count: segs.length };
   });
@@ -723,7 +739,7 @@ app.post('/api/music/upload', upload.single('file'), wrap(async (req, res) => {
   }
 }));
 app.patch('/api/music/:id', wrap(async (req, res) => res.json(updateUserTrack(req.params.id, req.body))));
-app.delete('/api/music/:id', wrap(async (req, res) => res.json({ ok: deleteUserTrack(req.params.id) })));
+app.delete('/api/music/:id', wrap(async (req, res) => res.json({ ok: req.params.id.startsWith('gen-') ? deleteGeneratedTrack(req.params.id) : deleteUserTrack(req.params.id) })));
 app.post('/api/music/recommend', wrap(async (req, res) => res.json(recommendTracks(req.body.styleId, { category: req.body.category, moods: req.body.moods || [] }))));
 app.get('/api/sfx', (req, res) => res.json(listSfx().map(({ file, ...s }) => s)));
 
@@ -788,7 +804,7 @@ function sendSafe(base, rel, res, download) {
 app.get('/files/:pid/*', (req, res) => {
   try { sendSafe(projectDir(req.params.pid), req.params[0], res, req.query.download === '1'); } catch { res.status(400).end(); }
 });
-app.get('/media/music/:kind/:file', (req, res) => sendSafe(path.join(MUSIC_DIR, req.params.kind === 'user' ? 'user' : 'builtin'), req.params.file, res, req.query.download === '1'));
+app.get('/media/music/:kind/:file', (req, res) => sendSafe(path.join(MUSIC_DIR, ['user', 'generated'].includes(req.params.kind) ? req.params.kind : 'builtin'), req.params.file, res, req.query.download === '1'));
 app.get('/media/sfx/:file', (req, res) => sendSafe(SFX_DIR, req.params.file, res));
 app.get('/media/tts-samples/:file', (req, res) => sendSafe(path.join(DATA_DIR, 'tts-samples'), req.params.file, res));
 app.use('/fonts', express.static(FONTS_DIR, { maxAge: '7d' }));

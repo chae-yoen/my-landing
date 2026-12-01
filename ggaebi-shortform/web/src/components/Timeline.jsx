@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { fileUrl, fmtTime } from '../api.js';
-import { layoutScenes, MOTIONS, TRANSITIONS } from '@shared/timeline.js';
+import { layoutScenes, MOTIONS, TRANSITIONS, narrShownDuration } from '@shared/timeline.js';
 import { reflowAfterReorder } from './Storyboard.jsx';
 
 const LANES = [
@@ -39,7 +39,8 @@ export default function Timeline({ project, tl, updateTl, selection, setSelectio
       return d.kind === 'cap-move' ? [c.start, c.end] : d.kind === 'cap-l' ? [c.start] : [c.end];
     }
     if (d.kind === 'sfx') { const f = (tl.sfx || []).find((k) => k.id === d.id); return f ? [f.time] : []; }
-    if (d.kind === 'narr') { const n = tl.narration?.segments?.find((k) => k.id === d.id); return n ? [n.start, n.start + (n.duration || 2)] : []; }
+    if (d.kind === 'narr') { const n = tl.narration?.segments?.find((k) => k.id === d.id); return n ? [n.start, n.start + narrShownDuration(n)] : []; }
+    if (d.kind === 'narr-r') { const n = tl.narration?.segments?.find((k) => k.id === d.id); return n ? [n.start + narrShownDuration(n)] : []; }
     if (d.kind === 'scene-resize') { const i = tl.scenes.findIndex((x) => x.id === d.id); return i >= 0 ? [layout.items[i].end] : []; }
     return [];
   };
@@ -62,7 +63,7 @@ export default function Timeline({ project, tl, updateTl, selection, setSelectio
       });
       for (const c of tl.captions) if (c.id !== d.id) { add(c.start, '자막 시작'); add(c.end, '자막 끝'); }
       for (const x of tl.texts || []) if (x.id !== d.id) { add(x.start, '텍스트 시작'); add(x.end, '텍스트 끝'); }
-      for (const n of tl.narration?.enabled ? tl.narration.segments : []) if (n.id !== d.id) { add(n.start, '내레이션 시작'); if (n.duration) add(n.start + n.duration, '내레이션 끝'); }
+      for (const n of tl.narration?.enabled ? tl.narration.segments : []) if (n.id !== d.id) { add(n.start, '내레이션 시작'); if (n.duration || n.targetDuration) add(n.start + narrShownDuration(n), '내레이션 끝'); }
       for (const f of tl.sfx || []) if (f.id !== d.id) add(f.time, '효과음');
       add(time, '재생 위치');
     }
@@ -142,12 +143,26 @@ export default function Timeline({ project, tl, updateTl, selection, setSelectio
       updateTl((x) => { x.music.offset = +Math.max(0, (x.music.offset || 0) - dt).toFixed(3); });
     } else if (d.kind === 'sfx') {
       updateTl((x) => { const f = x.sfx.find((k) => k.id === d.id); f.time = +Math.max(0, Math.min(total - 0.1, f.time + dt)).toFixed(3); });
+    } else if (d.kind === 'narr-r') {
+      // 내레이션 길이 조절 → 그 길이에 맞게 말하기 속도를 다시 정하고, 음성은 자동으로 다시 만든다
+      updateTl((x) => {
+        const n = x.narration;
+        const s = n.segments.find((k) => k.id === d.id);
+        const cur = narrShownDuration(s);
+        const next = +Math.max(0.4, Math.min(total - s.start, cur + dt)).toFixed(3);
+        s.targetDuration = next;
+        s.speed = +narrSpeedFor(n, s, next).toFixed(2);
+        s.speedSet = true;
+        s.autoRegen = true;
+      });
     } else if (d.kind === 'narr') {
       updateTl((x) => { const s = x.narration.segments.find((k) => k.id === d.id); s.start = +Math.max(0, Math.min(total - 0.2, s.start + dt)).toFixed(3); });
     }
   };
 
   const R = drag ? resolve(drag) : null;
+  const narrR = drag?.kind === 'narr-r' ? tl.narration?.segments?.find((k) => k.id === drag.id) : null;
+  const narrRDur = narrR ? Math.max(0.4, narrShownDuration(narrR) + R.dt) : 0;
   const dxFor = (kind, id) => (drag && drag.id === id && drag.kind.startsWith(kind) ? R.dt * pps : 0);
   const sel = (type, id) => selection?.type === type && selection?.id === id;
   // 장면 길이를 끄는 동안: 뒤 장면·자막·내레이션·효과음이 같이 밀리고, 그 장면의 자막은 같이 늘어나는 모습을 바로 보여줌
@@ -249,10 +264,20 @@ export default function Timeline({ project, tl, updateTl, selection, setSelectio
                   <div key={f.id} className={`sfx-mark ${sel('sfx', f.id) ? 'sel' : ''}`} style={{ left: D(f.time) * pps + dxFor('sfx', f.id) - 6 }}
                     onPointerDown={(e) => { setSelection({ type: 'sfx', id: f.id }); startDrag(e, { kind: 'sfx', id: f.id }); }} title={f.type}>🔔<span>{f.type}</span></div>
                 ))}
-                {lane.id === 'narration' && tl.narration?.enabled && tl.narration.segments.map((s) => (
-                  <div key={s.id} className={`narr-block ${sel('narration', s.id) ? 'sel' : ''} ${s.file ? '' : 'nofile'}`} style={{ left: D(s.start, 'start') * pps + dxFor('narr', s.id), width: Math.max(16, (s.duration || 2) * pps) }}
-                    onPointerDown={(e) => { setSelection({ type: 'narration', id: s.id }); startDrag(e, { kind: 'narr', id: s.id }); }}>{s.text}</div>
-                ))}
+                {lane.id === 'narration' && tl.narration?.enabled && tl.narration.segments.map((s) => {
+                  const resizing = narrR?.id === s.id;
+                  const dur = resizing ? narrRDur : narrShownDuration(s);
+                  const sp = resizing ? narrSpeedFor(tl.narration, s, narrRDur) : s.speed || 1;
+                  return (
+                    <div key={s.id} className={`narr-block ${sel('narration', s.id) ? 'sel' : ''} ${s.file ? '' : 'nofile'} ${resizing ? 'resizing' : ''}`} style={{ left: D(s.start, 'start') * pps + (drag?.kind === 'narr' ? dxFor('narr', s.id) : 0), width: Math.max(16, dur * pps) }}
+                      title="끌어서 위치 이동 · 오른쪽 끝을 끌면 길이에 맞춰 말하기 속도가 바뀌어요"
+                      onPointerDown={(e) => { setSelection({ type: 'narration', id: s.id }); startDrag(e, { kind: 'narr', id: s.id }); }}>
+                      {(resizing || Math.abs(sp - 1) > 0.01) && <b className="narr-speed">{resizing ? `${dur.toFixed(1)}초 · ` : ''}{sp.toFixed(2)}x</b>}
+                      {s.text}
+                      <div className="handle r" onPointerDown={(e) => { setSelection({ type: 'narration', id: s.id }); startDrag(e, { kind: 'narr-r', id: s.id }); }} />
+                    </div>
+                  );
+                })}
               </div>
             </div>
           ))}
@@ -269,4 +294,13 @@ export default function Timeline({ project, tl, updateTl, selection, setSelectio
       </div>
     </div>
   );
+}
+
+/** 내레이션 문장을 newDur초 길이로 만들려면 필요한 문장 속도(전체 속도 대비 배수, 0.5~2) */
+export function narrSpeedFor(n, s, newDur) {
+  const global = n?.rate || 1;
+  // 지금 음성이 실제로 어떤 속도로 만들어졌는지 (TTS 속도 × 시간 늘이기 보정)
+  const eff = s.file && s.duration ? ((s.rate || global * (s.speed || 1)) / global) * (s.tempo || 1) : s.speed || 1;
+  const natural = s.file && s.duration ? s.duration * eff : narrShownDuration(s) * (s.speed || 1); // 속도 1x일 때 길이
+  return Math.max(0.5, Math.min(2, natural / newDur));
 }

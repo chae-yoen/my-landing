@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { getSecret, DATA_DIR } from './config.js';
-import { ffprobe } from './ffmpeg.js';
+import { ffprobe, runFfmpeg } from './ffmpeg.js';
 
 // 분위기 프리셋 (모두 여성 음성) — 같은 음성이라도 속도·높낮이로 느낌을 바꾼다
 export const VOICE_STYLES = [
@@ -103,8 +103,12 @@ export async function voiceSample(styleId) {
 }
 
 /**
- * 장면 내레이션 생성. 음성이 다음 문장과 겹칠 만큼 길면 조금 빠르게 다시 만들어 겹치지 않게 한다.
- * segments: [{id, text, start}], total: 영상 길이 → { [id]: {file, duration, rate} }
+ * 장면 내레이션 생성.
+ * - 문장마다 속도(speed)를 따로 줄 수 있다: 실제 속도 = 전체 속도(rate) × 문장 속도
+ * - targetDuration(타임라인에서 길이를 직접 늘이거나 줄인 경우)이 있으면 그 길이에 맞게 속도를 다시 정해
+ *   음성을 만들고, 남은 미세한 차이는 음높이를 유지하는 시간 늘이기(atempo)로 정확히 맞춘다.
+ * - 둘 다 없으면, 다음 문장과 겹칠 만큼 길 때만 조금 빠르게 다시 만든다.
+ * segments: [{id, text, start, speed?, targetDuration?}] → { [id]: {file, duration, rate, tempo, speed, rateUsed, fitUsed, tooLong} }
  */
 export async function generateNarration(segments, { voice, rate = 1, dir, total, onProgress, all }) {
   const sorted = segments.slice().sort((a, b) => a.start - b.start);
@@ -113,16 +117,40 @@ export async function generateNarration(segments, { voice, rate = 1, dir, total,
   for (let i = 0; i < sorted.length; i++) {
     const s = sorted[i];
     onProgress?.(i / sorted.length, `음성 생성 ${i + 1}/${sorted.length}`);
-    const next = everyone.find((x) => x.start > s.start + 0.01);
+    const next = everyone.find((x) => x.start > s.start + 0.01 && x.id !== s.id);
     const avail = Math.max(0.8, (next ? next.start : total - 0.3) - s.start - 0.1);
     const rel = `narration/${s.id}_${Date.now()}.mp3`;
-    let r = await synthesize(s.text, voice, { rate, outFile: path.join(dir, rel) });
-    let used = rate;
-    if (r.duration > avail) {
-      used = Math.min(rate * 1.3, rate * (r.duration / avail) * 1.04);
-      r = await synthesize(s.text, voice, { rate: used, outFile: path.join(dir, rel) });
+    const abs = path.join(dir, rel);
+    let speed = s.speed || 1;
+    let r = await synthesize(s.text, voice, { rate: rate * speed, outFile: abs });
+    let used = rate * speed;
+    let tempo = 1;
+    const target = s.targetDuration > 0.2 ? s.targetDuration : null;
+    if (target) {
+      // 길이에 맞추기: 차이가 크면 말하기 속도를 바꿔 자연스럽게 다시 만들고, 남은 차이는 atempo로 정확히
+      const ratio = r.duration / target;
+      if (Math.abs(ratio - 1) > 0.06) {
+        speed = Math.max(0.5, Math.min(2, speed * ratio));
+        used = rate * speed;
+        r = await synthesize(s.text, voice, { rate: used, outFile: abs });
+      }
+      tempo = Math.max(0.5, Math.min(2, r.duration / target));
+      if (Math.abs(tempo - 1) > 0.01) {
+        const tmp = abs.replace(/\.mp3$/, '_fit.mp3');
+        await runFfmpeg(['-i', abs, '-filter:a', `atempo=${tempo.toFixed(4)}`, '-t', target.toFixed(3), '-ar', '48000', '-c:a', 'libmp3lame', '-b:a', '160k', tmp]);
+        fs.renameSync(tmp, abs);
+        r = { file: abs, duration: ffprobe(abs).duration };
+      } else tempo = 1;
+    } else if (!s.speedSet && r.duration > avail) {
+      used = Math.min(rate * speed * 1.3, rate * speed * (r.duration / avail) * 1.04);
+      r = await synthesize(s.text, voice, { rate: used, outFile: abs });
     }
-    out[s.id] = { file: rel, duration: +r.duration.toFixed(3), rate: +used.toFixed(2), tooLong: r.duration > avail + 0.05 };
+    out[s.id] = {
+      file: rel, duration: +r.duration.toFixed(3), rate: +used.toFixed(3), tempo: +tempo.toFixed(4),
+      speed: +speed.toFixed(3), rateUsed: +(rate * speed).toFixed(3), fitUsed: target || null,
+      tooLong: r.duration > avail + 0.05,
+      fitShort: target ? Math.abs(r.duration - target) > 0.1 : false, // 속도 한계(0.5~2배)로 길이를 다 못 맞춤
+    };
   }
   return out;
 }

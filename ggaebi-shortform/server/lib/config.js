@@ -61,6 +61,7 @@ export const DEFAULT_SETTINGS = {
   reviewHookCover: true, // 원클릭 제작 시 렌더링 전에 후킹 문구·썸네일을 직접 고르기
   autoOutro: true, // 영상 끝에 마무리(엔딩) 장면 자동 삽입
   outroBg: 'color', // 엔딩 배경: color(스타일 색상) | blur(사진 블러) | ai(Gemini 이미지, 유료)
+  musicMode: 'fresh', // 배경음악: fresh(영상마다 새 곡 만들기) | library(라이브러리에서 최근에 안 쓴 곡 고르기)
   geminiImageModel: '', // 비워두면 계정에서 사용 가능한 이미지 모델 자동 선택
   port: 5178,
 };

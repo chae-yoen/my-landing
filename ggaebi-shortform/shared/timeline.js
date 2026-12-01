@@ -409,3 +409,20 @@ export function remapTimedItems(tl, prevScenes) {
   }).filter(Boolean);
   return tl;
 }
+
+// ---------------- 내레이션 문장별 속도 ----------------
+/** 문장 하나의 실제 말하기 속도 = 전체 속도 × 문장 속도 */
+export function narrSegRate(n, s) {
+  return +((n?.rate || 1) * (s?.speed || 1)).toFixed(3);
+}
+/** 음성을 (다시) 만들어야 하는 문장인지: 음성 없음 / 목소리·대본·속도·맞출 길이가 바뀜 */
+export function narrNeedsAudio(n, s) {
+  if (!s?.text) return false;
+  return !s.file || s.voiceUsed !== n.voice || s.textUsed !== s.text
+    || Math.abs((s.rateUsed ?? 1) - narrSegRate(n, s)) > 1e-3
+    || Math.abs((s.targetDuration || 0) - (s.fitUsed || 0)) > 0.01;
+}
+/** 타임라인에 그릴 문장 길이(초): 맞출 길이가 정해져 있으면 그 길이, 아니면 음성 길이 */
+export function narrShownDuration(s) {
+  return s?.targetDuration || s?.duration || 2;
+}

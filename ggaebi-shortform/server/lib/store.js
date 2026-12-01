@@ -46,6 +46,7 @@ export function createProject(settings = {}) {
       outro: settings.outro !== false,
       outroBg: settings.outroBg || 'color',
       useAiImages: settings.useAiImages ?? null,
+      musicMode: settings.musicMode || null, // null = 환경 설정 따름
     },
     source: null,
     blogRaw: null,
@@ -109,6 +110,16 @@ export function listProjects() {
     .map((d) => readJson(path.join(PROJECTS_DIR, d, 'project.json'), null))
     .filter(Boolean)
     .map(summary);
+}
+
+/** 최근에 만든 영상들이 쓴 배경음악 id (최근 순, 중복 없이) — 새 영상에서 같은 곡이 반복되지 않게 */
+export function recentMusicIds(excludeId, n = 8) {
+  if (!fs.existsSync(PROJECTS_DIR)) return [];
+  const list = fs.readdirSync(PROJECTS_DIR).filter((d) => d.startsWith('p_') && d !== excludeId)
+    .map((d) => readJson(path.join(PROJECTS_DIR, d, 'project.json'), null))
+    .filter((p) => p?.timeline?.music?.trackId)
+    .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+  return [...new Set(list.map((p) => p.timeline.music.trackId))].slice(0, n);
 }
 
 export function summary(p) {

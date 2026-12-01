@@ -88,6 +88,7 @@ export default function Settings() {
           <label className="field"><span className="field-label">AI 내레이션 기본값</span><select value={String(s.defaultNarration ?? 'auto')} onChange={(e) => saveSetting({ defaultNarration: e.target.value === 'auto' ? 'auto' : e.target.value === 'true' })}><option value="auto">Google TTS 키가 있으면 켜기 (추천)</option><option value="true">항상 켜기</option><option value="false">항상 끄기</option></select></label>
           <label className="check"><input type="checkbox" checked={s.reviewHookCover !== false} onChange={(e) => saveSetting({ reviewHookCover: e.target.checked })} /> 원클릭 제작 시 렌더링 전에 후킹 문구·썸네일 직접 고르기</label>
           <label className="check"><input type="checkbox" checked={s.autoOutro !== false} onChange={(e) => saveSetting({ autoOutro: e.target.checked })} /> 마무리(엔딩) 장면 자동 넣기</label>
+          <label className="field"><span className="field-label">배경음악 기본값</span><select value={s.musicMode || 'fresh'} onChange={(e) => saveSetting({ musicMode: e.target.value })}><option value="fresh">영상마다 분위기에 맞는 새 곡 만들기 (추천 · 매번 다른 곡)</option><option value="library">라이브러리에서 고르기 (최근에 쓴 곡은 빼고)</option></select></label>
           <label className="field"><span className="field-label">엔딩 배경 기본값</span><select value={s.outroBg || 'color'} onChange={(e) => saveSetting({ outroBg: e.target.value })}><option value="color">스타일 색상 (무료)</option><option value="blur">사진 블러 (무료)</option><option value="ai">AI 생성 이미지 (Gemini, 영상당 약 $0.04 — 선택하면 비용 발생에 동의하는 거예요)</option></select></label>
         </div>
       </section>

@@ -148,3 +148,28 @@ test('장면 길이를 늘리면 효과음·내레이션·텍스트가 같이 �
   remapTimedItems(tl2, prev);
   assert.equal(tl2.sfx.length, 0);
 });
+
+test('내레이션 문장 속도: 속도·맞출 길이가 바뀌면 음성을 다시 만들어야 함', async () => {
+  const { narrNeedsAudio, narrSegRate } = await import('../shared/timeline.js');
+  const n = { voice: 'natural-female', rate: 1.1 };
+  const s = { text: '안녕', file: 'a.mp3', voiceUsed: 'natural-female', textUsed: '안녕', rateUsed: 1.1 };
+  assert.equal(narrNeedsAudio(n, s), false); // 예전 문장(문장 속도 없음)은 그대로
+  assert.equal(narrSegRate(n, { speed: 1.5 }), 1.65);
+  assert.equal(narrNeedsAudio(n, { ...s, speed: 1.5 }), true);
+  assert.equal(narrNeedsAudio(n, { ...s, speed: 1.5, rateUsed: 1.65 }), false);
+  assert.equal(narrNeedsAudio(n, { ...s, targetDuration: 2.4 }), true);
+  assert.equal(narrNeedsAudio(n, { ...s, targetDuration: 2.4, fitUsed: 2.4 }), false);
+});
+
+test('배경음악: 최근 영상에서 쓴 곡·장르는 피해서 고름', async () => {
+  const { designTrack, recommendTracks } = await import('../server/lib/music/library.js');
+  const ctx = { styleId: 'emotional', aiCategories: ['잔잔한 재즈'], moods: ['차분'] };
+  const count = (avoid) => { const c = {}; for (let i = 0; i < 300; i++) { const d = designTrack({ ...ctx, avoid }); c[d.style] = (c[d.style] || 0) + 1; } return c; };
+  const free = count([]), avoided = count(['gg-jazz-01']);
+  assert.ok((avoided.jazz || 0) < (free.jazz || 0) / 2, `jazz ${free.jazz} → ${avoided.jazz}`);
+  const d = designTrack(ctx);
+  assert.match(d.id, /^gen-/);
+  assert.ok(d.bpm >= 60 && d.bpm <= 140 && d.prog.length === 4);
+  const first = recommendTracks('emotional', ctx)[0].id;
+  assert.notEqual(recommendTracks('emotional', { ...ctx, avoid: [first] })[0].id, first);
+});

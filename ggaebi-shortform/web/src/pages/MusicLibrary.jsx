@@ -46,12 +46,12 @@ export default function MusicLibrary() {
             <div key={t.id} className="track">
               <button className="btn icon" disabled={t.ready === false} onClick={() => listen(t)}>{playing === t.id ? '⏹' : '▶'}</button>
               <div className="grow">
-                <b>{t.title}</b> {t.kind === 'user' ? <Badge kind="neutral">내 음원</Badge> : <Badge kind="ok">내장 · 상업적 이용 가능</Badge>}
+                <b>{t.title}</b> {t.kind === 'user' ? <Badge kind="neutral">내 음원</Badge> : t.kind === 'generated' ? <Badge kind="ok">🎼 영상용으로 새로 만든 곡 · 상업적 이용 가능</Badge> : <Badge kind="ok">내장 · 상업적 이용 가능</Badge>}
                 <div className="small muted">{t.category} · {Math.round(t.bpm)} BPM{t.kind === 'user' ? ' (자동 분석)' : ''} · {fmtTime(t.duration)} · {(t.mood || []).join(', ')}</div>
                 <details><summary className="small">출처·라이선스</summary><LicenseInfo info={t.licenseInfo} /></details>
               </div>
               <a className="btn tiny" href={`${t.url}?download=1`}>다운로드</a>
-              {t.kind === 'user' && <button className="btn tiny ghost danger" onClick={() => del(t)}>삭제</button>}
+              {(t.kind === 'user' || t.kind === 'generated') && <button className="btn tiny ghost danger" onClick={() => del(t)}>삭제</button>}
             </div>
           ))}
         </div>

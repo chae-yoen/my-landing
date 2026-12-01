@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { api, fmtTime } from '../api.js';
+import { useApp } from '../App.jsx';
 import { previewTrack, stopPreview } from '../player/audio.js';
 import { Slider, Badge } from './common.jsx';
 
@@ -34,7 +35,19 @@ export function BeatBar({ track, offset, total }) {
 
 export default function MusicPanel({ project, tl, updateTl, tracks, setProject, toast, catalog, sfxList }) {
   const [busy, setBusy] = useState(false);
+  const [making, setMaking] = useState(false);
   const [playing, setPlaying] = useState(null);
+  const { reloadMusic } = useApp();
+  const makeNew = async () => {
+    setMaking(true);
+    try {
+      await api.put(`/api/projects/${project.id}/timeline`, { timeline: tl });
+      const p = await api.post(`/api/projects/${project.id}/music/generate`, {});
+      await reloadMusic();
+      updateTl(() => p.timeline);
+      toast('이 영상 분위기에 맞춰 새 곡을 만들고 컷을 비트에 맞췄어요 🎼');
+    } catch (e) { toast(e.message, 'err'); } finally { setMaking(false); }
+  };
   const recIds = (tl.musicRecommendations || []).map((r) => r.id);
   const recs = recIds.map((id) => tracks.find((t) => t.id === id)).filter(Boolean);
   const current = tracks.find((t) => t.id === tl.music?.trackId);
@@ -55,13 +68,13 @@ export default function MusicPanel({ project, tl, updateTl, tracks, setProject, 
     previewTrack(t.url, start);
     setPlaying(t.id);
   };
-  const others = tracks.filter((t) => !recIds.includes(t.id) && t.ready !== false);
+  const others = tracks.filter((t) => !recIds.includes(t.id) && t.ready !== false && (t.kind !== 'generated' || t.id === tl.music?.trackId || t.projectId === project.id));
 
   const TrackRow = ({ t, rank }) => (
     <div className={`track ${tl.music?.trackId === t.id ? 'on' : ''}`}>
       <button className="btn icon" onClick={() => listen(t, t.sections?.find((s) => s.name === 'chorus')?.start || 0)} title="미리 듣기(후렴부터)">{playing === t.id ? '⏹' : '▶'}</button>
       <div className="grow">
-        <b>{t.title}</b> {rank && <Badge kind="ai">추천 {rank}</Badge>} {t.kind === 'user' && <Badge kind="neutral">내 음원</Badge>}
+        <b>{t.title}</b> {rank && <Badge kind="ai">추천 {rank}</Badge>} {t.kind === 'user' && <Badge kind="neutral">내 음원</Badge>} {t.kind === 'generated' && <Badge kind="ok">🎼 새로 만든 곡</Badge>}
         <div className="small muted">{t.category} · {Math.round(t.bpm)} BPM · {fmtTime(t.duration)} {t.licenseInfo?.commercial === true ? '· 상업적 이용 가능' : t.licenseInfo?.commercial === false ? '· ⚠️ 상업적 이용 불가' : '· ⚠️ 라이선스 확인 필요'}</div>
       </div>
       <button className="btn small" disabled={busy || tl.music?.trackId === t.id} onClick={() => choose(t.id)}>{tl.music?.trackId === t.id ? '사용 중' : '이 음악 사용'}</button>
@@ -95,6 +108,13 @@ export default function MusicPanel({ project, tl, updateTl, tracks, setProject, 
             <LicenseInfo info={current.licenseInfo} />
           </>
         )}
+        <div className="music-new">
+          <div className="grow">
+            <b>🎼 이 영상만을 위한 새 곡 만들기</b>
+            <div className="small muted">영상 분위기에 맞춰 장르·빠르기·조성·멜로디를 새로 정해 프로그램이 직접 작곡·합성해요. 최근 영상에서 쓴 장르와 빠르기는 피해서 매번 다른 곡이 나와요. 외부 음원을 안 써서 상업적으로 써도 괜찮아요. (3~6초)</div>
+          </div>
+          <button className="btn primary small" disabled={making || busy} onClick={makeNew}>{making ? '작곡하는 중…' : '🎼 새 곡 만들기'}</button>
+        </div>
         <h3>AI 추천 음악</h3>
         {recs.map((t, i) => <TrackRow key={t.id} t={t} rank={i + 1} />)}
         <details>

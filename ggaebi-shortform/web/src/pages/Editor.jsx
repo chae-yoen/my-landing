@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { api } from '../api.js';
+import { api, waitJob } from '../api.js';
 import { useApp, go } from '../App.jsx';
 import { JobProgress, useJob, Badge, DataSourceTag, useDebounced } from '../components/common.jsx';
 import { BlogInput, OptionsPanel } from './NewVideo.jsx';
@@ -17,7 +17,7 @@ import Posts from '../components/Posts.jsx';
 import CoverMaker from '../components/CoverMaker.jsx';
 import HookCoverPicker from '../components/HookCoverPicker.jsx';
 import NarrationPanel from '../components/NarrationPanel.jsx';
-import { layoutScenes } from '@shared/timeline.js';
+import { layoutScenes, narrNeedsAudio } from '@shared/timeline.js';
 
 export const TABS = [
   { id: 'blog', n: 1, label: '블로그 분석' },
@@ -37,7 +37,7 @@ export const TABS = [
 ];
 
 export default function Editor({ id, tab }) {
-  const { catalog, music, toast, sfxList } = useApp();
+  const { catalog, music, toast, sfxList, status: appStatus } = useApp();
   const [project, setProject] = useState(null);
   const [tl, setTl] = useState(null);
   const [error, setError] = useState(null);
@@ -112,6 +112,41 @@ export default function Editor({ id, tab }) {
   });
 
   const setProjectAndTl = (p) => { setProject(p); if (p.timeline) setTl(p.timeline); };
+
+  // 내레이션 문장의 속도·길이를 바꾸면(문장 속도 슬라이더, 타임라인에서 길이 끌기) 잠시 뒤 그 문장 음성만 자동으로 다시 만든다
+  const regen = useRef({ busy: false, timer: null });
+  const ttsReady = !!appStatus?.ai?.tts;
+  useEffect(() => {
+    if (!tl?.narration?.enabled || !ttsReady || regen.current.busy) return undefined;
+    const todo = (tl.narration.segments || []).filter((s) => s.autoRegen && narrNeedsAudio(tl.narration, s));
+    if (!todo.length) return undefined;
+    clearTimeout(regen.current.timer);
+    regen.current.timer = setTimeout(async () => {
+      regen.current.busy = true;
+      const sent = Object.fromEntries(todo.map((s) => [s.id, { speed: s.speed, targetDuration: s.targetDuration, text: s.text }]));
+      try {
+        await api.put(`/api/projects/${id}/timeline`, { timeline: tl });
+        const j = await api.post(`/api/projects/${id}/narration/generate`, { segmentIds: todo.map((s) => s.id) });
+        await waitJob(j.id);
+        const p = await api.get(`/api/projects/${id}`);
+        const fresh = Object.fromEntries(p.timeline.narration.segments.map((s) => [s.id, s]));
+        updateTl((x) => {
+          for (const s of x.narration?.segments || []) {
+            const f = fresh[s.id];
+            if (!f || !sent[s.id]) continue;
+            const same = s.speed === sent[s.id].speed && s.targetDuration === sent[s.id].targetDuration && s.text === sent[s.id].text;
+            const { file, duration, rate, tempo, rateUsed, fitUsed, tooLong, fitShort, voiceUsed, textUsed, speed } = f;
+            Object.assign(s, { file, duration, rate, tempo, rateUsed, fitUsed, tooLong, fitShort, voiceUsed, textUsed });
+            if (same) { s.speed = speed; s.autoRegen = false; } // 그 사이 또 바꿨으면 다시 만들기 대상으로 남겨둠
+          }
+        }, { history: false });
+      } catch (e) {
+        toast(`내레이션 다시 만들기 실패: ${e.message}`, 'err');
+        updateTl((x) => { for (const s of x.narration?.segments || []) if (sent[s.id]) s.autoRegen = false; }, { history: false });
+      } finally { regen.current.busy = false; }
+    }, 1200);
+    return () => clearTimeout(regen.current.timer);
+  }, [tl, ttsReady]); // eslint-disable-line
 
   const runPlan = async (opts = {}) => {
     try {

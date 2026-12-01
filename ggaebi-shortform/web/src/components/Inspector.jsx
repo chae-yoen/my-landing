@@ -8,7 +8,9 @@ import ColorPanel from './ColorPanel.jsx';
 import { reflowAfterReorder, setSceneCaption } from './Storyboard.jsx';
 import { useApp } from '../App.jsx';
 import { removeCover, removeOutro } from '@shared/cover.js';
-import { captionForScene, captionScenes } from '@shared/timeline.js';
+import { captionForScene, captionScenes, narrNeedsAudio, narrShownDuration } from '@shared/timeline.js';
+import { SegSpeed } from './NarrationPanel.jsx';
+import { narrSpeedFor } from './Timeline.jsx';
 
 export default function Inspector(props) {
   const { selection, tl } = props;
@@ -356,10 +358,14 @@ function NarrInspector({ tl, updateTl, selection, setSelection }) {
   return (
     <div className="inspector">
       <Head title="내레이션" onBack={() => setSelection({ type: 'global' })} />
-      <textarea rows={3} value={s.text} onChange={(e) => updateTl((x) => { x.narration.segments[i].text = e.target.value; x.narration.segments[i].file = null; })} />
-      <label className="field"><span className="field-label">시작(초)</span><input type="number" step={0.1} value={s.start} onChange={(e) => updateTl((x) => { x.narration.segments[i].start = Number(e.target.value); })} /></label>
-      <p className="small muted">{s.file ? `${s.duration?.toFixed(1)}초 음성 생성됨` : '음성 미생성 — [배경음악] 탭의 내레이션에서 생성'}</p>
-      <Badge kind="neutral">원고를 고치면 다시 생성해야 해요</Badge>
+      <textarea rows={3} value={s.text} onChange={(e) => updateTl((x) => { x.narration.segments[i].text = e.target.value; })} />
+      <div className="grid2">
+        <label className="field"><span className="field-label">시작(초)</span><input type="number" step={0.1} value={s.start} onChange={(e) => updateTl((x) => { x.narration.segments[i].start = Number(e.target.value); })} /></label>
+        <label className="field"><span className="field-label">길이(초) → 속도 자동</span><input type="number" step={0.1} min={0.4} value={+narrShownDuration(s).toFixed(2)} onChange={(e) => { const v = Number(e.target.value); if (!(v >= 0.4)) return; updateTl((x) => { const g = x.narration.segments[i]; g.speed = +narrSpeedFor(x.narration, g, v).toFixed(2); g.targetDuration = v; g.speedSet = true; g.autoRegen = true; }); }} /></label>
+      </div>
+      <SegSpeed s={s} i={i} updateTl={updateTl} />
+      <p className="small muted">{s.file && !narrNeedsAudio(tl.narration, s) ? `${s.duration?.toFixed(1)}초 음성 생성됨` : s.autoRegen ? '바뀐 속도·길이로 음성을 자동으로 다시 만들어요 (Google TTS 키 필요)' : '음성 미생성 — 🎙️ 내레이션 탭에서 생성'}</p>
+      <p className="hint">타임라인에서 내레이션 오른쪽 끝을 끌어도 길이에 맞춰 속도가 바뀌어요.</p>
     </div>
   );
 }
