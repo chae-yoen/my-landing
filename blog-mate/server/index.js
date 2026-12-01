@@ -161,6 +161,10 @@ app.get('/api/naver/status', (_req, res) => res.json({ ok: true, ...getStatus() 
 
 app.use('/api', (_req, res) => res.status(404).json({ ok: false, error: { message: '없는 API 경로예요', code: 'not_found' } }));
 
+// 예상 못 한 오류가 나도 서버가 꺼지지 않게 기록만 남김
+process.on('unhandledRejection', (e) => console.error('[처리 안 된 오류]', e?.stack || e));
+process.on('uncaughtException', (e) => console.error('[예상 못 한 오류]', e?.stack || e));
+
 async function start() {
   if (isDev) {
     const { createServer } = await import('vite');
