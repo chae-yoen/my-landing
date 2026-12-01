@@ -76,7 +76,9 @@ function guideText(p, tl, files) {
   lines.push('   → 이미 영상 길이에 맞춰 잘리고 페이드 인/아웃이 적용되어 있어요.');
   lines.push('6. 효과음: 04_오디오/sfx_timeline.txt 에 적힌 시간에 04_오디오/sfx/ 파일을 배치 (선택)');
   if (tl.narration?.enabled) lines.push('7. 내레이션: 04_오디오/narration/ 의 파일을 narration_timeline.txt 시간에 배치');
-  lines.push('8. 화면 전환: 아래 "장면 구성표"를 참고해 캡컷 [전환] 메뉴에서 비슷한 효과를 넣어 주세요.', '');
+  lines.push('8. 화면 전환: 아래 "장면 구성표"를 참고해 캡컷 [전환] 메뉴에서 비슷한 효과를 넣어 주세요.');
+  if (tl.scenes[0]?.isCover) lines.push(`9. 커버: 첫 장면(01_커버.mp4, ${tl.scenes[0].duration.toFixed(2)}초)이 썸네일용 커버예요. 08_커버/커버.png는 릴스·쇼츠 커버(썸네일) 업로드용 이미지예요.`);
+  lines.push('');
   lines.push('■ 캡컷 휴대폰 앱에서 편집하고 싶다면');
   lines.push('- ZIP을 PC에서 풀고 파일을 휴대폰(사진첩/파일 앱)으로 옮긴 뒤 캡컷 앱 [새 프로젝트]에서 장면 클립을 순서대로 선택하세요.', '');
   lines.push('■ 장면 구성표');
@@ -116,6 +118,10 @@ export async function buildCapcutPackage(p, { signal, onProgress } = {}) {
     const base = 0.37 + (i / variantsToMake.length) * 0.4;
     await composeFinal(p, tl, clipsInfo, v, path.join(d1, name), { signal, onProgress: (f) => step(base + f * (0.4 / variantsToMake.length), `${VARIANTS[v].label} 만드는 중`) });
   }
+  try {
+    const { extractCoverImages } = await import('./pipeline.js');
+    await extractCoverImages(tl, path.join(d1, '완성영상.mp4'), path.join(work, '08_커버'), '커버');
+  } catch { /* 커버 추출 실패는 패키지 생성을 막지 않음 */ }
   step(0.78, '장면별 클립 내보내는 중');
   await exportSceneClips(p, tl, clipsInfo, path.join(work, '02_장면클립'), { signal, onProgress: (f) => step(0.78 + f * 0.1, '장면별 클립 내보내는 중') });
 

@@ -83,6 +83,7 @@ export default function Settings() {
           <label className="field"><span className="field-label">기본 제작 모드</span><select value={s.defaultMode} onChange={(e) => saveSetting({ defaultMode: e.target.value })}><option value="oneclick">원클릭 자동 제작</option><option value="step">단계별 제작</option></select></label>
           <label className="field"><span className="field-label">렌더링 품질</span><select value={s.renderQuality} onChange={(e) => saveSetting({ renderQuality: e.target.value })}><option value="draft">빠른 확인용</option><option value="standard">표준</option><option value="high">고화질</option></select></label>
           <label className="check"><input type="checkbox" checked={s.sfxEnabled !== false} onChange={(e) => saveSetting({ sfxEnabled: e.target.checked })} /> 효과음 자동 삽입</label>
+          <label className="check"><input type="checkbox" checked={s.autoCover !== false} onChange={(e) => saveSetting({ autoCover: e.target.checked })} /> 첫 장면에 후킹 커버 자동 넣기</label>
         </div>
       </section>
       <section className="card">

@@ -141,6 +141,7 @@ export function OptionsPanel({ settings, onChange, catalog, status }) {
         </select>
       </div>
       <div className="opt row gap-m wrap">
+        <label className="check" title="AI가 가장 눈에 띄는 사진과 후킹 문구를 골라 영상 맨 앞 약 1초에 커버를 넣어요. 플랫폼 썸네일로 쓰기 좋아요."><input type="checkbox" checked={settings.cover !== false} onChange={(e) => set('cover', e.target.checked)} /> 🖼️ 첫 장면에 후킹 커버 자동 넣기</label>
         <label className="check"><input type="checkbox" checked={settings.sfxEnabled !== false} onChange={(e) => set('sfxEnabled', e.target.checked)} /> 효과음 자동 삽입</label>
         <label className="check" title={status?.ai?.tts ? '' : 'Google TTS API 키가 필요해요'}>
           <input type="checkbox" checked={!!settings.narration} disabled={!status?.ai?.tts && !settings.narration} onChange={(e) => set('narration', e.target.checked)} /> AI 내레이션 {status?.ai?.tts ? '' : '(키 필요)'}
@@ -166,7 +167,7 @@ export default function NewVideo() {
 
   useEffect(() => {
     if (status && !settings) {
-      setSettings({ platform: status.settings.defaultPlatform, duration: status.settings.defaultDuration, style: status.settings.defaultStyle, mood: '자동', subtitleStyle: status.settings.defaultSubtitleStyle, sfxEnabled: status.settings.sfxEnabled, narration: false, voice: 'natural-female' });
+      setSettings({ platform: status.settings.defaultPlatform, duration: status.settings.defaultDuration, style: status.settings.defaultStyle, mood: '자동', subtitleStyle: status.settings.defaultSubtitleStyle, sfxEnabled: status.settings.sfxEnabled, cover: status.settings.autoCover !== false, narration: false, voice: 'natural-female' });
       setMode(status.settings.defaultMode || 'oneclick');
     }
   }, [status]); // eslint-disable-line

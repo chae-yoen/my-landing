@@ -264,7 +264,9 @@ export async function composeFinal(project, tl, clipsInfo, variantId, outFile, {
   let nIn = clips.length;
 
   // 비디오: 전환 체인
-  let acc = '[0:v]';
+  // 모든 입력의 시간 단위를 통일 (concat 뒤에 xfade가 오면 timebase 불일치로 실패하는 문제 방지)
+  clips.forEach((_, k) => fc.push(`[${k}:v]setpts=PTS-STARTPTS,fps=${FPS}[in${k}]`));
+  let acc = '[in0]';
   for (let k = 1; k < clips.length; k++) {
     const prevScene = tl.scenes[k - 1];
     const T = transitionDuration(prevScene);
@@ -272,9 +274,9 @@ export async function composeFinal(project, tl, clipsInfo, variantId, outFile, {
     if (T > 0) {
       const type = TRANSITIONS[prevScene.transitionOut.type]?.ffmpeg || 'fade';
       const offset = layout.items[k - 1].end - T / 2;
-      fc.push(`${acc}[${k}:v]xfade=transition=${type}:duration=${T.toFixed(3)}:offset=${offset.toFixed(3)}${out}`);
+      fc.push(`${acc}[in${k}]xfade=transition=${type}:duration=${T.toFixed(3)}:offset=${offset.toFixed(3)},fps=${FPS}${out}`);
     } else {
-      fc.push(`${acc}[${k}:v]concat=n=2:v=1:a=0${out}`);
+      fc.push(`${acc}[in${k}]concat=n=2:v=1:a=0,fps=${FPS}${out}`);
     }
     acc = out;
   }

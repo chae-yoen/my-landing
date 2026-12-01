@@ -48,7 +48,9 @@ export function HookPicker({ project, tl, updateTl }) {
   const apply = (text, idx) => updateTl((d) => {
     let c = d.captions.find((x) => x.isHook);
     if (!c) {
-      c = { id: `cap_h${Date.now()}`, sceneId: d.scenes[0].id, lines: [], highlight: [], start: 0.05, end: Math.max(0.6, d.scenes[0].duration - 0.12), position: 'middle', isHook: true };
+      const fs = d.scenes.find((s) => !s.isCover) || d.scenes[0];
+      const st = d.scenes[0].isCover && fs !== d.scenes[0] ? d.scenes[0].duration : 0;
+      c = { id: `cap_h${Date.now()}`, sceneId: fs.id, lines: [], highlight: [], start: st, end: st + Math.max(0.6, fs.duration - 0.12), position: 'middle', isHook: true };
       d.captions.unshift(c);
     }
     c.lines = wrapLines(text);
@@ -204,6 +206,7 @@ export function reflowAfterReorder(x, prevScenes) {
     const i = x.scenes.findIndex((s) => s.id === c.sceneId);
     if (i < 0) return;
     const it = layout.items[i];
+    if (c.isCover) { c.start = it.start; c.end = it.end; return; }
     let rel0 = 0.15, rel1 = it.duration - 0.12;
     if (prevLayout) {
       const pi = prevScenes.findIndex((s) => s.id === c.sceneId);
@@ -220,7 +223,8 @@ export function reflowAfterReorder(x, prevScenes) {
     c.end = +(it.start + Math.max(rel0 + 0.3, rel1)).toFixed(3);
   });
   x.captions.sort((a, b) => a.start - b.start);
-  x.captions.forEach((c) => { c.isHook = x.scenes[0] && c.sceneId === x.scenes[0].id && c === x.captions.find((cc) => cc.sceneId === x.scenes[0].id); });
+  const firstScene = x.scenes.find((s) => !s.isCover);
+  x.captions.forEach((c) => { if (!c.isCover) c.isHook = !!firstScene && c.sceneId === firstScene.id && c === x.captions.find((cc) => cc.sceneId === firstScene.id); });
   x.total = layout.total;
   // 텍스트·효과음이 영상 길이를 넘지 않도록
   (x.texts || []).forEach((t) => { t.end = Math.min(t.end, layout.total); t.start = Math.min(t.start, Math.max(0, layout.total - 0.5)); if (t.kind === 'infoCard') { const last = layout.items[layout.items.length - 1]; t.start = +(last.start + 0.3).toFixed(3); t.end = +(layout.total - 0.05).toFixed(3); } });

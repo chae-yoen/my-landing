@@ -5,6 +5,7 @@
 import crypto from 'node:crypto';
 import { VIDEO_STYLES, SUBTITLE_STYLES, COLOR_PRESETS, subtitleStyleById, PLATFORMS, activeLearnedStyle } from './styles.js';
 import { applyLearnedRules } from './styleLearn.js';
+import { COVER_DESIGNS, coverDesignForStyle, applyCover, removeCover } from '../../shared/cover.js';
 import { getTrack, recommendTracks } from './music/library.js';
 import { ruleHooks, shortenForCaption, wrapCaption, containsBanned } from './ruleAnalysis.js';
 import { qualityScore, categorySetFor } from './media.js';
@@ -184,10 +185,53 @@ function colorFor(st) {
   return { preset: st.color, ...COLOR_PRESETS[st.color] };
 }
 
+/** 커버(첫 장면·썸네일) 사진과 문구 선택: AI 추천이 있으면 사용, 없으면 후킹 점수 기반 규칙 */
+export function chooseCover(project, plan, styleId) {
+  const mediaById = Object.fromEntries(project.media.map((m) => [m.id, m]));
+  const hookText = plan.hooks?.[plan.chosenHook || 0]?.text || project.blog?.placeName || '';
+  const regionShort = project.blog?.region ? String(project.blog.region).split(' ').slice(-1)[0] : null;
+  const sub = [project.blog?.placeName, regionShort].filter(Boolean).join(' · ') || null;
+  const ai = plan.cover;
+  const okMedia = (m) => m && !m.excluded && !m.flags?.blurry && !m.flags?.exactDuplicateOf;
+  if (ai && okMedia(mediaById[ai.mediaId]) && ai.title && !containsBanned(ai.title)) {
+    return { mediaId: ai.mediaId, title: ai.title, sub: ai.sub ?? sub, design: COVER_DESIGNS[ai.design] ? ai.design : coverDesignForStyle(styleId), reason: ai.reason || 'AI 추천', by: 'claude' };
+  }
+  const score = (m) => (m.ai?.hookScore ?? m.metrics?.hookScore ?? 0.5) * 0.7 + (m.ai?.appeal ?? m.metrics?.appeal ?? 0.5) * 0.3
+    + (m.orientation === 'portrait' ? 0.05 : 0) - (m.kind === 'video' ? 0.08 : 0) - (m.flags?.lowRes ? 0.2 : 0) - (m.flags?.motionBlur ? 0.15 : 0) - (m.flags?.similarGroup && !m.flags?.bestInGroup ? 0.1 : 0);
+  const best = project.media.filter(okMedia).sort((a, b) => score(b) - score(a))[0];
+  if (!best) return null;
+  return { mediaId: best.id, title: hookText, sub, design: coverDesignForStyle(styleId), reason: `후킹 점수가 가장 높고 선명한 사진이에요 (${best.ai ? 'AI 사진 분석' : '이 PC의 사진 품질 분석'} 기준)`, by: 'rules' };
+}
+
 /**
- * 기획(plan) → 타임라인
+ * 기획(plan) → 타임라인 (+ 첫 장면 커버)
  */
 export function buildTimeline(project, plan, opts = {}) {
+  const styleId = plan.styleId || 'emotional';
+  const fullTotal = opts.total || resolveDuration(project.settings.duration, project.media, styleId);
+  const cover = project.settings.cover !== false ? chooseCover(project, plan, styleId) : null;
+  if (!cover) {
+    const tl = buildTimelineCore(project, plan, { ...opts, total: fullTotal });
+    tl.cover = { enabled: false };
+    return tl;
+  }
+  // 커버 길이: 약 1초, 음악 박자의 배수로 맞춰 뒤 장면들의 비트 정렬이 유지되게
+  const recs = recommendTracks(styleId, { category: project.blog?.category, moods: project.blog?.musicMood || [], aiCategories: plan.musicCategories || [] });
+  const track = getTrack(opts.trackId || project.timeline?.music?.trackId || recs[0]?.id);
+  const beat = track?.bpm ? 60 / track.bpm : 0.5;
+  const d = +(beat * Math.max(1, Math.round(1.0 / beat))).toFixed(3);
+  const tl = buildTimelineCore(project, plan, { ...opts, total: Math.max(5, fullTotal - d) });
+  // 커버 제목과 첫 후킹 자막이 같으면, 후킹 장면은 다음 후보 문구로 바꿔 반복을 피함
+  const hookCap = tl.captions.find((c) => c.isHook);
+  if (hookCap && hookCap.lines.join(' ').replace(/\s/g, '') === String(cover.title).replace(/\s/g, '')) {
+    const alt = (plan.hooks || []).map((h) => h.text).find((t) => t && t.replace(/\s/g, '') !== String(cover.title).replace(/\s/g, '') && !containsBanned(t));
+    if (alt) hookCap.lines = wrapCaption(alt);
+  }
+  tl.cover = { enabled: true, ...cover, duration: d, highlight: [] };
+  return applyCover(tl, project.media.find((m) => m.id === cover.mediaId));
+}
+
+function buildTimelineCore(project, plan, opts = {}) {
   const styleId = plan.styleId || 'emotional';
   const learned = project.settings.useLearnedStyle === false ? null : activeLearnedStyle();
   const st = applyLearnedRules(learned?.rules, VIDEO_STYLES[styleId] || VIDEO_STYLES.emotional, {}).vs;
@@ -430,7 +474,15 @@ export function pickCategorySet(blog) {
 export { SUBTITLE_STYLES };
 
 /** 음악 교체/비트 재정렬: 하이라이트 장면이 후렴에 오도록 음악 시작 위치를 다시 잡고, 원하면 컷 지점을 비트에 다시 맞춤 */
-export function realignToMusic(project, tl, trackId, { resnap = true } = {}) {
+export function realignToMusic(project, tl, trackId, opts = {}) {
+  // 커버 장면은 빼고 정렬한 뒤 다시 붙임
+  if (!tl.scenes.some((s) => s.isCover)) return realignCore(project, tl, trackId, opts);
+  removeCover(tl);
+  realignCore(project, tl, trackId, opts);
+  return applyCover(tl, project.media.find((m) => m.id === tl.cover?.mediaId));
+}
+
+function realignCore(project, tl, trackId, { resnap = true } = {}) {
   const track = getTrack(trackId);
   if (!track) throw new Error('음악을 찾을 수 없어요');
   const prevScenes = tl.scenes.map((s) => ({ id: s.id, duration: s.duration }));

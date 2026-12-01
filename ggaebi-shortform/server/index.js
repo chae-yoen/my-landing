@@ -71,7 +71,7 @@ app.get('/api/status', wrap(async (req, res) => {
 
 app.get('/api/settings', (req, res) => res.json(getSettings()));
 app.put('/api/settings', wrap(async (req, res) => {
-  const allowed = ['claudeModel', 'claudeEffort', 'allowPhotoUpload', 'defaultPlatform', 'defaultDuration', 'defaultStyle', 'defaultMode', 'defaultSubtitleStyle', 'renderQuality', 'sfxEnabled'];
+  const allowed = ['claudeModel', 'claudeEffort', 'allowPhotoUpload', 'defaultPlatform', 'defaultDuration', 'defaultStyle', 'defaultMode', 'defaultSubtitleStyle', 'renderQuality', 'sfxEnabled', 'autoCover'];
   const patch = Object.fromEntries(Object.entries(req.body || {}).filter(([k]) => allowed.includes(k)));
   if (patch.claudeModel && !MODEL_PRICES[patch.claudeModel]) throw new Error('지원하지 않는 모델');
   res.json(saveSettings(patch));
@@ -159,7 +159,7 @@ app.get('/api/projects', wrap(async (req, res) => {
 
 app.post('/api/projects', wrap(async (req, res) => {
   const s = getSettings();
-  const p = createProject({ platform: s.defaultPlatform, duration: s.defaultDuration, style: s.defaultStyle, mode: s.defaultMode, subtitleStyle: s.defaultSubtitleStyle, sfxEnabled: s.sfxEnabled, ...(req.body || {}) });
+  const p = createProject({ platform: s.defaultPlatform, duration: s.defaultDuration, style: s.defaultStyle, mode: s.defaultMode, subtitleStyle: s.defaultSubtitleStyle, sfxEnabled: s.sfxEnabled, cover: s.autoCover !== false, ...(req.body || {}) });
   res.json(p);
 }));
 

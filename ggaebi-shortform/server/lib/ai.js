@@ -261,6 +261,7 @@ const PLAN_SCHEMA = obj({
   endingLines: arr(S),
   musicCategories: arr(S),
   unusedReason: S,
+  cover: obj({ mediaId: S, title: S, sub: SN, design: en(['clean', 'box', 'bold']), reason: S }),
 });
 
 export async function aiPlanVideo({ blog, media, settings, styleHint, learnedStyle, narration }) {
@@ -311,7 +312,13 @@ ${narration ? '- AI 내레이션 사용: 각 장면 narration에 1문장(15자~3
 11. infoCard: 마지막에 보여줄 매장 정보 1~3줄 (매장명·지역·대표 메뉴/가격 등 블로그에 있는 정보만, 없으면 빈 배열).
 12. endingLines: 마무리 자막 1~2줄 (추천 대상 또는 총평 기반).
 13. musicCategories: 다음 중 어울리는 순서로 2~4개 → 감성적인 피아노, 잔잔한 재즈, 세련된 라운지 음악, 트렌디한 팝 스타일, 경쾌한 어쿠스틱, 귀엽고 발랄한 음악, 시네마틱 음악, 여행 브이로그 음악, 고급스러운 클래식 스타일, 리듬감 있는 숏폼 음악, 로파이 음악
-14. unusedReason: 사용하지 않은 사진들을 뺀 이유 요약.`,
+14. unusedReason: 사용하지 않은 사진들을 뺀 이유 요약.
+15. cover: 영상 맨 앞 약 1초에 들어갈 커버(플랫폼 썸네일) 추천.
+   - mediaId: 목록에서 피드·프로필에서 가장 눈에 띄고 클릭하고 싶어지는 사진 (선명하고 색감이 좋고 주인공이 분명한 사진, 음식이라면 가장 맛있어 보이는 컷). 흐림·저화질 사진 금지.
+   - title: 썸네일 제목 6~16자. 후킹 문구와 겹치지 않게, 블로그에서 확인된 특징·메뉴·상황만으로 궁금증을 주는 문구. 과장 표현 금지.
+   - sub: 매장명·지역 등 짧은 보조 문구 (없으면 null).
+   - design: clean(사진이 주인공, 하단 흰 글씨) / box(감성·고급, 명조 박스) / bold(트렌디, 노란 굵은 글씨) 중 영상 스타일에 어울리는 것.
+   - reason: 이 사진·문구를 고른 이유 한 문장.`,
   });
   // 안전장치: 존재하지 않는 미디어 ID 제거, 과장 표현 필터
   const ids = new Set(media.map((m) => m.id));

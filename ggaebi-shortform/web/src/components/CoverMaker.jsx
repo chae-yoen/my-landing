@@ -3,6 +3,8 @@ import { fileUrl, upload } from '../api.js';
 import { ensureFonts, hexA } from '../player/renderer.js';
 import { Slider, ColorInput, Modal } from './common.jsx';
 import MediaGrid from './MediaGrid.jsx';
+import { COVER_DESIGNS, coverDesignForStyle, applyCover } from '@shared/cover.js';
+import { Badge, DataSourceTag } from './common.jsx';
 
 const W = 1080, H = 1920;
 
@@ -97,7 +99,71 @@ export function drawCover(ctx, img, focus, d, fonts, safe) {
   }
 }
 
-export default function CoverMaker({ project, catalog, toast, setProject }) {
+/** 영상 첫 장면에 들어가는 커버(썸네일) — 타임라인의 커버 장면을 편집 */
+function VideoCoverPanel({ project, tl, updateTl }) {
+  const [pick, setPick] = useState(false);
+  const c = tl.cover || { enabled: false };
+  const media = project.media.find((m) => m.id === c.mediaId);
+  const hooks = (project.plan?.hooks || []).map((h) => h.text).filter(Boolean);
+  const regionShort = project.blog?.region ? String(project.blog.region).split(' ').slice(-1)[0] : null;
+  const latest = (project.renders || []).find((r) => r.coverPng);
+  const apply = (patch) => updateTl((x) => {
+    const base = x.cover?.mediaId ? x.cover : {
+      mediaId: bestCover(project)?.id, title: hooks[0] || project.blog?.placeName || '', sub: [project.blog?.placeName, regionShort].filter(Boolean).join(' · ') || null,
+      design: coverDesignForStyle(x.styleId), duration: 1, reason: '후킹 점수가 가장 높은 사진이에요', by: 'rules',
+    };
+    x.cover = { ...base, ...patch };
+    return applyCover(x, project.media.find((m) => m.id === x.cover.mediaId));
+  });
+  const design = COVER_DESIGNS[c.design] || COVER_DESIGNS.clean;
+  return (
+    <section className="card">
+      <div className="row space-between wrap gap-s">
+        <h2>🖼️ 영상 첫 장면 커버 (썸네일) {c.enabled && <DataSourceTag by={c.by} />}</h2>
+        <label className="check"><input type="checkbox" checked={!!c.enabled} onChange={(e) => apply({ enabled: e.target.checked })} /> 커버 넣기</label>
+      </div>
+      <p className="small muted">영상 맨 앞 {c.enabled ? `${(c.duration || 1).toFixed(2)}초` : '약 1초'}에 커버가 들어가요. 릴스·쇼츠·클립에서 첫 화면을 썸네일로 고르면 그대로 커버가 돼요. 렌더링하면 커버 이미지(PNG/JPG)도 따로 만들어져요.</p>
+      {c.enabled && media && (
+        <div className="cover-pick-row">
+          <div>
+            <img className="cover-thumb" src={fileUrl(project.id, media.thumbFile)} alt="커버 사진" />
+            <button className="btn tiny" onClick={() => setPick(true)}>🔄 사진 교체</button>
+          </div>
+          <div className="stack">
+            {c.reason && <div className="small">💡 추천 이유: {c.reason}</div>}
+            <label className="field">
+              <span className="field-label">커버 문구 (줄바꿈 가능, 6~16자 권장)</span>
+              <textarea rows={2} value={c.title || ''} onChange={(e) => apply({ title: e.target.value })} />
+            </label>
+            {hooks.length > 0 && (
+              <div className="chips">{hooks.map((h) => <button key={h} className={`btn chip ${h === c.title ? 'on' : ''}`} onClick={() => apply({ title: h })}>{h}</button>)}</div>
+            )}
+            <label className="field"><span className="field-label">보조 문구 (매장명·지역)</span><input value={c.sub || ''} onChange={(e) => apply({ sub: e.target.value || null })} /></label>
+            <div className="chips">{Object.entries(COVER_DESIGNS).map(([k, v]) => <button key={k} className={`btn chip ${c.design === k ? 'on' : ''}`} onClick={() => apply({ design: k, position: undefined })}>{v.label}</button>)}</div>
+            <Slider label="커버 길이" value={c.duration || 1} min={0.5} max={3} step={0.05} fmt={(v) => `${v.toFixed(2)}초`} onChange={(v) => apply({ duration: v })} />
+            <Slider label="문구 위치 (위 ↔ 아래)" value={typeof c.position === 'number' ? c.position : design.position} min={0.2} max={0.8} step={0.01} fmt={(v) => `${Math.round(v * 100)}%`} onChange={(v) => apply({ position: v })} />
+            <a className="btn small" href={`#/p/${project.id}/edit`}>▶ 편집 화면 미리보기에서 확인</a>
+          </div>
+        </div>
+      )}
+      {latest && (
+        <div className="cover-auto">
+          <img src={fileUrl(project.id, latest.coverJpg || latest.coverPng)} alt="렌더링된 커버" />
+          <div className="stack">
+            <b className="small">최근 렌더링에서 만든 커버 이미지 <Badge kind="ok">실제 영상 프레임</Badge></b>
+            <div className="row gap-xs"><a className="btn small" href={fileUrl(project.id, latest.coverPng, true)}>PNG 다운로드</a><a className="btn small" href={fileUrl(project.id, latest.coverJpg, true)}>JPG 다운로드</a></div>
+            <span className="hint">커버를 바꿨다면 다시 렌더링해야 이 이미지도 바뀌어요.</span>
+          </div>
+        </div>
+      )}
+      <Modal open={pick} onClose={() => setPick(false)} title="커버 사진 선택" wide>
+        <MediaGrid project={project} onProject={() => {}} selectable showUsage selectedId={c.mediaId} onSelect={(mm) => { apply({ mediaId: mm.id, focus: undefined, reason: '직접 고른 사진', by: 'user' }); setPick(false); }} />
+      </Modal>
+    </section>
+  );
+}
+
+export default function CoverMaker({ project, catalog, toast, setProject, tl, updateTl }) {
   const auto = bestCover(project);
   const hook = project.plan?.hooks?.[project.timeline?.hookIndex || 0]?.text || project.blog?.placeName || project.title || '';
   const sub = [project.blog?.placeName, project.blog?.region].filter(Boolean).join(' · ');
@@ -148,10 +214,12 @@ export default function CoverMaker({ project, catalog, toast, setProject }) {
   };
 
   return (
+    <div className="stack">
+    {tl && <VideoCoverPanel project={project} tl={tl} updateTl={updateTl} />}
     <div className="grid-side">
       <section className="card">
-        <h2>숏폼 커버 이미지</h2>
-        <p className="small muted">영상에 쓴 사진 중 후킹 점수가 가장 높은 사진을 자동으로 골랐어요. 디자인 후보 3개 중 하나를 고르고 다듬어 보세요.</p>
+        <h2>별도 커버 이미지 직접 꾸미기</h2>
+        <p className="small muted">영상과 따로 올릴 커버 이미지를 자유롭게 꾸미고 싶을 때 써요. 디자인 후보 3개 중 하나를 고르고 다듬어 보세요.</p>
         <div className="cover-row">
           {designs.map((x, i) => (
             <div key={x.id} className={`cover-cand ${i === active ? 'on' : ''}`} onClick={() => setActive(i)}>
@@ -186,6 +254,7 @@ export default function CoverMaker({ project, catalog, toast, setProject }) {
       <Modal open={pick} onClose={() => setPick(false)} title="커버 사진 선택" wide>
         <MediaGrid project={project} onProject={() => {}} selectable showUsage selectedId={mediaId} onSelect={(mm) => { setMediaId(mm.id); setPick(false); }} />
       </Modal>
+    </div>
     </div>
   );
 }

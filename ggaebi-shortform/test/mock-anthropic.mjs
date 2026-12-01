@@ -31,6 +31,7 @@ function respondFor(body) {
       chosenHook: 0,
       scenes: ids.slice(0, 6).map((id, i) => ({ mediaId: id, purpose: ['후킹', '매장 소개', '분위기', '대표 메뉴', '음식 디테일', '마무리'][i], label: ['후킹장면', '매장외관', '인테리어', '대표메뉴', '음식클로즈업', '마무리'][i], captionLines: [['기념일 저녁', '어디 갈지 고민이라면'], ['테스트식당 성수점'], ['따뜻한 조명의', '아늑한 공간'], ['트러플 크림 파스타'], ['육즙 가득한 스테이크'], ['기념일 데이트로', '추천해요']][i], highlight: i === 3 ? ['트러플'] : [], motion: ['focusZoom', 'zoomIn', 'panRight', 'zoomIn', 'focusZoom', 'zoomOut'][i], weight: i === 3 ? 1.4 : 1, sfx: i === 3 ? 'ding' : 'none', narration: null, isHighlight: i === 3 })),
       infoCard: ['테스트식당 성수점', '서울 성수동', '트러플 크림 파스타 24,000원'], endingLines: ['기념일 데이트로 추천해요'], musicCategories: ['잔잔한 재즈', '세련된 라운지 음악'], unusedReason: '흐린 사진과 저화질 사진 제외',
+      cover: { mediaId: ids[3] || ids[0], title: '트러플 향 가득한 기념일 저녁', sub: '테스트식당 · 성수', design: 'box', reason: '가장 맛있어 보이는 대표 메뉴 컷' },
     };
   }
   if (props.includes('naverclip')) {

@@ -68,6 +68,14 @@ export default function RenderPanel({ project, tl, catalog, toast, reload, resul
             <div className="grow">
               <b>{r.label}</b> {r === latest && <Badge kind="ok">최신</Badge>}
               <div className="small muted">{fmtDate(r.createdAt)} · {fmtTime(r.duration)} · {fmtBytes(r.size)} · {r.quality}</div>
+              {r.coverPng && (
+                <div className="row gap-xs cover-dl">
+                  <img src={fileUrl(project.id, r.coverJpg || r.coverPng)} alt="커버" />
+                  <span className="small">썸네일용 커버</span>
+                  <a className="btn tiny" href={fileUrl(project.id, r.coverPng, true)}>PNG</a>
+                  <a className="btn tiny" href={fileUrl(project.id, r.coverJpg, true)}>JPG</a>
+                </div>
+              )}
               <div className="row gap-xs">
                 <a className="btn tiny" href={fileUrl(project.id, r.file, true)}>다운로드</a>
                 <button className="btn tiny ghost danger" onClick={() => del(r)}>삭제</button>

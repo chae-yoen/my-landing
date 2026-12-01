@@ -55,6 +55,7 @@ export const DEFAULT_SETTINGS = {
   defaultSubtitleStyle: 'auto',
   renderQuality: 'standard',
   sfxEnabled: true,
+  autoCover: true, // 영상 첫 장면에 후킹 커버(썸네일) 자동 삽입
   port: 5178,
 };
 

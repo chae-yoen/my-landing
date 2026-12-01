@@ -39,15 +39,17 @@ ok(p.media.find((m) => m.originalName === 'lowres.jpg').flags.lowRes, '저화질
 await planStep(p);
 ok(p.timeline.scenes.length >= 4, `스토리보드 ${p.timeline.scenes.length}장면, 후킹 후보 ${p.plan.hooks.length}개`);
 ok(Math.abs(p.timeline.total - 20) < 0.01, `영상 길이 ${p.timeline.total}초`);
+ok(p.timeline.scenes[0].isCover && p.timeline.captions.some((c) => c.isCover), `첫 장면 커버 ${p.timeline.scenes[0].duration}초: "${p.timeline.cover.title}" (${p.timeline.cover.reason})`);
 ok(!p.timeline.scenes.some((s) => p.media.find((m) => m.id === s.mediaId).flags.blurry), '흐린 사진은 장면에서 제외');
 saveProject(p);
 const { rec } = await renderStep(p, 'full');
 const out = path.join(projectDir(p.id), rec.file);
 const info = ffprobe(out);
 ok(info.width === 1080 && info.height === 1920 && info.videoCodec === 'h264' && info.audioCodec === 'aac' && Math.abs(info.duration - 20) < 0.1, `MP4 렌더링 ${info.width}x${info.height} ${info.videoCodec}/${info.audioCodec} ${info.duration}s`);
+ok(rec.coverPng && fs.existsSync(path.join(projectDir(p.id), rec.coverPng)), `썸네일용 커버 이미지 ${rec.coverPng}`);
 p.renders.push(rec);
 const pkg = await buildCapcutPackage(p);
-ok(pkg.files.some((f) => /^02_장면클립\/01_/.test(f)) && pkg.files.includes('05_자막/subtitles.srt') && pkg.files.includes('timeline.json') && pkg.files.includes('04_오디오/background_music.mp3'), `캡컷 ZIP ${pkg.name} (${(pkg.size / 1e6).toFixed(1)}MB, 파일 ${pkg.files.length}개)`);
+ok(pkg.files.some((f) => /^02_장면클립\/01_/.test(f)) && pkg.files.includes('05_자막/subtitles.srt') && pkg.files.includes('timeline.json') && pkg.files.includes('04_오디오/background_music.mp3') && pkg.files.includes('08_커버/커버.png') && pkg.files.some((f) => f === '02_장면클립/01_커버.mp4'), `캡컷 ZIP ${pkg.name} (${(pkg.size / 1e6).toFixed(1)}MB, 파일 ${pkg.files.length}개)`);
 await postsStep(p);
 ok(!!p.posts?.reels?.hook, `게시글 생성 (${p.posts.generatedBy})`);
 saveProject(p);

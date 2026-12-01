@@ -10,6 +10,7 @@ import { getSettings } from './config.js';
 import { projectDir, addLog } from './store.js';
 import { prepareClips, composeFinal, VARIANTS } from './render.js';
 import { generatePostsRules } from './posts.js';
+import { runFfmpeg } from './ffmpeg.js';
 
 export async function analyzeBlogStep(p) {
   if (!p.blogRaw) throw new Error('블로그 본문이 아직 없어요. URL을 분석하거나 본문을 붙여넣어 주세요.');
@@ -128,7 +129,28 @@ export async function renderStep(p, variantId = 'full', { signal, onProgress, qu
   await composeFinal(p, p.timeline, clipsInfo, variantId, out, { signal, quality: q, onProgress: (f) => onProgress?.(0.65 + f * 0.35, '전환·자막·음악 합성 중') });
   const size = fs.statSync(out).size;
   const rec = { id: `r_${stamp}_${variantId}`, variant: variantId, label: variant.label, file: path.relative(dir, out).split(path.sep).join('/'), createdAt: new Date().toISOString(), duration: p.timeline.total, size, quality: q };
+  if (variant.captions) {
+    // 썸네일·커버 업로드용 이미지: 커버 장면(없으면 첫 화면)을 실제 영상에서 그대로 추출
+    try {
+      const files = await extractCoverImages(p.timeline, out, path.join(dir, 'covers'), `auto_${stamp}`);
+      rec.coverPng = path.relative(dir, files.png).split(path.sep).join('/');
+      rec.coverJpg = path.relative(dir, files.jpg).split(path.sep).join('/');
+    } catch (e) {
+      addLog(p, `커버 이미지 추출 실패: ${e.message}`, 'warn');
+    }
+  }
   return { rec, clipsInfo };
+}
+
+export async function extractCoverImages(tl, videoFile, outDir, base) {
+  fs.mkdirSync(outDir, { recursive: true });
+  const cov = tl.scenes?.[0]?.isCover ? tl.scenes[0] : null;
+  const t = cov ? Math.min(cov.duration * 0.5, Math.max(0, cov.duration - 0.3)) : 0.1;
+  const png = path.join(outDir, `${base}.png`);
+  const jpg = path.join(outDir, `${base}.jpg`);
+  await runFfmpeg(['-ss', t.toFixed(3), '-i', videoFile, '-frames:v', '1', png]);
+  await runFfmpeg(['-i', png, '-q:v', '2', jpg]);
+  return { png, jpg };
 }
 
 export async function postsStep(p) {

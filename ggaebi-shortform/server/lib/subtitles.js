@@ -91,6 +91,7 @@ export function buildAss(tl, { includeCaptions = true, includeTexts = true } = {
     for (const cap of tl.captions) {
       if (!cap.lines?.length || cap.end <= cap.start) continue;
       const style = { ...baseStyle, ...(cap.styleOverride || {}) };
+      const cf = fontById(style.font); // 자막별 폰트 (커버 제목 등 개별 디자인)
       const lay = captionLayout(cap, style, tl.platform);
       const inType = cap.animIn || style.animIn || 'fade';
       const outType = cap.animOut || style.animOut || 'fade';
@@ -110,11 +111,11 @@ export function buildAss(tl, { includeCaptions = true, includeTexts = true } = {
           if (style.boxEnabled) {
             const boxAnim = typewriter ? `\\fad(${ANIM_MS.in},0)` : anim;
             const bpos = /\\move/.test(boxAnim) ? '' : `\\pos(${X},${y.toFixed(1)})`;
-            lines.push(`Dialogue: 0,${ts(s)},${ts(e)},B,,0,0,0,,{\\an5${bpos}${boxAnim}${boxOverride(style, lay.size, f)}}${esc(line)}`);
+            lines.push(`Dialogue: 0,${ts(s)},${ts(e)},B,,0,0,0,,{\\an5${bpos}${boxAnim}${boxOverride(style, lay.size, cf)}}${esc(line)}`);
           }
           const body = textBody(line, cap.highlight, style, typewriter, charOffset);
           nextOffset = body.next;
-          lines.push(`Dialogue: 1,${ts(s)},${ts(e)},T,,0,0,0,,{\\an5${pos}${anim}${baseOverride(style, lay.size, f)}}${body.out}`);
+          lines.push(`Dialogue: 1,${ts(s)},${ts(e)},T,,0,0,0,,{\\an5${pos}${anim}${baseOverride(style, lay.size, cf)}}${body.out}`);
         }
         charOffset = nextOffset;
       });
