@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { api, fileUrl, fmtTime } from '../api.js';
-import { layoutScenes, MOTIONS, TRANSITIONS } from '@shared/timeline.js';
+import { layoutScenes, MOTIONS, TRANSITIONS, captionForScene, captionScenes, captionSpan } from '@shared/timeline.js';
 import { DataSourceTag, Badge, Modal } from './common.jsx';
 import { wrapLines } from './CaptionList.jsx';
 
@@ -113,7 +113,12 @@ export default function Storyboard({ project, tl, updateTl, tracks, toast, setSe
           <tbody>
             {tl.scenes.map((s, i) => {
               const m = project.media.find((x) => x.id === s.mediaId);
-              const cap = tl.captions.find((c) => c.sceneId === s.id);
+              const cap0 = captionForScene(tl, s.id);
+              const members = cap0 ? captionScenes(cap0) : [];
+              const isCont = cap0 && members[0] !== s.id; // 앞 장면 자막이 이어지는 장면
+              const cap = isCont ? null : cap0;
+              const next = tl.scenes[i + 1];
+              const canJoin = cap0 && !isCont && next && !next.isOutro && !next.isCover && members.length < 3 && !members.includes(next.id);
               const it = layout.items[i];
               const fx = (tl.sfx || []).filter((f) => f.time >= it.start - 0.3 && f.time < it.end - 0.3);
               return (
@@ -123,8 +128,23 @@ export default function Storyboard({ project, tl, updateTl, tracks, toast, setSe
                   <td><img className="sb-thumb" src={s.bgFile ? fileUrl(project.id, s.bgFile) : m ? fileUrl(project.id, m.thumbFile) : ''} alt="" onClick={() => setSelection({ type: 'scene', id: s.id })} /></td>
                   <td><input value={s.label} onChange={(e) => updateTl((x) => { x.scenes[i].label = e.target.value.replace(/[\\/:*?"<>|\s]/g, ''); })} /><div className="small muted">{s.purpose}</div></td>
                   <td>
-                    <textarea rows={2} value={cap ? cap.lines.join('\n') : ''} placeholder="(자막 없음)" onChange={(e) => updateTl((x) => setSceneCaption(x, s, e.target.value))} />
-                    <button className="btn tiny ghost" onClick={() => doRegen(s)}>↻ 이 장면 자막만 다시 쓰기</button>
+                    {s.isCover || s.isOutro ? (
+                      <span className="small muted">{s.isCover ? '썸네일 커버' : '엔딩'} 문구는 <a href={`#/p/${project.id}/${s.isCover ? 'pick' : 'cover'}`}>{s.isCover ? '후킹·썸네일' : '커버·엔딩'} 탭</a>에서 바꿔요</span>
+                    ) : isCont ? (
+                      <div className="cont-cap">
+                        <span className="small">↳ 위 자막이 이어서 나와요 <b>"{cap0.lines.join(' ')}"</b></span>
+                        <button className="btn tiny ghost" onClick={() => updateTl((x) => splitFromCaption(x, s.id))}>이 사진부터 자막 분리</button>
+                      </div>
+                    ) : (
+                      <>
+                        <textarea rows={2} value={cap ? cap.lines.join('\n') : ''} placeholder="(자막 없음)" onChange={(e) => updateTl((x) => setSceneCaption(x, s, e.target.value))} />
+                        {members.length > 1 && <div className="small muted">📷 사진 {members.length}장에 걸쳐 나와요</div>}
+                        <div className="row gap-xs wrap">
+                          <button className="btn tiny ghost" onClick={() => doRegen(s)}>↻ 자막 다시 쓰기</button>
+                          {canJoin && <button className="btn tiny ghost" onClick={() => updateTl((x) => joinNextScene(x, s.id))}>＋ 다음 사진도 이 자막으로</button>}
+                        </div>
+                      </>
+                    )}
                   </td>
                   <td>
                     {cap && (
@@ -182,7 +202,7 @@ export function setSceneCaption(x, scene, text, highlight) {
   const layout = layoutScenes(x.scenes);
   const idx = x.scenes.findIndex((s) => s.id === scene.id);
   const it = layout.items[idx];
-  let cap = x.captions.find((c) => c.sceneId === scene.id);
+  let cap = captionForScene(x, scene.id);
   if (!lines.length) {
     x.captions = x.captions.filter((c) => c !== cap);
     return x;
@@ -203,32 +223,82 @@ export function reflowAfterReorder(x, prevScenes) {
   const layout = layoutScenes(x.scenes);
   const prevLayout = prevScenes ? layoutScenes(prevScenes) : null;
   x.captions.forEach((c) => {
-    const i = x.scenes.findIndex((s) => s.id === c.sceneId);
-    if (i < 0) return;
-    const it = layout.items[i];
-    if (c.isCover) { c.start = it.start; c.end = it.end; return; }
-    if (c.isOutro) { const delay = c.id === 'cap_outro_title' ? 0.25 : c.id === 'cap_outro_sub' ? 0.5 : 0.8; c.start = +(it.start + Math.min(delay, it.duration - 0.4)).toFixed(3); c.end = it.end; return; }
-    let rel0 = 0.15, rel1 = it.duration - 0.12;
+    // 자막이 걸친 장면들 중 지금 순서에서 첫 장면과 이어진 장면만 유지
+    if (c.sceneIds?.length > 1) {
+      const idx = c.sceneIds.map((id) => x.scenes.findIndex((s) => s.id === id)).filter((k) => k >= 0).sort((a, b) => a - b);
+      const run = [idx[0]];
+      for (let k = 1; k < idx.length; k++) if (idx[k] === run[run.length - 1] + 1) run.push(idx[k]);
+      c.sceneIds = run.map((k) => x.scenes[k].id);
+      c.sceneId = c.sceneIds[0];
+    }
+    const span = captionSpan(layout, x.scenes, c);
+    if (!span) return;
+    const dur = span.end - span.start;
+    if (c.isCover) { c.start = span.start; c.end = span.end; return; }
+    if (c.isOutro) { const delay = c.id === 'cap_outro_title' ? 0.25 : c.id === 'cap_outro_sub' ? 0.5 : 0.8; c.start = +(span.start + Math.min(delay, dur - 0.4)).toFixed(3); c.end = span.end; return; }
+    let rel0 = 0.15, rel1 = dur - 0.12;
     if (prevLayout) {
-      const pi = prevScenes.findIndex((s) => s.id === c.sceneId);
-      const pit = prevLayout.items[pi];
-      if (pit) {
-        rel0 = Math.max(0, c.start - pit.start);
-        rel1 = Math.min(it.duration, c.end - pit.start);
-        // 장면 길이가 바뀌면 비율 유지
-        const k = it.duration / pit.duration;
+      const ps = captionSpan(prevLayout, prevScenes, c);
+      if (ps) {
+        rel0 = Math.max(0, c.start - ps.start);
+        rel1 = Math.min(ps.end - ps.start, c.end - ps.start);
+        // 길이가 바뀌면 비율 유지
+        const k = dur / Math.max(0.01, ps.end - ps.start);
         rel0 *= k; rel1 *= k;
       }
     }
-    c.start = +(it.start + rel0).toFixed(3);
-    c.end = +(it.start + Math.max(rel0 + 0.3, rel1)).toFixed(3);
+    c.start = +(span.start + rel0).toFixed(3);
+    c.end = +(span.start + Math.max(rel0 + 0.3, Math.min(dur, rel1))).toFixed(3);
   });
   x.captions.sort((a, b) => a.start - b.start);
   const firstScene = x.scenes.find((s) => !s.isCover);
-  x.captions.forEach((c) => { if (!c.isCover) c.isHook = !!firstScene && c.sceneId === firstScene.id && c === x.captions.find((cc) => cc.sceneId === firstScene.id); });
+  const hookCap = firstScene ? captionForScene(x, firstScene.id) : null;
+  x.captions.forEach((c) => { if (!c.isCover && !c.isOutro) c.isHook = c === hookCap; });
   x.total = layout.total;
   // 텍스트·효과음이 영상 길이를 넘지 않도록
   (x.texts || []).forEach((t) => { t.end = Math.min(t.end, layout.total); t.start = Math.min(t.start, Math.max(0, layout.total - 0.5)); if (t.kind === 'infoCard') { const last = layout.items[layout.items.length - 1]; t.start = +(last.start + 0.3).toFixed(3); t.end = +(layout.total - 0.05).toFixed(3); } });
   x.sfx = (x.sfx || []).filter((f) => f.time < layout.total);
+  return x;
+}
+
+/** 다음 장면(사진)도 같은 자막 아래로 묶기 — 다음 장면의 원래 자막은 없어짐 */
+export function joinNextScene(x, sceneId) {
+  const cap = captionForScene(x, sceneId);
+  const idx = x.scenes.findIndex((s) => s.id === sceneId);
+  const next = x.scenes[idx + 1];
+  if (!cap || !next) return x;
+  const nextCap = captionForScene(x, next.id);
+  if (nextCap && nextCap !== cap) {
+    const rest = captionScenes(nextCap).filter((id) => id !== next.id);
+    if (rest.length) { nextCap.sceneIds = rest; nextCap.sceneId = rest[0]; } else x.captions = x.captions.filter((c) => c !== nextCap);
+  }
+  cap.sceneIds = [...captionScenes(cap), next.id];
+  const cur = x.scenes[idx];
+  if (cur.transitionOut?.type === 'cut' || !cur.transitionOut) cur.transitionOut = { type: 'fade', duration: 0.35 };
+  const layout = layoutScenes(x.scenes);
+  const span = captionSpan(layout, x.scenes, cap);
+  cap.end = +(span.end - 0.12).toFixed(3);
+  return x;
+}
+
+/** 이 장면부터 자막 묶음에서 떼어내 새 자막으로 */
+export function splitFromCaption(x, sceneId) {
+  const cap = captionForScene(x, sceneId);
+  if (!cap) return x;
+  const ids = captionScenes(cap);
+  const k = ids.indexOf(sceneId);
+  if (k <= 0) return x;
+  cap.sceneIds = ids.slice(0, k);
+  cap.sceneId = cap.sceneIds[0];
+  const layout = layoutScenes(x.scenes);
+  const span = captionSpan(layout, x.scenes, cap);
+  cap.end = +(span.end - 0.12).toFixed(3);
+  const tail = ids.slice(k);
+  const nc = { ...JSON.parse(JSON.stringify(cap)), id: `cap_${Math.random().toString(36).slice(2, 9)}`, sceneId: tail[0], sceneIds: tail, isHook: false, animIn: null };
+  const ns = captionSpan(layout, x.scenes, nc);
+  nc.start = +(ns.start + 0.15).toFixed(3);
+  nc.end = +(ns.end - 0.12).toFixed(3);
+  x.captions.push(nc);
+  x.captions.sort((a, b) => a.start - b.start);
   return x;
 }

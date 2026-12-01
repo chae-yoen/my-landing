@@ -352,3 +352,6 @@ input[type=range] { accent-color: var(--green-d); }
 .voice.on { border-color: var(--green-d); background: #f3faf5; }
 .voice.disabled { opacity: .5; }
 .inspector .voice, .edit-layout .voice { color: var(--text); }
+.check-thumbs { display: flex; gap: 4px; flex: none; }
+.check-thumbs img.off { outline: 3px solid var(--danger); opacity: .6; }
+.cont-cap { display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; background: var(--ivory); border-left: 3px solid var(--green-m); border-radius: 6px; }

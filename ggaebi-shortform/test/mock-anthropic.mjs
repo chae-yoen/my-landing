@@ -22,8 +22,13 @@ function respondFor(body) {
     };
   }
   if (props.includes('results') && text.includes('장면 ID:')) {
-    const ids = [...text.matchAll(/장면 ID: (sc_[a-z0-9]+)/g)].map((m) => m[1]);
-    return { results: ids.map((id, i) => (i === 1 ? { sceneId: id, verdict: 'mismatch', seen: '원목 테이블과 조명이 있는 실내', reason: '사진은 인테리어인데 자막은 메뉴 이야기예요', fixedLines: ['따뜻한 조명의', '아늑한 실내'], fixedHighlight: ['아늑한'] } : { sceneId: id, verdict: 'match', seen: '사진 내용', reason: '자막과 맞아요', fixedLines: [], fixedHighlight: [] })) };
+    const blocks = text.split('장면 ID: ').slice(1);
+    return { results: blocks.map((blk, i) => {
+      const id = blk.match(/^((?:sc|cap)_[a-z0-9]+)/)[1];
+      if (/사진 3장/.test(blk)) return { sceneId: id, verdict: 'partial', seen: '인테리어 2장, 음식 1장', reason: '3번째 사진은 음식이라 자막과 안 맞아요', fixedLines: [], fixedHighlight: [], offPhotos: [3] };
+      if (i === 1) return { sceneId: id, verdict: 'mismatch', seen: '원목 테이블과 조명이 있는 실내', reason: '사진은 인테리어인데 자막은 메뉴 이야기예요', fixedLines: ['조명이 따뜻해서', '아늑하더라고요'], fixedHighlight: ['아늑'], offPhotos: [] };
+      return { sceneId: id, verdict: 'match', seen: '사진 내용', reason: '자막과 맞아요', fixedLines: [], fixedHighlight: [], offPhotos: [] };
+    }) };
   }
   if (props.includes('results')) {
     const ids = [...text.matchAll(/사진 ID: (m_[a-f0-9]+)/g)].map((m) => m[1]);
@@ -35,7 +40,7 @@ function respondFor(body) {
       styleId: 'premium', styleReason: '기념일 코스 레스토랑이라 프리미엄 스타일', concept: '기념일 저녁의 차분한 분위기',
       hooks: [{ text: '기념일 저녁, 어디 갈지 고민이라면', reason: '방문 목적 기반', basis: '결혼기념일' }, { text: '성수에서 조용히 식사하고 싶다면', reason: '프라이빗 룸', basis: '프라이빗 룸' }, { text: '트러플 향 가득한 파스타', reason: '메뉴', basis: '트러플 크림 파스타' }, { text: '역대급 맛집 발견', reason: 'x', basis: 'x' }, { text: '음식만큼 공간도 좋았던 곳', reason: '인테리어', basis: '인테리어' }],
       chosenHook: 0,
-      scenes: ids.slice(0, 6).map((id, i) => ({ mediaId: id, purpose: ['후킹', '매장 소개', '분위기', '대표 메뉴', '음식 디테일', '마무리'][i], label: ['후킹장면', '매장외관', '인테리어', '대표메뉴', '음식클로즈업', '마무리'][i], captionLines: [['기념일 저녁', '어디 갈지 고민이라면'], ['테스트식당 성수점'], ['따뜻한 조명의', '아늑한 공간'], ['트러플 크림 파스타'], ['육즙 가득한 스테이크'], ['기념일 데이트로', '추천해요']][i], highlight: i === 3 ? ['트러플'] : [], motion: ['focusZoom', 'zoomIn', 'panRight', 'zoomIn', 'focusZoom', 'zoomOut'][i], weight: i === 3 ? 1.4 : 1, sfx: i === 3 ? 'ding' : 'none', narration: /내레이션 사용/.test(text) ? ['기념일이라 여기 와봤어요', '성수에 있는 테스트식당이에요', '조명이 따뜻해서 분위기가 좋더라고요', '트러플 크림 파스타 꼭 드셔보세요', '스테이크 육즙이 정말 많았어요', '기념일 데이트로 추천해요'][i] : null, isHighlight: i === 3 })),
+      scenes: ids.slice(0, 6).map((id, i) => ({ mediaId: id, mediaIds: i === 2 ? [id, ids[6], ids[7]].filter(Boolean) : i === 3 ? [id, ids[8]].filter(Boolean) : [id], purpose: ['후킹', '매장 소개', '분위기', '대표 메뉴', '음식 디테일', '마무리'][i], label: ['후킹장면', '매장외관', '인테리어', '대표메뉴', '음식클로즈업', '마무리'][i], captionLines: [['기념일 저녁', '어디 갈지 고민이라면'], ['테스트식당 성수점'], ['따뜻한 조명의', '아늑한 공간'], ['트러플 크림 파스타'], ['육즙 가득한 스테이크'], ['기념일 데이트로', '추천해요']][i], highlight: i === 3 ? ['트러플'] : [], motion: ['focusZoom', 'zoomIn', 'panRight', 'zoomIn', 'focusZoom', 'zoomOut'][i], weight: i === 3 ? 1.4 : 1, sfx: i === 3 ? 'ding' : 'none', narration: /내레이션 사용/.test(text) ? ['기념일이라 여기 와봤어요', '성수에 있는 테스트식당이에요', '조명이 따뜻해서 분위기가 좋더라고요', '트러플 크림 파스타 꼭 드셔보세요', '스테이크 육즙이 정말 많았어요', '기념일 데이트로 추천해요'][i] : null, isHighlight: i === 3 })),
       infoCard: ['테스트식당 성수점', '서울 성수동', '트러플 크림 파스타 24,000원'], endingLines: ['기념일 데이트로 추천해요'], musicCategories: ['잔잔한 재즈', '세련된 라운지 음악'], unusedReason: '흐린 사진과 저화질 사진 제외',
       outro: { title: '기념일 데이트로 추천해요', sub: '테스트식당 · 성수', cta: '자세한 후기는 블로그에서' },
       cover: { mediaId: ids[3] || ids[0], title: '트러플 향 가득한 기념일 저녁', sub: '테스트식당 · 성수', design: 'box', reason: '가장 맛있어 보이는 대표 메뉴 컷' },

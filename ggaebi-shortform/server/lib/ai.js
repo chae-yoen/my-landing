@@ -267,6 +267,7 @@ const PLAN_SCHEMA = obj({
   chosenHook: I,
   scenes: arr(obj({
     mediaId: S,
+    mediaIds: arr(S),
     purpose: S,
     label: S,
     captionLines: arr(S),
@@ -326,7 +327,7 @@ ${JSON.stringify(mediaList)}
 [요청 조건]
 - 영상 스타일: ${styleHint === 'auto' ? 'AI 자동 추천 (블로그 카테고리와 사진 분위기로 결정)' : styleHint}
 - 영상 분위기: ${settings.mood || '자동'}
-- 장면 수: 약 ${sceneCount}개 (사진이 부족하면 줄이고, 같은 사진은 최대 1번만 사용)
+- 자막(장면 묶음) 수: 약 ${Math.max(3, Math.round(sceneCount * 0.75))}개. 각 자막 아래에 사진 1~3장 (같은 사진은 영상 전체에서 최대 1번만 사용)
 ${learnedStyle ? `- 사용자가 승인한 편집 스타일 규칙: ${JSON.stringify(learnedStyle)}` : ''}
 ${narration ? '- AI 내레이션 사용: 각 장면 narration에 친구에게 말하듯 자연스러운 1문장(10~25자). 자막을 그대로 읽지 말고 같은 내용을 말로 풀어서. 장면이 짧으면 더 짧게. 블로그 내용 기반.' : '- 내레이션 미사용: narration은 모두 null'}
 ${toneBlock(toneSamples)}
@@ -334,7 +335,12 @@ ${CAPTION_VOICE}
 
 [작성 규칙]
 1. hooks: 첫 1~3초용 후킹 문구 후보 5개 (각 8~18자). 블로그의 실제 특징·경험 기반, 말 걸듯 자연스럽게 (예: '기념일 장소 고민이죠?', '성수에서 조용히 밥 먹고 싶다면'). 5개는 서로 다른 느낌(질문형·공감형·정보형·감탄형 등)으로. basis에 근거. chosenHook은 가장 적합한 후보의 인덱스(0~4).
-2. scenes: 시청자의 관심을 끄는 순서로 재구성 (블로그 순서를 그대로 따르지 말 것). 첫 장면은 hookScore가 높은 가장 매력적인 사진 + 선택된 후킹 문구를 captionLines로.
+2. scenes: '자막 하나 + 그 자막에 맞는 사진 묶음'의 목록이에요. 시청자의 관심을 끄는 순서로 재구성 (블로그 순서를 그대로 따르지 말 것). 첫 장면은 hookScore가 높은 가장 매력적인 사진 + 선택된 후킹 문구를 captionLines로.
+   ★ mediaIds: 이 자막이 나오는 동안 차례로 보여줄 사진 ID 1~3개(순서대로). mediaId는 그중 첫 번째.
+   - 같은 대상·상황을 보여주는 사진이 여러 장이면 묶어서 한 자막 동안 자연스럽게 넘어가게 하세요. 예: 같은 요리의 전체샷 → 클로즈업, 인테리어 여러 각도, 외관 → 입구, 같은 디저트의 다른 각도.
+   - 묶는 사진은 '모두' 그 자막 내용과 맞아야 해요. 자막이 파스타 이야기인데 스테이크 사진을 묶으면 안 돼요. 확신이 없으면 그 사진은 빼고 1장만 쓰세요.
+   - 서로 다른 메뉴, 음식과 인테리어처럼 다른 대상은 같은 묶음에 넣지 마세요.
+   - 첫 장면(후킹)은 1~2장, 대부분의 묶음은 1~2장, 3장은 같은 대상 사진이 충분할 때만.
 3. 품질이 '흐림·흔들림·저화질'이거나 유사 사진 중 차선인 것은 가급적 제외. 모든 사진을 쓸 필요 없음.
 4. captionLines: 1~2줄, 줄당 8~16자. 한 장면에 핵심 하나만. 위 [자막 말투] 규칙대로 말하듯 쓰기. 같은 표현 반복 금지. 블로그에 없는 맛·서비스 평가 금지.
    ★ 가장 중요: 자막은 그 장면 사진에 실제로 보이는 것을 말해야 해요. 먼저 사진에 무엇이 보이는지 확인하고, 그와 관련된 블로그 사실을 골라 자막을 쓰세요.
@@ -370,7 +376,10 @@ ${CAPTION_VOICE}
   });
   // 안전장치: 존재하지 않는 미디어 ID 제거, 과장 표현 필터
   const ids = new Set(media.map((m) => m.id));
-  data.scenes = data.scenes.filter((s) => ids.has(s.mediaId));
+  data.scenes = data.scenes.map((s) => {
+    const list = [...new Set([s.mediaId, ...(s.mediaIds || [])].filter((id) => ids.has(id)))].slice(0, 3);
+    return { ...s, mediaId: list[0], mediaIds: list };
+  }).filter((s) => s.mediaId);
   data.hooks = data.hooks.filter((h) => !containsBanned(h.text));
   if (data.chosenHook >= data.hooks.length) data.chosenHook = 0;
   data.aiCostUsd = +cost.toFixed(4);
@@ -406,7 +415,7 @@ ${CAPTION_VOICE}` }],
 
 // ---------------- 자막·사진 일치 검사 ----------------
 const VERIFY_SCHEMA = obj({
-  results: arr(obj({ sceneId: S, verdict: en(['match', 'partial', 'mismatch']), seen: S, reason: S, fixedLines: arr(S), fixedHighlight: arr(S) })),
+  results: arr(obj({ sceneId: S, verdict: en(['match', 'partial', 'mismatch']), seen: S, reason: S, fixedLines: arr(S), fixedHighlight: arr(S), offPhotos: arr(I) })),
 });
 
 /** 각 장면의 사진과 자막이 맞는지 Claude가 사진을 보며 검사하고, 안 맞으면 고친 자막을 제안 */
@@ -416,15 +425,20 @@ export async function aiVerifyCaptions({ blog, items, toneSamples }) {
     const batch = items.slice(i, i + 8);
     const content = [];
     for (const it of batch) {
-      const buf = await analysisJpeg(it.file, 640);
-      content.push({ type: 'text', text: `장면 ID: ${it.sceneId} / 현재 자막: "${it.lines.join(' / ')}" / 장면 목적: ${it.purpose || '-'}` });
-      content.push({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: buf.toString('base64') } });
+      const files = it.files || [it.file];
+      content.push({ type: 'text', text: `장면 ID: ${it.sceneId} / 현재 자막: "${it.lines.join(' / ')}" / 장면 목적: ${it.purpose || '-'} / 이 자막 동안 나오는 사진 ${files.length}장:` });
+      for (let k = 0; k < files.length; k++) {
+        const buf = await analysisJpeg(files[k], files.length > 1 ? 512 : 640);
+        if (files.length > 1) content.push({ type: 'text', text: `사진 ${k + 1}` });
+        content.push({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: buf.toString('base64') } });
+      }
     }
     content.push({ type: 'text', text: `블로그 정보: ${JSON.stringify({ placeName: blog.placeName, region: blog.region, menus: blog.menus, interior: blog.interior, tasteImpressions: blog.tasteImpressions, pros: blog.pros, features: blog.features, recommendedFor: blog.recommendedFor }).slice(0, 6000)}
 
 각 장면마다 사진과 자막이 맞는지 판단해 주세요.
 - seen: 사진에 실제로 보이는 것 (짧게)
 - verdict: match(자막이 사진 내용과 맞음) / partial(대체로 맞지만 어긋난 부분 있음) / mismatch(사진과 다른 대상을 말함 — 예: 인테리어 사진인데 파스타 맛 이야기)
+- 사진이 여러 장이면 모든 사진을 각각 확인하세요. offPhotos: 자막과 안 맞는 사진 번호(1부터). 모두 맞으면 빈 배열. 일부만 안 맞으면 verdict는 partial로 하고 자막은 고치지 않아도 돼요(맞는 사진 기준으로 판단).
 - reason: 판단 이유 한 문장
 - fixedLines: match면 빈 배열. partial·mismatch면 이 사진에 맞게 고친 자막 1~2줄(줄당 8~16자). 사진에 보이는 것 + 블로그에 있는 사실만 사용, 과장 금지
 - fixedHighlight: 고친 자막 속 강조 단어 0~1개

@@ -6,7 +6,7 @@ import path from 'node:path';
 import { ZipArchive } from 'archiver';
 import { projectDir } from './store.js';
 import { prepareClips, composeFinal, exportSceneClips, writeSubtitleFiles, VARIANTS } from './render.js';
-import { layoutScenes, TRANSITIONS, MOTIONS } from '../../shared/timeline.js';
+import { layoutScenes, TRANSITIONS, MOTIONS, captionForScene, captionScenes } from '../../shared/timeline.js';
 import { getTrack, listSfx } from './music/library.js';
 import { fontById, fontLicenseText } from './fonts.js';
 import { runFfmpeg } from './ffmpeg.js';
@@ -43,7 +43,7 @@ export function timelineJson(p, tl) {
         color: s.color || tl.color,
       };
     }),
-    captions: tl.captions.map((c) => ({ start: c.start, end: c.end, text: c.lines.join('\n'), highlight: c.highlight, position: c.position, isHook: !!c.isHook })),
+    captions: tl.captions.map((c) => ({ start: c.start, end: c.end, text: c.lines.join('\n'), highlight: c.highlight, position: c.position, isHook: !!c.isHook, scenes: captionScenes(c).map((id) => tl.scenes.findIndex((s) => s.id === id) + 1).filter((n) => n > 0) })),
     texts: (tl.texts || []).map((t) => ({ kind: t.kind, text: t.lines.join('\n'), start: t.start, end: t.end, position: t.position })),
     subtitleStyle: { ...tl.subtitleStyle, fontName: fontById(tl.subtitleStyle.font).family, fontFile: `07_폰트/${fontById(tl.subtitleStyle.font).file}` },
     music: tl.music?.enabled ? { ...tl.music, file: '04_오디오/background_music.mp3', title: getTrack(tl.music.trackId)?.title } : null,
@@ -85,7 +85,8 @@ function guideText(p, tl, files) {
   const layout = layoutScenes(tl.scenes);
   tl.scenes.forEach((s, i) => {
     const it = layout.items[i];
-    const cap = tl.captions.find((c) => c.sceneId === s.id);
+    const cap0 = captionForScene(tl, s.id);
+    const cap = cap0 && captionScenes(cap0)[0] === s.id ? cap0 : null; // 묶음 자막은 첫 장면에만 표시
     lines.push(`${String(i + 1).padStart(2, '0')}. ${it.start.toFixed(2)}s ~ ${it.end.toFixed(2)}s  [${s.label}] 움직임: ${MOTIONS[s.motion?.type] || s.motion?.type} / 다음 전환: ${TRANSITIONS[s.transitionOut?.type]?.label || '컷'}${s.transitionOut?.duration ? ` ${s.transitionOut.duration}초` : ''}${cap ? ` / 자막: "${cap.lines.join(' ')}"` : ''}`);
   });
   lines.push('', '■ 폴더 안내');

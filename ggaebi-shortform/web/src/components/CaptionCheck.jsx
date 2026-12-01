@@ -2,6 +2,18 @@ import React, { useState } from 'react';
 import { api, fileUrl } from '../api.js';
 import { useApp } from '../App.jsx';
 import { Badge } from './common.jsx';
+import { captionScenes, captionSpan, layoutScenes } from '@shared/timeline.js';
+
+function detach(x, cap, offIds) {
+  const keep = captionScenes(cap).filter((id) => !offIds.includes(id));
+  if (!keep.length) return;
+  cap.sceneIds = keep;
+  cap.sceneId = keep[0];
+  const span = captionSpan(layoutScenes(x.scenes), x.scenes, cap);
+  const first = x.scenes.findIndex((s) => s.id === keep[0]);
+  cap.start = +(span.start + (cap.isHook && first === 0 ? 0 : 0.15)).toFixed(3);
+  cap.end = +(span.end - 0.12).toFixed(3);
+}
 
 const VERDICT = { match: ['ok', '잘 맞아요'], partial: ['warn', '조금 어긋나요'], mismatch: ['bad', '사진과 안 맞아요'] };
 
@@ -32,17 +44,18 @@ export default function CaptionCheck({ project, tl, updateTl, toast }) {
     } catch (e) { toast(e.message, 'err'); } finally { setBusy(false); }
   };
   const applyOne = (r) => updateTl((x) => {
-    const cap = x.captions.find((c) => c.sceneId === r.sceneId && !c.isCover && !c.isOutro);
+    const cap = x.captions.find((c) => c.id === (r.captionId || r.sceneId));
     if (!cap) return;
     cap.lines = r.fixedLines;
     cap.highlight = (r.fixedHighlight || []).filter((w) => r.fixedLines.join(' ').includes(w));
   });
   const applyAll = () => {
-    const list = (res?.results || []).filter((r) => r.verdict !== 'match' && r.fixedLines?.length);
+    const list = (res?.results || []).filter((r) => r.verdict !== 'match' && (r.fixedLines?.length || r.offSceneIds?.length));
     updateTl((x) => {
       for (const r of list) {
-        const cap = x.captions.find((c) => c.sceneId === r.sceneId && !c.isCover && !c.isOutro);
-        if (cap) { cap.lines = r.fixedLines; cap.highlight = (r.fixedHighlight || []).filter((w) => r.fixedLines.join(' ').includes(w)); }
+        const cap = x.captions.find((c) => c.id === (r.captionId || r.sceneId));
+        if (r.offSceneIds?.length && cap) detach(x, cap, r.offSceneIds);
+        if (cap && !(r.verdict === 'partial' && r.offSceneIds?.length)) { cap.lines = r.fixedLines; cap.highlight = (r.fixedHighlight || []).filter((w) => r.fixedLines.join(' ').includes(w)); }
       }
     });
     toast(`${list.length}개 자막을 사진에 맞게 바꿨어요`);
@@ -69,18 +82,29 @@ export default function CaptionCheck({ project, tl, updateTl, toast }) {
       {res?.results?.length > 0 && (
         <div className="check-list">
           {res.results.map((r) => {
-            const s = tl.scenes.find((x) => x.id === r.sceneId);
-            const m = project.media.find((x) => x.id === s?.mediaId);
-            const cap = tl.captions.find((c) => c.sceneId === r.sceneId && !c.isCover && !c.isOutro);
-            if (!s) return null;
+            const cap = tl.captions.find((c) => c.id === (r.captionId || r.sceneId));
+            const ids = r.sceneIds || (cap ? captionScenes(cap) : []);
+            const scenes = ids.map((id) => tl.scenes.find((x) => x.id === id)).filter(Boolean);
+            const s = scenes[0];
+            if (!s || !cap) return null;
             return (
-              <div key={r.sceneId} className={`check-item ${r.verdict}`}>
-                {m && <img src={fileUrl(project.id, m.thumbFile)} alt="" />}
+              <div key={r.captionId || r.sceneId} className={`check-item ${r.verdict}`}>
+                <div className="check-thumbs">
+                  {scenes.map((sc) => {
+                    const m = project.media.find((x) => x.id === sc.mediaId);
+                    const off = r.offSceneIds?.includes(sc.id);
+                    return m ? <img key={sc.id} className={off ? 'off' : ''} title={off ? '자막과 안 맞는 사진' : ''} src={fileUrl(project.id, m.thumbFile)} alt="" /> : null;
+                  })}
+                </div>
                 <div className="grow">
-                  <div className="row gap-xs wrap"><b>{s.label}</b><Badge kind={VERDICT[r.verdict][0]}>{VERDICT[r.verdict][1]}</Badge>{r.applied && <Badge kind="ai">자동으로 고침</Badge>}</div>
+                  <div className="row gap-xs wrap"><b>{s.label}{scenes.length > 1 ? ` 외 ${scenes.length - 1}장` : ''}</b><Badge kind={VERDICT[r.verdict][0]}>{VERDICT[r.verdict][1]}</Badge>{r.applied && <Badge kind="ai">자동으로 고침</Badge>}</div>
                   <div className="small">📷 사진: {r.seen}</div>
                   <div className="small">💬 지금 자막: "{cap?.lines.join(' ')}"</div>
                   {r.verdict !== 'match' && <div className="small muted">{r.reason}</div>}
+                  {r.offSceneIds?.length > 0 && !r.detached && captionScenes(cap).some((id) => r.offSceneIds.includes(id)) && (
+                    <button className="btn tiny" onClick={() => updateTl((x) => { const c = x.captions.find((k) => k.id === cap.id); detach(x, c, r.offSceneIds); })}>안 맞는 사진 {r.offSceneIds.length}장을 이 자막에서 빼기</button>
+                  )}
+                  {r.detached && <Badge kind="ai">안 맞는 사진 자동으로 뺌</Badge>}
                   {r.verdict !== 'match' && r.fixedLines?.length > 0 && cap?.lines.join(' ') !== r.fixedLines.join(' ') && (
                     <button className="btn tiny" onClick={() => applyOne(r)}>→ "{r.fixedLines.join(' ')}"(으)로 바꾸기</button>
                   )}

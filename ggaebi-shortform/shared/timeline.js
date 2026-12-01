@@ -348,3 +348,25 @@ export function textLayout(tx, platform) {
   return { x, align, size, lines: tx.lines || [], centers: Array.from({ length: n }, (_, i) => first + i * step) };
 }
 
+
+// ---------------- 자막 ↔ 장면 묶음 ----------------
+// 자막 하나가 사진(장면) 1~3장에 걸쳐 나올 수 있다: caption.sceneIds = [첫 장면, 다음 장면, ...]
+export function captionScenes(c) {
+  if (Array.isArray(c?.sceneIds) && c.sceneIds.length) return c.sceneIds;
+  return c?.sceneId ? [c.sceneId] : [];
+}
+
+/** 이 장면에 걸쳐 나오는 자막 (커버·엔딩 자막 제외) */
+export function captionForScene(tl, sceneId) {
+  return (tl.captions || []).find((c) => !c.isCover && !c.isOutro && captionScenes(c).includes(sceneId)) || null;
+}
+
+/** 자막이 걸친 장면들의 전체 구간 */
+export function captionSpan(layout, scenes, c) {
+  const ids = captionScenes(c);
+  let start = Infinity, end = -Infinity;
+  scenes.forEach((s, i) => {
+    if (ids.includes(s.id)) { start = Math.min(start, layout.items[i].start); end = Math.max(end, layout.items[i].end); }
+  });
+  return Number.isFinite(start) ? { start, end } : null;
+}

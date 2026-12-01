@@ -6,6 +6,7 @@ import crypto from 'node:crypto';
 import { VIDEO_STYLES, SUBTITLE_STYLES, COLOR_PRESETS, subtitleStyleById, PLATFORMS, activeLearnedStyle } from './styles.js';
 import { applyLearnedRules } from './styleLearn.js';
 import { COVER_DESIGNS, coverDesignForStyle, applyCover, removeCover, applyOutro, removeOutro } from '../../shared/cover.js';
+import { captionScenes, layoutScenes } from '../../shared/timeline.js';
 import { getTrack, recommendTracks } from './music/library.js';
 import { ruleHooks, shortenForCaption, wrapCaption, containsBanned } from './ruleAnalysis.js';
 import { qualityScore, categorySetFor } from './media.js';
@@ -52,8 +53,10 @@ export function rulePlan(project, styleId, totalSec) {
   const st = VIDEO_STYLES[styleId] || VIDEO_STYLES.emotional;
   const usable = project.media.filter((m) => !m.excluded && !m.flags?.exactDuplicateOf && !(m.flags?.similarGroup && !m.flags?.bestInGroup));
   const ranked = usable.slice().sort((a, b) => qualityScore(b) - qualityScore(a));
-  const want = Math.max(3, Math.min(ranked.length, Math.round(totalSec / st.avgScene)));
-  const chosen = ranked.filter((m) => !m.flags?.blurry || ranked.length <= want).slice(0, want);
+  const want = Math.max(3, Math.min(ranked.length, Math.round((totalSec / st.avgScene) * 1.4)));
+  // 흐린 사진은 쓸 수 있는 선명한 사진이 3장 미만일 때만 사용
+  const sharp = ranked.filter((m) => !m.flags?.blurry);
+  const chosen = (sharp.length >= 3 ? sharp : ranked).slice(0, want);
   const order = ORDER[blog.category] || ORDER.restaurant;
   const hookMedia = chosen.slice().sort((a, b) => (b.ai?.hookScore ?? b.metrics?.hookScore ?? 0) - (a.ai?.hookScore ?? a.metrics?.hookScore ?? 0))[0];
   const rest = chosen.filter((m) => m !== hookMedia).sort((a, b) => {
@@ -75,7 +78,16 @@ export function rulePlan(project, styleId, totalSec) {
   const scenes = [];
   if (hookMedia) scenes.push({ mediaId: hookMedia.id, purpose: '후킹', label: '후킹장면', captionLines: wrapCaption(hooks[0]?.text || blog.placeName || ''), highlight: [], motion: 'focusZoom', weight: 1.1, sfx: 'none', narration: null, isHighlight: false });
   let introDone = false;
-  rest.forEach((m, i) => {
+  // 같은 대상을 보여주는 연속 사진(같은 분류, 같은 메뉴)은 자막 하나로 2~3장 묶음
+  const groups = [];
+  for (const m of rest) {
+    const g = groups[groups.length - 1];
+    const sameMenu = (a, b) => (a.ai?.menuMatch || null) === (b.ai?.menuMatch || null);
+    if (g && g.length < 3 && mediaCategory(g[0]) === mediaCategory(m) && sameMenu(g[0], m)) g.push(m);
+    else groups.push([m]);
+  }
+  groups.forEach((g, i) => {
+    const m = g[0];
     const cat = mediaCategory(m);
     const purpose = PURPOSE_BY_CATEGORY[cat] || '장면';
     let caption = null;
@@ -109,15 +121,16 @@ export function rulePlan(project, styleId, totalSec) {
     } else {
       caption = take(pros) || take(tastes);
     }
-    if (i === rest.length - 1) {
+    if (i === groups.length - 1) {
       const end = blog.recommendedFor?.length ? `${blog.recommendedFor.slice(0, 2).join('·')}에 추천해요` : (blog.conclusion ? shortenForCaption(blog.conclusion) : null);
       caption = end || caption;
     }
     const isMenu = /대표 메뉴|디테일/.test(purpose);
     scenes.push({
       mediaId: m.id,
-      purpose: i === rest.length - 1 ? '마무리' : purpose,
-      label: i === rest.length - 1 ? '마무리' : (LABEL_BY_CATEGORY[cat] || cat.replace(/[^가-힣A-Za-z0-9]/g, '').slice(0, 8) || '장면'),
+      mediaIds: g.map((x) => x.id),
+      purpose: i === groups.length - 1 ? '마무리' : purpose,
+      label: i === groups.length - 1 ? '마무리' : (LABEL_BY_CATEGORY[cat] || cat.replace(/[^가-힣A-Za-z0-9]/g, '').slice(0, 8) || '장면'),
       captionLines: caption ? wrapCaption(caption) : [],
       highlight,
       motion: null,
@@ -165,15 +178,16 @@ export function allocateDurations(scenes, total, style, beatGrid, mediaById) {
     return d;
   });
   // 경계 계산 후 비트 스냅
-  const minD = style.minScene;
   const bounds = [];
   let acc = 0;
   for (let i = 0; i < durs.length - 1; i++) {
+    const minD = scenes[i].minD ?? style.minScene;
     acc += durs[i];
     let b = beatGrid.length ? snapToGrid(acc, beatGrid) : acc;
     const prev = bounds.length ? bounds[bounds.length - 1] : 0;
     if (b - prev < minD * 0.9) b = beatGrid.find((g) => g - prev >= minD * 0.9 && g > b - 1e-6) ?? acc;
-    if (b > total - minD * 0.8) b = Math.min(acc, total - minD * 0.8);
+    const minLast = scenes[scenes.length - 1].minD ?? style.minScene;
+    if (b > total - minLast * 0.8) b = Math.min(acc, total - minLast * 0.8);
     bounds.push(+b.toFixed(3));
   }
   const out = [];
@@ -270,7 +284,7 @@ export function buildTimeline(project, plan, opts = {}) {
 
   if (wantOutro) {
     const lastScene = tl.scenes[tl.scenes.length - 1];
-    const lastCap = tl.captions.filter((c) => c.sceneId === lastScene?.id).pop();
+    const lastCap = tl.captions.filter((c) => !c.isCover && captionScenes(c).includes(lastScene?.id)).pop();
     const text = chooseOutroText(project, plan, lastCap?.lines?.join(' '));
     // 엔딩에 매장 정보가 들어가므로 마지막 장면 위 정보 카드는 생략
     tl.texts = (tl.texts || []).filter((t) => t.kind !== 'infoCard');
@@ -294,6 +308,50 @@ export function buildTimeline(project, plan, opts = {}) {
   return tl;
 }
 
+/**
+ * 기획의 "자막 묶음"(자막 1개 + 사진 1~3장)을 사진 1장 = 장면 1개로 펼친다.
+ * 같은 묶음의 사진들은 한 자막 아래에서 부드럽게 넘어가고, 묶음 안 장면은 조금 짧아도 된다.
+ */
+export function expandGroups(planScenes, mediaById, st, total) {
+  const used = new Set();
+  let groups = [];
+  for (const ps of planScenes) {
+    const ids = [...new Set((ps.mediaIds?.length ? ps.mediaIds : [ps.mediaId]).filter((id) => mediaById[id] && !used.has(id)))].slice(0, 3);
+    if (!ids.length) continue;
+    ids.forEach((id) => used.add(id));
+    groups.push({ ps, ids });
+  }
+  const minFor = (n) => (n > 1 ? Math.max(0.9, st.minScene * 0.6) : st.minScene);
+  const need = () => groups.reduce((a, g) => a + g.ids.length * minFor(g.ids.length), 0);
+  // 영상 길이에 다 못 담으면: 큰 묶음의 마지막 사진부터 빼고, 그래도 넘치면 덜 중요한 묶음을 뺌
+  while (need() > total * 0.95 && groups.length > 1) {
+    const big = groups.filter((g) => g.ids.length > 1).sort((a, b) => b.ids.length - a.ids.length)[0];
+    if (big) { big.ids.pop(); continue; }
+    const drop = groups.slice(1).sort((a, b) => (a.ps.weight || 1) - (b.ps.weight || 1))[0];
+    groups = groups.filter((g) => g !== drop);
+  }
+  const out = [];
+  groups.forEach((g, gi) => {
+    const n = g.ids.length;
+    const gid = `grp${gi}`;
+    g.ids.forEach((id, k) => out.push({
+      ...g.ps,
+      mediaId: id,
+      groupId: gid, groupIndex: k, groupSize: n,
+      weight: ((g.ps.weight || 1) * (1 + 0.55 * (n - 1))) / n,
+      minD: minFor(n),
+      motion: k === 0 ? g.ps.motion : null,
+      label: k === 0 ? g.ps.label : `${g.ps.label || '장면'}${k + 1}`,
+      captionLines: k === 0 ? g.ps.captionLines : [],
+      highlight: k === 0 ? g.ps.highlight : [],
+      narration: k === 0 ? g.ps.narration : null,
+      sfx: k === 0 ? g.ps.sfx : 'none',
+      isHighlight: k === 0 ? g.ps.isHighlight : false,
+    }));
+  });
+  return out;
+}
+
 function buildTimelineCore(project, plan, opts = {}) {
   const styleId = plan.styleId || 'emotional';
   const learned = project.settings.useLearnedStyle === false ? null : activeLearnedStyle();
@@ -301,11 +359,8 @@ function buildTimelineCore(project, plan, opts = {}) {
   const platform = project.settings.platform || 'all';
   const total = opts.total || resolveDuration(project.settings.duration, project.media, styleId);
   const mediaById = Object.fromEntries(project.media.map((m) => [m.id, m]));
-  let planScenes = plan.scenes.filter((s) => mediaById[s.mediaId]);
+  let planScenes = expandGroups(plan.scenes, mediaById, st, total);
   if (!planScenes.length) throw new Error('영상에 사용할 수 있는 사진이 없어요. 사진을 추가해 주세요.');
-  // 장면 수가 너무 많으면 최소 길이를 지키도록 줄임
-  const maxScenes = Math.max(1, Math.floor(total / st.minScene));
-  if (planScenes.length > maxScenes) planScenes = [planScenes[0], ...planScenes.slice(1).sort((a, b) => (b.weight || 1) - (a.weight || 1)).slice(0, maxScenes - 1)].sort((a, b) => plan.scenes.indexOf(a) - plan.scenes.indexOf(b));
 
   // ---- 음악 ----
   const recs = recommendTracks(styleId, { category: project.blog?.category, moods: project.blog?.musicMood || [], aiCategories: plan.musicCategories || [] });
@@ -346,7 +401,9 @@ function buildTimelineCore(project, plan, opts = {}) {
     const fit = landscape ? (/pan(Left|Right)/.test(motion) ? 'pan' : 'blurFill') : 'cover';
     const focus = m.ai?.focusX != null ? { x: m.ai.focusX, y: m.ai.focusY } : (m.metrics?.focus || { x: 0.5, y: 0.5 });
     const tIdx = i % st.transitions.length;
-    const ttype = i === planScenes.length - 1 ? 'cut' : st.transitions[tIdx];
+    const inGroup = ps.groupSize > 1 && ps.groupIndex < ps.groupSize - 1;
+    // 같은 자막 묶음 안에서는 사진이 자연스럽게 이어지도록 짧은 크로스페이드 (트렌디는 비트 컷)
+    const ttype = i === planScenes.length - 1 ? 'cut' : inGroup ? (styleId === 'trendy' ? 'cut' : 'fade') : st.transitions[tIdx];
     return {
       id: uid('sc'),
       mediaId: m.id,
@@ -360,7 +417,8 @@ function buildTimelineCore(project, plan, opts = {}) {
       trimIn: m.kind === 'video' ? Math.max(0, Math.min((m.duration || 0) - durs[i], (m.duration || 0) * 0.15)) : 0,
       speed: m.kind === 'video' && (styleId === 'cinematic' || styleId === 'premium') && (m.duration || 0) >= durs[i] * 2 ? 0.5 : 1,
       keepAudio: false,
-      transitionOut: { type: ttype, duration: ttype === 'cut' ? 0 : st.transitionDur },
+      transitionOut: { type: ttype, duration: ttype === 'cut' ? 0 : inGroup ? 0.35 : st.transitionDur },
+      groupId: ps.groupId, groupIndex: ps.groupIndex, groupSize: ps.groupSize,
       color: null,
       isHighlight: !!ps.isHighlight || i === hlIndex,
       captionLines: ps.captionLines || [],
@@ -385,16 +443,21 @@ function buildTimelineCore(project, plan, opts = {}) {
   scenes.forEach((s, i) => {
     const lines = (s.captionLines || []).map((l) => String(l).trim()).filter(Boolean).slice(0, 2);
     if (lines.length) {
+      const members = scenes.filter((x) => x.groupId && x.groupId === s.groupId);
+      const group = members.length ? members : [s];
+      const groupDur = group.reduce((a, x) => a + x.duration, 0);
+      const lastIdx = scenes.indexOf(group[group.length - 1]);
       const m = mediaById[s.mediaId];
       const space = m.ai?.captionSpace || m.metrics?.copySpace?.best || 'bottom';
       const pos = i === 0 ? (space === 'top' ? 'top' : 'middle') : space === 'middle' ? 'middle' : space === 'top' ? 'top' : 'bottom';
       captions.push({
         id: uid('cap'),
         sceneId: s.id,
+        sceneIds: group.map((x) => x.id),
         lines,
         highlight: (s.highlight || []).filter((w) => lines.join(' ').includes(w)),
         start: +(t + (i === 0 ? 0 : 0.15)).toFixed(3),
-        end: +(t + s.duration - (i === scenes.length - 1 ? 0.05 : 0.12)).toFixed(3),
+        end: +(t + groupDur - (lastIdx === scenes.length - 1 ? 0.05 : 0.12)).toFixed(3),
         position: pos,
         isHook: i === 0,
         // 첫 프레임(플랫폼 썸네일)에 후킹 문구가 바로 보이도록 등장 효과 없음
@@ -414,7 +477,7 @@ function buildTimelineCore(project, plan, opts = {}) {
   if (info.length && last) {
     texts.push({ id: uid('tx'), kind: 'infoCard', lines: info, start: +(lastStart + 0.3).toFixed(3), end: +(total - 0.05).toFixed(3), position: 'top', size: 50, color: '#FFFFFF', boxColor: '#1F2A24', boxOpacity: 0.72, font: 'pretendard-bold' });
     // 정보 카드와 마지막 자막이 겹치지 않도록 마지막 자막은 하단으로
-    const lc = captions.find((c) => c.sceneId === last.id);
+    const lc = captions.find((c) => captionScenes(c).includes(last.id));
     if (lc) lc.position = 'bottom';
   }
   const sp = project.blog?.sponsorship?.status;
@@ -511,18 +574,24 @@ export function reflowTimeline(tl, prevScenes) {
   let pt = 0;
   for (const s of prevScenes || []) { prevStarts[s.id] = { start: pt, end: pt + s.duration }; pt += s.duration; }
   tl.total = +t.toFixed(3);
+  const spanOf = (map, ids) => {
+    const xs = ids.map((id) => map[id]).filter(Boolean);
+    return xs.length ? { start: Math.min(...xs.map((x) => x.start)), end: Math.max(...xs.map((x) => x.end)) } : null;
+  };
   for (const c of tl.captions) {
-    if (c.sceneId && starts[c.sceneId]) {
-      const ns = starts[c.sceneId], os = prevStarts[c.sceneId];
-      if (os) {
-        const rel0 = (c.start - os.start) / Math.max(0.01, os.end - os.start);
-        const rel1 = (c.end - os.start) / Math.max(0.01, os.end - os.start);
-        c.start = +(ns.start + rel0 * (ns.end - ns.start)).toFixed(3);
-        c.end = +(ns.start + rel1 * (ns.end - ns.start)).toFixed(3);
-      }
+    // 자막이 걸친 장면 중 남아 있는 것만 유지
+    if (c.sceneIds) c.sceneIds = c.sceneIds.filter((id) => starts[id]);
+    if (c.sceneIds?.length) c.sceneId = c.sceneIds[0];
+    const ids = captionScenes(c);
+    const ns = spanOf(starts, ids), os = spanOf(prevStarts, ids);
+    if (ns && os) {
+      const rel0 = (c.start - os.start) / Math.max(0.01, os.end - os.start);
+      const rel1 = (c.end - os.start) / Math.max(0.01, os.end - os.start);
+      c.start = +(ns.start + rel0 * (ns.end - ns.start)).toFixed(3);
+      c.end = +(ns.start + rel1 * (ns.end - ns.start)).toFixed(3);
     }
   }
-  tl.captions = tl.captions.filter((c) => !c.sceneId || starts[c.sceneId]).sort((a, b) => a.start - b.start);
+  tl.captions = tl.captions.filter((c) => !captionScenes(c).length || captionScenes(c).some((id) => starts[id])).sort((a, b) => a.start - b.start);
   for (const x of tl.texts) {
     x.start = Math.min(x.start, Math.max(0, tl.total - 0.5));
     x.end = Math.min(x.end, tl.total);

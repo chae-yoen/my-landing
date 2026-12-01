@@ -13,6 +13,7 @@ import { generatePostsRules } from './posts.js';
 import { runFfmpeg } from './ffmpeg.js';
 import { makeOutroBackground, aiImageAvailable } from './outroBg.js';
 import { applyOutro } from '../../shared/cover.js';
+import { captionScenes, captionSpan, layoutScenes } from '../../shared/timeline.js';
 
 export async function analyzeBlogStep(p) {
   if (!p.blogRaw) throw new Error('블로그 본문이 아직 없어요. URL을 분석하거나 본문을 붙여넣어 주세요.');
@@ -192,23 +193,38 @@ export async function ensureOutroBackground(p, tl) {
 /** 장면 사진과 자막이 맞는지 AI가 사진을 보며 검사 (apply=true면 안 맞는 자막을 바로 고침) */
 export async function verifyCaptionsStep(p, tl, { apply = false, sceneIds = null } = {}) {
   const dir = projectDir(p.id);
+  const fileOf = (m) => path.join(dir, m.kind === 'video' ? m.frameFile : m.workFile);
   const items = [];
-  for (const s of tl.scenes) {
-    if (s.isCover || s.isOutro || (sceneIds && !sceneIds.includes(s.id))) continue;
-    const cap = tl.captions.find((c) => c.sceneId === s.id && !c.isCover && !c.isOutro);
-    const m = p.media.find((x) => x.id === s.mediaId);
-    if (!cap || !m) continue;
-    items.push({ sceneId: s.id, file: path.join(dir, m.kind === 'video' ? m.frameFile : m.workFile), lines: cap.lines, purpose: s.purpose, isHook: !!cap.isHook });
+  for (const cap of tl.captions) {
+    if (cap.isCover || cap.isOutro) continue;
+    const ids = captionScenes(cap);
+    if (sceneIds && !ids.some((id) => sceneIds.includes(id))) continue;
+    const scenes = ids.map((id) => tl.scenes.find((s) => s.id === id)).filter((s) => s && !s.isCover && !s.isOutro);
+    const medias = scenes.map((s) => p.media.find((m) => m.id === s.mediaId));
+    if (!scenes.length || medias.some((m) => !m)) continue;
+    // AI에게는 자막 ID를 '장면 ID'로 전달
+    items.push({ sceneId: cap.id, captionId: cap.id, sceneIds: scenes.map((s) => s.id), files: medias.map(fileOf), lines: cap.lines, purpose: scenes[0].purpose, isHook: !!cap.isHook });
   }
   if (!items.length) return { results: [], applied: 0 };
-  const results = await aiVerifyCaptions({ blog: p.blog || {}, items, toneSamples: toneSamples(p.blogRaw) });
+  const raw = await aiVerifyCaptions({ blog: p.blog || {}, items, toneSamples: toneSamples(p.blogRaw) });
+  const results = raw.map((r) => {
+    const it = items.find((x) => x.captionId === r.sceneId);
+    return it ? { ...r, captionId: it.captionId, sceneIds: it.sceneIds, offSceneIds: (r.offPhotos || []).map((k) => it.sceneIds[k - 1]).filter(Boolean) } : null;
+  }).filter(Boolean);
   let applied = 0;
   if (apply) {
     for (const r of results) {
-      const it = items.find((x) => x.sceneId === r.sceneId);
+      const it = items.find((x) => x.captionId === r.captionId);
+      const cap = tl.captions.find((c) => c.id === r.captionId);
+      if (!it || !cap) continue;
+      // 묶음 중 자막과 안 맞는 사진은 자막에서 분리 (남는 사진이 있을 때만)
+      if (r.offSceneIds.length && r.offSceneIds.length < it.sceneIds.length) {
+        detachScenesFromCaption(tl, cap, r.offSceneIds);
+        r.detached = true;
+        applied++;
+      }
       // 후킹 문구는 사용자가 고른 문구일 수 있어 자동으로 바꾸지 않음 (결과만 보고)
-      if (!it || it.isHook || r.verdict === 'match' || !r.fixedLines?.length) continue;
-      const cap = tl.captions.find((c) => c.sceneId === r.sceneId && !c.isCover && !c.isOutro);
+      if (it.isHook || r.verdict === 'match' || !r.fixedLines?.length || (r.verdict === 'partial' && r.offSceneIds.length)) continue;
       cap.lines = r.fixedLines;
       cap.highlight = (r.fixedHighlight || []).filter((w) => r.fixedLines.join(' ').includes(w));
       r.applied = true;
@@ -217,6 +233,19 @@ export async function verifyCaptionsStep(p, tl, { apply = false, sceneIds = null
   }
   p.captionCheck = { at: new Date().toISOString(), results, applied };
   return { results, applied };
+}
+
+/** 자막에서 일부 장면을 떼어냄 → 자막 구간을 남은 장면에 맞춰 줄임 (떼어낸 장면은 자막 없이 사진만) */
+export function detachScenesFromCaption(tl, cap, offIds) {
+  const keep = captionScenes(cap).filter((id) => !offIds.includes(id));
+  if (!keep.length) return;
+  const layout = layoutScenes(tl.scenes);
+  cap.sceneIds = keep;
+  cap.sceneId = keep[0];
+  const span = captionSpan(layout, tl.scenes, cap);
+  const first = tl.scenes.findIndex((s) => s.id === keep[0]);
+  cap.start = +(span.start + (cap.isHook && first === 0 ? 0 : 0.15)).toFixed(3);
+  cap.end = +(span.end - 0.12).toFixed(3);
 }
 
 /** 블로그 원문에서 블로거 말투가 드러나는 문장 몇 개 (자막을 사람 말투로 쓰게 하는 참고용) */

@@ -33,6 +33,7 @@ import { wrapCaption, shortenForCaption, containsBanned } from './lib/ruleAnalys
 import { CAPCUT_SUPPORT } from './lib/capcut.js';
 import { makeOutroBackground, aiImageAvailable, findImageModel, AI_IMAGE_COST } from './lib/outroBg.js';
 import { OUTRO_PALETTES } from '../shared/cover.js';
+import { captionForScene } from '../shared/timeline.js';
 
 const app = express();
 app.use(express.json({ limit: '20mb' }));
@@ -429,7 +430,7 @@ app.post('/api/projects/:id/scenes/:sid/regenerate', wrap(async (req, res) => {
   const idx = tl.scenes.findIndex((s) => s.id === req.params.sid);
   if (idx < 0) throw new Error('장면을 찾을 수 없어요');
   const scene = tl.scenes[idx];
-  const cap = tl.captions.find((c) => c.sceneId === scene.id);
+  const cap = captionForScene(tl, scene.id);
   const neighbors = tl.captions.filter((c) => c !== cap).map((c) => c.lines.join(' ')).slice(0, 12);
   const media = p.media.find((m) => m.id === scene.mediaId);
   let options;

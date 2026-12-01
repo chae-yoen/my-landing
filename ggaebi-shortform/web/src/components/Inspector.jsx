@@ -8,6 +8,7 @@ import ColorPanel from './ColorPanel.jsx';
 import { reflowAfterReorder, setSceneCaption } from './Storyboard.jsx';
 import { useApp } from '../App.jsx';
 import { removeCover, removeOutro } from '@shared/cover.js';
+import { captionForScene, captionScenes } from '@shared/timeline.js';
 
 export default function Inspector(props) {
   const { selection, tl } = props;
@@ -71,7 +72,8 @@ function SceneInspector({ project, tl, updateTl, selection, setSelection, toast,
   if (!s) return <div className="inspector"><p className="muted">장면이 삭제됐어요.</p></div>;
   const m = project.media.find((x) => x.id === s.mediaId);
   const layout = layoutScenes(tl.scenes);
-  const cap = tl.captions.find((c) => c.sceneId === s.id);
+  const cap = captionForScene(tl, s.id);
+  const capCount = cap ? captionScenes(cap).length : 0;
   const set = (fn) => updateTl((x) => { const prev = JSON.parse(JSON.stringify(x.scenes)); fn(x.scenes[idx], x); return reflowAfterReorder(x, prev); });
 
   const pickMedia = (mm) => {
@@ -138,7 +140,7 @@ function SceneInspector({ project, tl, updateTl, selection, setSelection, toast,
         <button className="btn small" onClick={() => setPick('replace')}>🔄 사진 교체</button>
         <button className="btn small" onClick={() => setPick('add')}>＋ 뒤에 장면 추가</button>
         <button className="btn small" onClick={() => updateTl((x) => { const prev = JSON.parse(JSON.stringify(x.scenes)); x.scenes.splice(idx + 1, 0, { ...JSON.parse(JSON.stringify(s)), id: `sc_${Math.random().toString(36).slice(2, 10)}`, isHighlight: false }); return reflowAfterReorder(x, prev); })}>복제</button>
-        <button className="btn small ghost danger" disabled={tl.scenes.length <= 1} onClick={() => { updateTl((x) => { if (s.isCover) { x.cover = { ...(x.cover || {}), enabled: false }; return removeCover(x); } if (s.isOutro) { x.outro = { ...(x.outro || {}), enabled: false }; return removeOutro(x); } x.scenes.splice(idx, 1); x.captions = x.captions.filter((c) => c.sceneId !== s.id); return reflowAfterReorder(x); }); setSelection({ type: 'global' }); }}>장면 삭제</button>
+        <button className="btn small ghost danger" disabled={tl.scenes.length <= 1} onClick={() => { updateTl((x) => { if (s.isCover) { x.cover = { ...(x.cover || {}), enabled: false }; return removeCover(x); } if (s.isOutro) { x.outro = { ...(x.outro || {}), enabled: false }; return removeOutro(x); } x.scenes.splice(idx, 1); x.captions = x.captions.filter((c) => { const ids = captionScenes(c).filter((id) => id !== s.id); if (!ids.length && captionScenes(c).length) return false; if (c.sceneIds) { c.sceneIds = ids; c.sceneId = ids[0]; } return true; }); return reflowAfterReorder(x); }); setSelection({ type: 'global' }); }}>장면 삭제</button>
       </div>
       <label className="field"><span className="field-label">장면 이름 (내보내기 파일명)</span><input value={s.label} onChange={(e) => set((sc) => { sc.label = e.target.value.replace(/[\\/:*?"<>|\s]/g, ''); })} /></label>
       <Slider label="장면 길이" value={s.duration} min={0.5} max={m?.kind === 'video' ? Math.max(0.5, ((m.duration || 10) - (s.trimIn || 0)) / (s.speed || 1)) : 12} step={0.05} fmt={(v) => `${v.toFixed(2)}초`} onChange={(v) => set((sc) => { sc.duration = v; })} />
@@ -174,7 +176,7 @@ function SceneInspector({ project, tl, updateTl, selection, setSelection, toast,
         {s.color && <ColorPanel project={project} tl={tl} sceneId={s.id} value={s.color} catalog={catalog} onChange={(c) => set((sc) => { sc.color = c; })} />}
       </details>
       <div className="insp-section">
-        <div className="field-label">이 장면 자막</div>
+        <div className="field-label">이 장면 자막 {capCount > 1 && <span className="hint">— 사진 {capCount}장에 걸쳐 나오는 자막이에요</span>}</div>
         <textarea rows={2} value={cap ? cap.lines.join('\n') : ''} placeholder="(자막 없음)" onChange={(e) => updateTl((x) => setSceneCaption(x, s, e.target.value))} />
         <button className="btn small" onClick={doRegen}>↻ 이 장면 자막만 재생성</button>
         {regen?.loading && <p className="small muted">생성 중…</p>}
