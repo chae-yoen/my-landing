@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import { VIDEO_STYLES, SUBTITLE_STYLES, COLOR_PRESETS, subtitleStyleById, PLATFORMS, activeLearnedStyle } from './styles.js';
 import { applyLearnedRules } from './styleLearn.js';
 import { COVER_DESIGNS, coverDesignForStyle, applyCover, removeCover, applyOutro, removeOutro } from '../../shared/cover.js';
-import { captionScenes, layoutScenes } from '../../shared/timeline.js';
+import { captionScenes, layoutScenes, remapTimedItems } from '../../shared/timeline.js';
 import { getTrack, recommendTracks } from './music/library.js';
 import { ruleHooks, shortenForCaption, wrapCaption, containsBanned } from './ruleAnalysis.js';
 import { qualityScore, categorySetFor } from './media.js';
@@ -567,6 +567,8 @@ function buildTimelineCore(project, plan, opts = {}) {
 
 /** 타임라인 장면 길이가 바뀐 후 자막·텍스트·효과음 시간을 장면에 맞춰 재배치 */
 export function reflowTimeline(tl, prevScenes) {
+  // 효과음·내레이션·텍스트도 자기 장면을 따라 이동/늘어남
+  if (prevScenes?.length) remapTimedItems(tl, prevScenes);
   const starts = {};
   let t = 0;
   for (const s of tl.scenes) { starts[s.id] = { start: t, end: t + s.duration }; t += s.duration; }

@@ -128,3 +128,23 @@ test('규칙 기반 게시글: 블로그 정보만 사용, 광고 표시', () =>
   assert.ok(p.reels.hashtags.includes('테스트식당'));
   assert.match(p.note, /검색량/);
 });
+
+test('장면 길이를 늘리면 효과음·내레이션·텍스트가 같이 따라감', async () => {
+  const { remapTimedItems, makeTimeMapper } = await import('../shared/timeline.js');
+  const prev = [{ id: 'a', duration: 2 }, { id: 'b', duration: 3 }, { id: 'c', duration: 2 }];
+  const next = [{ id: 'a', duration: 2 }, { id: 'b', duration: 4.5 }, { id: 'c', duration: 2 }];
+  const map = makeTimeMapper(prev, next);
+  assert.equal(map(1), 1); // 앞 장면은 그대로
+  assert.equal(map(3.5), 4.25); // 늘어난 장면 안: 비율 유지 (2 + 0.5*4.5)
+  assert.equal(map(3.5, 'start'), 3.5); // 내레이션: 장면 시작으로부터 거리 유지
+  assert.equal(map(6), 7.5); // 뒤 장면: 1.5초 밀림
+  const tl = { scenes: next, sfx: [{ id: 'f', time: 5.75 }], narration: { segments: [{ id: 'n', start: 5.15 }] }, texts: [{ id: 't', start: 0, end: 7 }] };
+  remapTimedItems(tl, prev);
+  assert.equal(tl.sfx[0].time, 7.25);
+  assert.equal(tl.narration.segments[0].start, 6.65);
+  assert.equal(tl.texts[0].end, 8.5);
+  // 장면 삭제 시 그 장면의 효과음은 빠짐
+  const tl2 = { scenes: [{ id: 'a', duration: 2 }, { id: 'c', duration: 2 }], sfx: [{ id: 'x', time: 3 }], narration: { segments: [] }, texts: [] };
+  remapTimedItems(tl2, prev);
+  assert.equal(tl2.sfx.length, 0);
+});

@@ -61,9 +61,10 @@ export default function Timeline({ project, tl, updateTl, selection, setSelectio
       if (j < 0) j = tl.scenes.length - 1;
       if (j === i) return;
       updateTl((x) => {
+        const prev = JSON.parse(JSON.stringify(x.scenes));
         const [s] = x.scenes.splice(i, 1);
         x.scenes.splice(j, 0, s);
-        return reflowAfterReorder(x);
+        return reflowAfterReorder(x, prev);
       });
     } else if (d.kind === 'scene-resize') {
       updateTl((x) => {
@@ -98,7 +99,17 @@ export default function Timeline({ project, tl, updateTl, selection, setSelectio
 
   const dxFor = (kind, id) => (drag && drag.id === id && drag.kind.startsWith(kind) ? drag.dx : 0);
   const sel = (type, id) => selection?.type === type && selection?.id === id;
-  const W = total * pps;
+  // 장면 길이를 끄는 동안: 뒤 장면·자막·내레이션·효과음이 같이 밀리고, 그 장면의 자막은 같이 늘어나는 모습을 바로 보여줌
+  const rsIdx = drag?.kind === 'scene-resize' ? tl.scenes.findIndex((s) => s.id === drag.id) : -1;
+  const rsScene = rsIdx >= 0 ? layout.items[rsIdx] : null;
+  const rsDt = rsScene ? Math.max(0.5 - rsScene.duration, drag.dx / pps) : 0;
+  const D = (t, anchor = 'scale') => {
+    if (!rsScene || !rsDt || t <= rsScene.start + 1e-6) return t;
+    if (t >= rsScene.end - 1e-6) return t + rsDt;
+    if (anchor === 'start') return t;
+    return rsScene.start + ((t - rsScene.start) * (rsScene.duration + rsDt)) / rsScene.duration;
+  };
+  const W = (total + rsDt) * pps;
 
   return (
     <div className="timeline" ref={wrap}>
@@ -136,14 +147,14 @@ export default function Timeline({ project, tl, updateTl, selection, setSelectio
                 {lane.id === 'scenes' && tl.scenes.map((s, i) => {
                   const it = layout.items[i];
                   const m = project.media.find((x) => x.id === s.mediaId);
-                  const mv = dxFor('scene-move', s.id), rs = dxFor('scene-resize', s.id);
+                  const mv = dxFor('scene-move', s.id);
                   return (
                     <div key={s.id} className={`clip ${sel('scene', s.id) ? 'sel' : ''} ${s.isHighlight ? 'hl' : ''}`}
-                      style={{ left: it.start * pps + mv, width: Math.max(14, it.duration * pps + rs), zIndex: mv ? 5 : 1 }}
+                      style={{ left: D(it.start) * pps + mv, width: Math.max(14, (D(it.end) - D(it.start)) * pps), zIndex: mv ? 5 : 1 }}
                       onPointerDown={(e) => { setSelection({ type: 'scene', id: s.id }); startDrag(e, { kind: 'scene-move', id: s.id }); }}>
                       {(m || s.bgFile) && <img src={s.bgFile ? fileUrl(project.id, s.bgFile) : fileUrl(project.id, m.thumbFile)} alt="" draggable={false} />}
                       <span className="clip-label">{i + 1}. {s.label}{s.aiVideo ? ' 🤖' : ''}</span>
-                      <span className="clip-dur">{(it.duration + rs / pps).toFixed(1)}s</span>
+                      <span className="clip-dur">{(D(it.end) - D(it.start)).toFixed(1)}s</span>
                       <div className="handle r" onPointerDown={(e) => { setSelection({ type: 'scene', id: s.id }); startDrag(e, { kind: 'scene-resize', id: s.id }); }} />
                     </div>
                   );
@@ -152,9 +163,9 @@ export default function Timeline({ project, tl, updateTl, selection, setSelectio
                   const it = layout.items[i];
                   return (
                     <React.Fragment key={s.id}>
-                      <div className="fx-label" style={{ left: it.start * pps + 4, width: it.duration * pps - 8 }} onClick={() => setSelection({ type: 'scene', id: s.id })}>{MOTIONS[s.motion?.type] || ''}</div>
+                      <div className="fx-label" style={{ left: D(it.start) * pps + 4, width: (D(it.end) - D(it.start)) * pps - 8 }} onClick={() => setSelection({ type: 'scene', id: s.id })}>{MOTIONS[s.motion?.type] || ''}</div>
                       {i < tl.scenes.length - 1 && (
-                        <div className={`trans ${sel('transition', s.id) ? 'sel' : ''} ${s.transitionOut?.type === 'cut' ? 'cut' : ''}`} style={{ left: it.end * pps - 9 }} title={TRANSITIONS[s.transitionOut?.type]?.label} onClick={() => setSelection({ type: 'transition', id: s.id })}>◆</div>
+                        <div className={`trans ${sel('transition', s.id) ? 'sel' : ''} ${s.transitionOut?.type === 'cut' ? 'cut' : ''}`} style={{ left: D(it.end) * pps - 9 }} title={TRANSITIONS[s.transitionOut?.type]?.label} onClick={() => setSelection({ type: 'transition', id: s.id })}>◆</div>
                       )}
                     </React.Fragment>
                   );
@@ -164,7 +175,7 @@ export default function Timeline({ project, tl, updateTl, selection, setSelectio
                   const mv = dxFor('cap-move', c.id), l = dxFor('cap-l', c.id), r = dxFor('cap-r', c.id);
                   return (
                     <div key={c.id} className={`cap-block ${k} ${sel(k, c.id) ? 'sel' : ''}`}
-                      style={{ left: c.start * pps + mv + l, width: Math.max(10, (c.end - c.start) * pps - l + r) }}
+                      style={{ left: D(c.start) * pps + mv + l, width: Math.max(10, (D(c.end) - D(c.start)) * pps - l + r) }}
                       onPointerDown={(e) => { setSelection({ type: k, id: c.id }); startDrag(e, { kind: 'cap-move', id: c.id, list: lane.id }); }}>
                       <div className="handle l" onPointerDown={(e) => { setSelection({ type: k, id: c.id }); startDrag(e, { kind: 'cap-l', id: c.id, list: lane.id }); }} />
                       <span>{c.lines.join(' ')}</span>
@@ -183,11 +194,11 @@ export default function Timeline({ project, tl, updateTl, selection, setSelectio
                   </div>
                 )}
                 {lane.id === 'sfx' && (tl.sfx || []).map((f) => (
-                  <div key={f.id} className={`sfx-mark ${sel('sfx', f.id) ? 'sel' : ''}`} style={{ left: f.time * pps + dxFor('sfx', f.id) - 6 }}
+                  <div key={f.id} className={`sfx-mark ${sel('sfx', f.id) ? 'sel' : ''}`} style={{ left: D(f.time) * pps + dxFor('sfx', f.id) - 6 }}
                     onPointerDown={(e) => { setSelection({ type: 'sfx', id: f.id }); startDrag(e, { kind: 'sfx', id: f.id }); }} title={f.type}>🔔<span>{f.type}</span></div>
                 ))}
                 {lane.id === 'narration' && tl.narration?.enabled && tl.narration.segments.map((s) => (
-                  <div key={s.id} className={`narr-block ${sel('narration', s.id) ? 'sel' : ''} ${s.file ? '' : 'nofile'}`} style={{ left: s.start * pps + dxFor('narr', s.id), width: Math.max(16, (s.duration || 2) * pps) }}
+                  <div key={s.id} className={`narr-block ${sel('narration', s.id) ? 'sel' : ''} ${s.file ? '' : 'nofile'}`} style={{ left: D(s.start, 'start') * pps + dxFor('narr', s.id), width: Math.max(16, (s.duration || 2) * pps) }}
                     onPointerDown={(e) => { setSelection({ type: 'narration', id: s.id }); startDrag(e, { kind: 'narr', id: s.id }); }}>{s.text}</div>
                 ))}
               </div>

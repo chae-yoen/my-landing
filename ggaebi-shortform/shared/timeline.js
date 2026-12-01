@@ -370,3 +370,42 @@ export function captionSpan(layout, scenes, c) {
   });
   return Number.isFinite(start) ? { start, end } : null;
 }
+
+/**
+ * 장면 길이·순서가 바뀌었을 때 옛 시간 → 새 시간 변환기.
+ * 각 시점은 자기가 속한 장면(id)을 기준으로 따라간다:
+ * - 'scale': 장면 안에서의 비율 유지 (늘리면 같이 늘어남) — 자막·텍스트·효과음
+ * - 'start': 장면 시작으로부터의 거리 유지 — 내레이션(음성 길이는 그대로라서)
+ * 장면이 삭제됐으면 null.
+ */
+export function makeTimeMapper(prevScenes, nextScenes) {
+  const pl = layoutScenes(prevScenes), nl = layoutScenes(nextScenes);
+  const nById = {};
+  nextScenes.forEach((s, i) => { nById[s.id] = nl.items[i]; });
+  return (t, anchor = 'scale') => {
+    if (!pl.items.length) return t;
+    let i = pl.items.findIndex((it) => t < it.end - 1e-6);
+    if (i < 0) i = pl.items.length - 1;
+    const p = pl.items[i];
+    const n = nById[prevScenes[i].id];
+    if (!n) return null;
+    if (anchor === 'start') return +Math.min(n.end, n.start + Math.max(0, t - p.start)).toFixed(3);
+    const rel = Math.max(0, Math.min(1, (t - p.start) / Math.max(0.001, p.duration)));
+    return +(n.start + rel * n.duration).toFixed(3);
+  };
+}
+
+/** 자막 외의 시간 요소(효과음·내레이션·텍스트)를 새 장면 배치에 맞춰 옮김 */
+export function remapTimedItems(tl, prevScenes) {
+  const map = makeTimeMapper(prevScenes, tl.scenes);
+  tl.sfx = (tl.sfx || []).map((f) => ({ ...f, time: map(f.time) })).filter((f) => f.time != null);
+  if (tl.narration?.segments) {
+    tl.narration.segments = tl.narration.segments.map((s) => ({ ...s, start: map(s.start, 'start') })).filter((s) => s.start != null);
+  }
+  tl.texts = (tl.texts || []).map((x) => {
+    if (x.kind === 'infoCard') return x;
+    const a = map(x.start), b = map(x.end);
+    return a == null || b == null ? null : { ...x, start: a, end: +Math.max(a + 0.3, b).toFixed(3) };
+  }).filter(Boolean);
+  return tl;
+}

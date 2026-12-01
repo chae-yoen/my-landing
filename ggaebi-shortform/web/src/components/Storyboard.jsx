@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { api, fileUrl, fmtTime } from '../api.js';
-import { layoutScenes, MOTIONS, TRANSITIONS, captionForScene, captionScenes, captionSpan } from '@shared/timeline.js';
+import { layoutScenes, MOTIONS, TRANSITIONS, captionForScene, captionScenes, captionSpan, remapTimedItems } from '@shared/timeline.js';
 import { DataSourceTag, Badge, Modal } from './common.jsx';
 import { wrapLines } from './CaptionList.jsx';
 
@@ -93,8 +93,9 @@ export default function Storyboard({ project, tl, updateTl, tracks, toast, setSe
   const move = (i, d) => updateTl((x) => {
     const j = i + d;
     if (j < 0 || j >= x.scenes.length) return x;
+    const prev = JSON.parse(JSON.stringify(x.scenes));
     [x.scenes[i], x.scenes[j]] = [x.scenes[j], x.scenes[i]];
-    return reflowAfterReorder(x);
+    return reflowAfterReorder(x, prev);
   });
   const doRegen = async (s) => {
     setRegen({ scene: s, loading: true, options: [] });
@@ -221,6 +222,8 @@ export function setSceneCaption(x, scene, text, highlight) {
 /** 장면 순서·길이 변경 후 자막을 장면에 맞춰 재배치 */
 export function reflowAfterReorder(x, prevScenes) {
   const layout = layoutScenes(x.scenes);
+  // 효과음·내레이션·텍스트도 자기 장면을 따라 이동/늘어남
+  if (prevScenes) remapTimedItems(x, prevScenes);
   const prevLayout = prevScenes ? layoutScenes(prevScenes) : null;
   x.captions.forEach((c) => {
     // 자막이 걸친 장면들 중 지금 순서에서 첫 장면과 이어진 장면만 유지
