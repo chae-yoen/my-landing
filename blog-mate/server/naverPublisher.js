@@ -4,7 +4,7 @@
 // - 제목·본문·사진만 넣고 '발행'은 사용자가 확인 후 직접 누름
 //
 // ⚠️ 네이버 스마트에디터 화면 구조(선택자)는 네이버가 바꾸면 달라질 수 있어요.
-//    실패하면 blog-mate/naver-debug.png 에 화면을 저장하니 그걸 보고 선택자를 고쳐요.
+//    실패하면 사용자 폴더 .ggaebi-blog-mate/naver-debug.png 에 화면을 저장하니 그걸 보고 선택자를 고쳐요.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -20,6 +20,8 @@ const SEL = {
   imageButton: ['button.se-image-toolbar-button', 'button[data-name="image"]', '.se-toolbar-item-image button'],
   images: '.se-components-wrap .se-image-resource, .se-components-wrap .se-module-image img',
 };
+
+export const profileDir = () => process.env.NAVER_PROFILE_DIR || path.join(os.homedir(), '.ggaebi-blog-mate', 'naver-profile');
 
 let ctx = null;
 let busy = false;
@@ -53,7 +55,9 @@ async function getContext(root) {
   } catch {
     throw new PublishError('playwright-core 가 설치되지 않았어요. blog-mate 폴더에서 npm install 을 다시 실행해 주세요', 'setup');
   }
-  const userDataDir = path.join(root, '.naver-profile');
+  // 앱 폴더 밖(사용자 홈)에 둬야 개발 서버 파일 감시와 OneDrive 동기화에 걸리지 않음
+  const userDataDir = profileDir();
+  fs.mkdirSync(userDataDir, { recursive: true });
   const base = { headless: false, viewport: null, args: ['--start-maximized'], permissions: ['clipboard-read', 'clipboard-write'] };
   const tries = process.env.NAVER_BROWSER_PATH ? [{ executablePath: process.env.NAVER_BROWSER_PATH }] : [{ channel: 'chrome' }, { channel: 'msedge' }];
   const errors = [];
@@ -237,7 +241,8 @@ export async function publishDraft({ root, blogId, title, blocks, withPhotos = t
     await page.bringToFront().catch(() => {});
     return { ok: true, methods: [...methods] };
   } catch (e) {
-    const shot = path.join(root, 'naver-debug.png');
+    const shot = path.join(path.dirname(profileDir()), 'naver-debug.png');
+    fs.mkdirSync(path.dirname(shot), { recursive: true });
     if (page) await page.screenshot({ path: shot }).catch(() => {});
     const err = e instanceof PublishError ? e : new PublishError(e.message.split('\n')[0], 'unknown');
     setStatus('error', `${err.message} (단계: ${err.step})`);
