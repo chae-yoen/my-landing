@@ -14,10 +14,8 @@ if not exist node_modules (
   call npm install
   if errorlevel 1 ( echo 설치 중 오류가 났어요. 위 메시지를 확인해 주세요. & pause & exit /b )
 )
-if not exist web\dist\index.html (
-  echo [2/2] 화면 파일을 만들고 있어요...
-  call npm run build
-)
+echo [2/2] 화면 파일을 최신으로 준비하고 있어요...
+call npm run build > nul 2>&1 || call npm run build
 set OPEN_BROWSER=1
 node server\index.js
 pause

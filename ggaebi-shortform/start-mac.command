@@ -11,8 +11,6 @@ if [ ! -d node_modules ]; then
   echo "[1/2] 처음 실행이라 필요한 프로그램을 설치하고 있어요. 몇 분 걸릴 수 있어요..."
   npm install || { echo "설치 중 오류가 났어요."; read -r; exit 1; }
 fi
-if [ ! -f web/dist/index.html ]; then
-  echo "[2/2] 화면 파일을 만들고 있어요..."
-  npm run build
-fi
+echo "[2/2] 화면 파일을 최신으로 준비하고 있어요..."
+npm run build >/dev/null 2>&1 || npm run build
 OPEN_BROWSER=1 node server/index.js
