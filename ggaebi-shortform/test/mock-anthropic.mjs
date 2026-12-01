@@ -1,0 +1,73 @@
+// 테스트 전용: Anthropic Messages API 흉내 서버 (요청 형식 검증 + 그럴듯한 JSON 응답)
+// 실제 Claude 품질을 검증하는 것이 아니라, 프로그램의 요청/응답 처리 코드가 동작하는지 확인하는 용도.
+import http from 'node:http';
+import fs from 'node:fs';
+
+const PORT = Number(process.argv[2] || 5299);
+const LOG = process.argv[3] || 'test/tmp/mock-requests.jsonl';
+
+function respondFor(body) {
+  const text = JSON.stringify(body.messages?.[0]?.content || '');
+  const schema = body.output_config?.format?.schema;
+  const props = Object.keys(schema?.properties || {});
+  if (props.includes('placeName') && props.includes('menus')) {
+    return {
+      title: '[성수] 테스트식당 후기', category: 'restaurant', categoryLabel: '맛집', placeName: '테스트식당 성수점', region: '서울 성수동', address: '서울 성동구 성수이로 00길 12',
+      visitPurpose: '결혼기념일 저녁', menus: [{ name: '트러플 크림 파스타', price: '24,000원', note: null }, { name: '한우 채끝 스테이크', price: '49,000원', note: null }],
+      features: ['프라이빗 룸', '친절한 메뉴 설명'], interior: '따뜻한 조명과 원목 테이블의 아늑한 분위기', tasteImpressions: ['스테이크는 육즙이 많고 부드러웠어요', '파스타는 트러플 향이 진했어요'],
+      pros: ['조용한 프라이빗 룸'], cons: ['주말엔 음식이 조금 늦게 나와요'], recommendedFor: ['기념일', '데이트'], conclusion: '기념일에 다시 오고 싶은 곳', keywords: ['성수맛집', '기념일', '트러플파스타'],
+      sponsorship: { status: 'self_paid', evidence: '내돈내산' }, highlights: ['트러플 크림 파스타', '프라이빗 룸'], evidence: ['스테이크는 미디엄으로 구워져 나왔는데 육즙이 많고 부드러웠어요.'], musicMood: ['잔잔한', '고급스러운'],
+    };
+  }
+  if (props.includes('results')) {
+    const ids = [...text.matchAll(/사진 ID: (m_[a-f0-9]+)/g)].map((m) => m[1]);
+    return { results: ids.map((id, i) => ({ id, category: ['음식 클로즈업', '메인 메뉴', '인테리어', '매장 외관', '메뉴판'][i % 5], subject: '접시 위 음식', description: '테스트 이미지', relevance: 0.8, appeal: 0.9 - i * 0.05, hookScore: 0.95 - i * 0.07, verticalScore: 0.8, sharpnessNote: null, composition: '중앙 구도', brightness: 'normal', colorTone: '따뜻한 톤', captionSpace: i % 2 ? 'top' : 'bottom', focusX: 0.5, focusY: 0.5, matchedBlogPoint: null })) };
+  }
+  if (props.includes('scenes') && props.includes('hooks')) {
+    const ids = [...new Set([...text.matchAll(/\\"id\\":\\"(m_[a-f0-9]+)\\"/g)].map((m) => m[1]))];
+    return {
+      styleId: 'premium', styleReason: '기념일 코스 레스토랑이라 프리미엄 스타일', concept: '기념일 저녁의 차분한 분위기',
+      hooks: [{ text: '기념일 저녁, 어디 갈지 고민이라면', reason: '방문 목적 기반', basis: '결혼기념일' }, { text: '성수에서 조용히 식사하고 싶다면', reason: '프라이빗 룸', basis: '프라이빗 룸' }, { text: '트러플 향 가득한 파스타', reason: '메뉴', basis: '트러플 크림 파스타' }, { text: '역대급 맛집 발견', reason: 'x', basis: 'x' }, { text: '음식만큼 공간도 좋았던 곳', reason: '인테리어', basis: '인테리어' }],
+      chosenHook: 0,
+      scenes: ids.slice(0, 6).map((id, i) => ({ mediaId: id, purpose: ['후킹', '매장 소개', '분위기', '대표 메뉴', '음식 디테일', '마무리'][i], label: ['후킹장면', '매장외관', '인테리어', '대표메뉴', '음식클로즈업', '마무리'][i], captionLines: [['기념일 저녁', '어디 갈지 고민이라면'], ['테스트식당 성수점'], ['따뜻한 조명의', '아늑한 공간'], ['트러플 크림 파스타'], ['육즙 가득한 스테이크'], ['기념일 데이트로', '추천해요']][i], highlight: i === 3 ? ['트러플'] : [], motion: ['focusZoom', 'zoomIn', 'panRight', 'zoomIn', 'focusZoom', 'zoomOut'][i], weight: i === 3 ? 1.4 : 1, sfx: i === 3 ? 'ding' : 'none', narration: null, isHighlight: i === 3 })),
+      infoCard: ['테스트식당 성수점', '서울 성수동', '트러플 크림 파스타 24,000원'], endingLines: ['기념일 데이트로 추천해요'], musicCategories: ['잔잔한 재즈', '세련된 라운지 음악'], unusedReason: '흐린 사진과 저화질 사진 제외',
+    };
+  }
+  if (props.includes('naverclip')) {
+    return {
+      naverclip: { title: '성수 기념일 레스토랑', description: '결혼기념일에 다녀왔어요.', placeName: '테스트식당 성수점', region: '서울 성수동', placeTag: '테스트식당 성수점', hashtags: ['성수맛집', '기념일'], disclosure: null },
+      reels: { hook: '기념일 저녁 고민이라면', body: '프라이빗 룸에서 조용히 식사했어요.', keyPoints: ['트러플 크림 파스타 24,000원'], location: '서울 성동구', saveCta: '저장해두세요', hashtags: ['성수맛집'], disclosure: null },
+      shorts: { titles: ['성수 기념일 레스토랑'], description: '테스트', hashtags: ['Shorts'], keywords: ['성수 맛집'] },
+    };
+  }
+  if (props.includes('options')) return { options: [{ captionLines: ['트러플 향이', '진했던 파스타'], highlight: ['트러플'], narration: null, why: '맛 감상 기반' }] };
+  return {};
+}
+
+http.createServer((req, res) => {
+  let data = '';
+  req.on('data', (d) => { data += d; });
+  req.on('end', () => {
+    if (req.method === 'GET' && req.url.startsWith('/v1/models/')) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({ type: 'model', id: req.url.split('/').pop(), display_name: 'Mock Model', created_at: '2026-01-01T00:00:00Z' }));
+    }
+    const body = JSON.parse(data || '{}');
+    fs.appendFileSync(LOG, `${JSON.stringify({ url: req.url, headers: { 'anthropic-beta': req.headers['anthropic-beta'], 'x-api-key': req.headers['x-api-key'] ? 'set' : null }, model: body.model, stream: body.stream, fallbacks: body.fallbacks, output_config: { effort: body.output_config?.effort, formatType: body.output_config?.format?.type }, contentTypes: (body.messages?.[0]?.content || []).map?.((c) => c.type) })}\n`);
+    const out = JSON.stringify(respondFor(body));
+    const msg = { id: 'msg_mock', type: 'message', role: 'assistant', model: body.model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1234, output_tokens: 0 } };
+    if (!body.stream) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({ ...msg, content: [{ type: 'text', text: out }], stop_reason: 'end_turn', usage: { input_tokens: 1234, output_tokens: 456 } }));
+    }
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    const ev = (type, obj) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...obj })}\n\n`);
+    ev('message_start', { message: msg });
+    ev('content_block_start', { index: 0, content_block: { type: 'text', text: '' } });
+    for (let i = 0; i < out.length; i += 200) ev('content_block_delta', { index: 0, delta: { type: 'text_delta', text: out.slice(i, i + 200) } });
+    ev('content_block_stop', { index: 0 });
+    ev('message_delta', { delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 456 } });
+    ev('message_stop', {});
+    res.end();
+  });
+}).listen(PORT, () => console.log(`mock anthropic on ${PORT}`));

@@ -1,0 +1,137 @@
+// FFmpeg/FFprobe 실행 도우미. 시스템에 설치된 FFmpeg가 있으면 우선 사용하고,
+// 없으면 npm으로 함께 설치되는 ffmpeg-static 바이너리를 사용한다.
+import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+
+function hasLibass(bin) {
+  try {
+    const r = spawnSync(bin, ['-hide_banner', '-filters'], { encoding: 'utf8', timeout: 15000 });
+    return r.status === 0 && / ass /.test(r.stdout) && / xfade /.test(r.stdout);
+  } catch {
+    return false;
+  }
+}
+
+function resolveBinary(kind) {
+  const envName = kind === 'ffmpeg' ? 'FFMPEG_PATH' : 'FFPROBE_PATH';
+  const candidates = [];
+  if (process.env[envName]) candidates.push(process.env[envName]);
+  try {
+    if (kind === 'ffmpeg') {
+      const p = require('ffmpeg-static');
+      if (p) candidates.push(p);
+    } else {
+      const p = require('ffprobe-static')?.path;
+      if (p) candidates.push(p);
+    }
+  } catch { /* 선택 의존성 */ }
+  candidates.push(kind);
+  for (const c of candidates) {
+    if (c !== kind && !fs.existsSync(c)) continue;
+    const r = spawnSync(c, ['-version'], { encoding: 'utf8', timeout: 15000 });
+    if (r.status === 0) {
+      if (kind === 'ffmpeg' && !hasLibass(c)) continue;
+      return { path: c, version: (r.stdout.split('\n')[0] || '').trim() };
+    }
+  }
+  return null;
+}
+
+export const FFMPEG = resolveBinary('ffmpeg');
+export const FFPROBE = resolveBinary('ffprobe');
+
+export function ffmpegStatus() {
+  return {
+    ffmpeg: FFMPEG ? FFMPEG.version : null,
+    ffprobe: FFPROBE ? FFPROBE.version : null,
+    ok: !!(FFMPEG && FFPROBE),
+  };
+}
+
+/**
+ * FFmpeg 실행. onProgress(seconds)로 진행률 보고, signal로 취소.
+ */
+export function runFfmpeg(args, { cwd, onProgress, signal, input } = {}) {
+  if (!FFMPEG) return Promise.reject(new Error('FFmpeg를 찾을 수 없습니다. README의 설치 안내를 확인해 주세요.'));
+  return new Promise((resolve, reject) => {
+    const full = ['-hide_banner', '-y', '-nostdin', ...(onProgress ? ['-progress', 'pipe:1', '-nostats'] : []), ...args];
+    if (input) full.splice(full.indexOf('-nostdin'), 1);
+    const p = spawn(FFMPEG.path, full, { cwd, stdio: [input ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
+    let stderr = '';
+    let buf = '';
+    p.stdout.on('data', (d) => {
+      if (!onProgress) return;
+      buf += d.toString();
+      const lines = buf.split('\n');
+      buf = lines.pop();
+      for (const l of lines) {
+        const m = l.match(/^out_time_(?:us|ms)=(\d+)/);
+        if (m) onProgress(Number(m[1]) / 1e6);
+      }
+    });
+    p.stderr.on('data', (d) => {
+      stderr += d.toString();
+      if (stderr.length > 200000) stderr = stderr.slice(-100000);
+    });
+    const abort = () => { try { p.kill('SIGKILL'); } catch { /* */ } };
+    if (signal) {
+      if (signal.aborted) abort();
+      signal.addEventListener('abort', abort, { once: true });
+    }
+    p.on('error', reject);
+    p.on('close', (code) => {
+      if (signal) signal.removeEventListener('abort', abort);
+      if (signal?.aborted) return reject(Object.assign(new Error('취소되었습니다'), { cancelled: true }));
+      if (code === 0) resolve({ stderr });
+      else reject(new Error(`FFmpeg 오류 (code ${code}): ${stderr.split('\n').filter(Boolean).slice(-6).join(' | ')}`));
+    });
+    if (input) input(p.stdin, p);
+  });
+}
+
+export function ffprobe(file) {
+  if (!FFPROBE) throw new Error('FFprobe를 찾을 수 없습니다.');
+  const r = spawnSync(FFPROBE.path, ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', file], { encoding: 'utf8', maxBuffer: 20 * 1024 * 1024 });
+  if (r.status !== 0) throw new Error(`파일을 읽을 수 없습니다: ${r.stderr?.slice(0, 300)}`);
+  const j = JSON.parse(r.stdout);
+  const v = j.streams.find((s) => s.codec_type === 'video');
+  const a = j.streams.find((s) => s.codec_type === 'audio');
+  let width = v?.width, height = v?.height;
+  const rot = Number(v?.tags?.rotate || v?.side_data_list?.find((s) => s.rotation !== undefined)?.rotation || 0);
+  if (Math.abs(rot) === 90 || Math.abs(rot) === 270) [width, height] = [height, width];
+  let fps = 30;
+  if (v?.avg_frame_rate && v.avg_frame_rate !== '0/0') {
+    const [n, d] = v.avg_frame_rate.split('/').map(Number);
+    if (d) fps = n / d;
+  }
+  return {
+    duration: Number(j.format?.duration || v?.duration || a?.duration || 0),
+    width, height, fps,
+    videoCodec: v?.codec_name || null,
+    audioCodec: a?.codec_name || null,
+    hasAudio: !!a,
+    hasVideo: !!v && !(v.disposition?.attached_pic),
+  };
+}
+
+/** 오디오를 mono float32 PCM으로 디코드 (비트 분석용) */
+export function decodeAudioMono(file, sampleRate = 22050, maxSeconds = 600) {
+  return new Promise((resolve, reject) => {
+    if (!FFMPEG) return reject(new Error('FFmpeg 없음'));
+    const p = spawn(FFMPEG.path, ['-hide_banner', '-v', 'error', '-i', file, '-t', String(maxSeconds), '-ac', '1', '-ar', String(sampleRate), '-f', 'f32le', 'pipe:1']);
+    const chunks = [];
+    let err = '';
+    p.stdout.on('data', (d) => chunks.push(d));
+    p.stderr.on('data', (d) => { err += d; });
+    p.on('error', reject);
+    p.on('close', (code) => {
+      if (code !== 0) return reject(new Error(`오디오 디코드 실패: ${err.slice(0, 300)}`));
+      const b = Buffer.concat(chunks);
+      const arr = new Float32Array(b.buffer, b.byteOffset, Math.floor(b.length / 4));
+      resolve(Float32Array.from(arr));
+    });
+  });
+}

@@ -1,0 +1,144 @@
+// 제작 파이프라인: 블로그 분석 → 사진 분석 → 기획(콘셉트·후킹·스토리보드·자막) → 타임라인 → 렌더링
+import fs from 'node:fs';
+import path from 'node:path';
+import { aiAvailable, aiAnalyzeBlog, aiAnalyzeImages, aiPlanVideo, aiGeneratePosts } from './ai.js';
+import { ruleAnalyzeBlog, ruleHooks } from './ruleAnalysis.js';
+import { computeQualityFlags, ruleClassify, categorySetFor } from './media.js';
+import { rulePlan, buildTimeline, resolveDuration } from './planner.js';
+import { ruleRecommendStyle, VIDEO_STYLES, PLATFORMS, activeLearnedStyle } from './styles.js';
+import { getSettings } from './config.js';
+import { projectDir, addLog } from './store.js';
+import { prepareClips, composeFinal, VARIANTS } from './render.js';
+import { generatePostsRules } from './posts.js';
+
+export async function analyzeBlogStep(p) {
+  if (!p.blogRaw) throw new Error('블로그 본문이 아직 없어요. URL을 분석하거나 본문을 붙여넣어 주세요.');
+  if (aiAvailable()) {
+    try {
+      p.blog = await aiAnalyzeBlog(p.blogRaw);
+      addLog(p, `AI 블로그 분석 완료 (예상 비용 $${p.blog.aiCostUsd})`);
+    } catch (e) {
+      p.blog = ruleAnalyzeBlog(p.blogRaw);
+      p.blog.notes.unshift(`AI 분석 실패로 규칙 기반 분석을 사용했어요: ${e.message}`);
+      addLog(p, `AI 블로그 분석 실패 → 규칙 기반: ${e.message}`, 'warn');
+    }
+  } else {
+    p.blog = ruleAnalyzeBlog(p.blogRaw);
+    addLog(p, '규칙 기반 블로그 분석 (Claude API 미연결)');
+  }
+  if (!p.title) p.title = p.blog.placeName || p.blog.title || p.blogRaw.title || '';
+  p.steps.blog = { done: true, by: p.blog.analyzedBy, at: new Date().toISOString() };
+}
+
+export async function analyzeMediaStep(p, { signal } = {}) {
+  computeQualityFlags(p.media);
+  const cats = categorySetFor(p.blog?.category);
+  for (const m of p.media) {
+    const rc = ruleClassify(m, p.blog?.category);
+    m.ruleCategory = rc.category;
+  }
+  const settings = getSettings();
+  let aiDone = false;
+  if (aiAvailable() && settings.allowPhotoUpload) {
+    try {
+      const dir = projectDir(p.id);
+      const items = p.media.map((m) => ({ id: m.id, kind: m.kind, orientation: m.orientation, file: path.join(dir, m.kind === 'video' ? m.frameFile : m.workFile) }));
+      if (signal?.aborted) throw new Error('취소됨');
+      const res = await aiAnalyzeImages(items, p.blog || {}, cats);
+      for (const r of res) {
+        const m = p.media.find((x) => x.id === r.id);
+        if (!m) continue;
+        m.ai = {
+          category: cats.includes(r.category) ? r.category : m.ruleCategory,
+          subject: r.subject, description: r.description,
+          relevance: clamp01(r.relevance), appeal: clamp01(r.appeal), hookScore: clamp01(r.hookScore), verticalScore: clamp01(r.verticalScore),
+          composition: r.composition, brightness: r.brightness, colorTone: r.colorTone, sharpnessNote: r.sharpnessNote,
+          captionSpace: r.captionSpace, focusX: clamp01(r.focusX), focusY: clamp01(r.focusY), matchedBlogPoint: r.matchedBlogPoint,
+          by: 'claude',
+        };
+      }
+      computeQualityFlags(p.media);
+      aiDone = true;
+      addLog(p, `AI 사진 분석 완료 (${res.length}장)`);
+    } catch (e) {
+      addLog(p, `AI 사진 분석 실패 → 로컬 분석만 사용: ${e.message}`, 'warn');
+      p.steps.mediaError = e.message;
+    }
+  }
+  p.steps.media = { done: true, by: aiDone ? 'claude+local' : 'local', at: new Date().toISOString(), reason: aiDone ? null : (!aiAvailable() ? 'Claude API 키 없음' : !settings.allowPhotoUpload ? '사진 외부 전송 동의 안 함' : 'AI 오류') };
+}
+
+function clamp01(v) {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 0.5;
+}
+
+export async function planStep(p, opts = {}) {
+  const styleSetting = p.settings.style || 'auto';
+  const rec = ruleRecommendStyle(p.blog || {}, p.media);
+  let styleId = styleSetting !== 'auto' ? styleSetting : rec.styleId;
+  const total = resolveDuration(p.settings.duration, p.media.filter((m) => !m.excluded), styleId);
+  let plan = null;
+  if (aiAvailable() && !opts.forceRules) {
+    try {
+      const learned = activeLearnedStyle();
+      plan = await aiPlanVideo({
+        blog: p.blog,
+        media: p.media.filter((m) => !m.excluded),
+        settings: { duration: total, style: styleId, mood: p.settings.mood, platformLabel: PLATFORMS[p.settings.platform] || '전체 플랫폼' },
+        styleHint: styleSetting === 'auto' ? 'auto' : `${styleSetting} (${VIDEO_STYLES[styleSetting]?.label})`,
+        learnedStyle: learned?.rules || null,
+        narration: !!p.settings.narration,
+      });
+      plan.generatedBy = 'claude';
+      if (styleSetting !== 'auto') plan.styleId = styleSetting;
+      addLog(p, `AI 영상 기획 완료 (예상 비용 $${plan.aiCostUsd})`);
+    } catch (e) {
+      addLog(p, `AI 기획 실패 → 규칙 기반 기획: ${e.message}`, 'warn');
+      plan = null;
+      p.steps.planError = e.message;
+    }
+  }
+  if (!plan || !plan.scenes?.length) {
+    plan = rulePlan(p, styleId, total);
+    plan.styleReason = styleSetting === 'auto' ? rec.reason : '사용자가 선택한 스타일';
+  }
+  if (!plan.hooks?.length) plan.hooks = ruleHooks(p.blog || {});
+  styleId = plan.styleId;
+  const finalTotal = resolveDuration(p.settings.duration, p.media.filter((m) => !m.excluded), styleId);
+  p.plan = plan;
+  p.timeline = buildTimeline(p, plan, { total: finalTotal, trackId: opts.trackId });
+  p.timelineOriginal = JSON.parse(JSON.stringify(p.timeline));
+  p.steps.plan = { done: true, by: plan.generatedBy, at: new Date().toISOString() };
+  const used = new Set(p.timeline.scenes.map((s) => s.mediaId));
+  for (const m of p.media) m.used = used.has(m.id);
+}
+
+export async function renderStep(p, variantId = 'full', { signal, onProgress, quality } = {}) {
+  if (!p.timeline?.scenes?.length) throw new Error('타임라인이 없어요. 먼저 영상 기획을 진행해 주세요.');
+  const dir = projectDir(p.id);
+  const variant = VARIANTS[variantId] || VARIANTS.full;
+  const q = quality || variant.quality || getSettings().renderQuality || 'standard';
+  const clipsInfo = await prepareClips(p, p.timeline, { quality: q, signal, onProgress: (f) => onProgress?.(f * 0.65, '장면 클립 만드는 중') });
+  const rendersDir = path.join(dir, 'renders');
+  fs.mkdirSync(rendersDir, { recursive: true });
+  const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
+  const name = `${(p.title || 'shortform').replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 30)}_${variantId}_${stamp}.mp4`;
+  const out = path.join(rendersDir, name);
+  await composeFinal(p, p.timeline, clipsInfo, variantId, out, { signal, quality: q, onProgress: (f) => onProgress?.(0.65 + f * 0.35, '전환·자막·음악 합성 중') });
+  const size = fs.statSync(out).size;
+  const rec = { id: `r_${stamp}_${variantId}`, variant: variantId, label: variant.label, file: path.relative(dir, out).split(path.sep).join('/'), createdAt: new Date().toISOString(), duration: p.timeline.total, size, quality: q };
+  return { rec, clipsInfo };
+}
+
+export async function postsStep(p) {
+  if (aiAvailable()) {
+    try {
+      p.posts = await aiGeneratePosts({ blog: p.blog, plan: { hookText: p.plan?.hooks?.[p.timeline?.hookIndex || 0]?.text } });
+      return;
+    } catch (e) {
+      addLog(p, `AI 게시글 생성 실패 → 규칙 기반: ${e.message}`, 'warn');
+    }
+  }
+  p.posts = generatePostsRules(p.blog || {}, p.plan?.hooks?.[p.timeline?.hookIndex || 0]?.text);
+}

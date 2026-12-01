@@ -1,0 +1,425 @@
+// 영상 렌더링 엔진
+// 1단계: 장면별 클립 렌더링 — 사진은 sharp로 프레임마다 서브픽셀 정밀도로 잘라(켄 번즈/줌/패닝) FFmpeg로 인코딩,
+//        동영상은 FFmpeg로 자르기·속도·크롭. 결과는 캐시되어 바뀐 장면만 다시 렌더링한다.
+// 2단계: 최종 합성 — 화면 전환(xfade), 자막(ASS, libass), 배경음악(비트 정렬·페이드·덕킹), 효과음, 내레이션 믹싱 → MP4(H.264/AAC)
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import sharp from 'sharp';
+import { runFfmpeg, ffprobe } from './ffmpeg.js';
+import { OUT_W, OUT_H, FPS, layoutScenes, framesOf, viewportAt, transitionDuration, TRANSITIONS, DUCK_RAMP } from '../../shared/timeline.js';
+import { buildAss, buildSrt } from './subtitles.js';
+import { FONTS_DIR } from './config.js';
+import { projectDir } from './store.js';
+import { getTrack, listSfx } from './music/library.js';
+import { COLOR_PRESETS } from './styles.js';
+
+sharp.concurrency(Math.max(2, Math.min(8, (await import('node:os')).cpus().length)));
+sharp.cache({ memory: 512, items: 50 });
+
+// ---------- 캔버스 준비 (미리보기와 공유) ----------
+const canvasCache = new Map(); // key -> {raw, width, height}
+const CANVAS_CACHE_MAX = 3;
+
+export function sceneCanvasKind(scene) {
+  return scene.fit === 'blurFill' ? 'blurFill' : 'plain';
+}
+
+/** 배경 블러 캔버스(9:16) 이미지 생성: 흐린 배경 + 원본 전체(왜곡 없음) */
+export async function blurFillCanvas(srcFile, width = 1080) {
+  const height = Math.round((width * 16) / 9);
+  const bg = await sharp(srcFile).resize(width, height, { fit: 'cover' }).blur(Math.max(12, width / 30)).modulate({ brightness: 0.72, saturation: 0.9 }).toBuffer();
+  const fg = await sharp(srcFile).resize(width, height, { fit: 'inside' }).toBuffer({ resolveWithObject: true });
+  return sharp(bg).composite([{ input: fg.data, left: Math.round((width - fg.info.width) / 2), top: Math.round((height - fg.info.height) / 2) }]).jpeg({ quality: 92 }).toBuffer();
+}
+
+async function loadCanvas(file, scene, motionZoomMid) {
+  const meta = await sharp(file).metadata();
+  const kind = sceneCanvasKind(scene);
+  const aspect = kind === 'blurFill' ? OUT_W / OUT_H : meta.width / meta.height;
+  const vw = aspect >= OUT_W / OUT_H ? (OUT_W / OUT_H) / aspect : 1;
+  let cw = Math.round((OUT_W * motionZoomMid) / vw);
+  if (kind !== 'blurFill') cw = Math.min(cw, meta.width, 6000);
+  cw = Math.max(cw, 400);
+  const key = `${file}|${kind}|${cw}`;
+  if (canvasCache.has(key)) return canvasCache.get(key);
+  let img;
+  if (kind === 'blurFill') img = sharp(await blurFillCanvas(file, cw));
+  else img = sharp(file).resize({ width: cw });
+  const { data, info } = await img.removeAlpha().raw().toBuffer({ resolveWithObject: true });
+  const c = { raw: data, width: info.width, height: info.height, aspect: info.width / info.height };
+  canvasCache.set(key, c);
+  if (canvasCache.size > CANVAS_CACHE_MAX) canvasCache.delete(canvasCache.keys().next().value);
+  return c;
+}
+
+/** 진행률 p에서의 1080x1920 RGB 프레임 */
+async function renderFrame(canvas, scene, p) {
+  const v = viewportAt(scene.motion, canvas.aspect, scene.focus, p);
+  const cw = canvas.width, ch = canvas.height;
+  const x0 = v.x * cw, y0 = v.y * ch, sw = v.w * cw;
+  const scale = OUT_W / sw;
+  const rx = Math.max(0, Math.floor(x0) - 1), ry = Math.max(0, Math.floor(y0) - 1);
+  const rw = Math.min(cw - rx, Math.ceil(sw) + 4);
+  const rh = Math.min(ch - ry, Math.ceil(v.h * ch) + 4);
+  const { data, info } = await sharp(canvas.raw, { raw: { width: cw, height: ch, channels: 3 } })
+    .extract({ left: rx, top: ry, width: rw, height: rh })
+    .affine([[scale, 0], [0, scale]], { odx: -(x0 - rx) * scale, ody: -(y0 - ry) * scale, interpolator: scale > 1.05 ? 'bicubic' : 'bilinear', background: '#000000' })
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  if (info.width === OUT_W && info.height === OUT_H) return data;
+  const out = Buffer.alloc(OUT_W * OUT_H * 3);
+  const rowBytes = Math.min(OUT_W, info.width) * 3;
+  for (let y = 0; y < Math.min(OUT_H, info.height); y++) data.copy(out, y * OUT_W * 3, y * info.width * 3, y * info.width * 3 + rowBytes);
+  // 경계 바깥(아주 드물게 1px 부족)은 마지막 행/열 복제
+  if (info.width < OUT_W || info.height < OUT_H) {
+    for (let y = 0; y < OUT_H; y++) {
+      const sy = Math.min(y, info.height - 1);
+      for (let x = Math.min(OUT_W, info.width); x < OUT_W; x++) out.copy(out, (y * OUT_W + x) * 3, (sy * OUT_W + info.width - 1) * 3, (sy * OUT_W + info.width) * 3);
+      if (y >= info.height) out.copy(out, y * OUT_W * 3, sy * OUT_W * 3, (sy + 1) * OUT_W * 3);
+    }
+  }
+  return out;
+}
+
+// ---------- 색감 필터 ----------
+export function colorSettings(tl, scene) {
+  return { ...(COLOR_PRESETS[tl.color?.preset] || COLOR_PRESETS.natural), ...(tl.color || {}), ...(scene?.color || {}) };
+}
+
+export function colorFilter(c) {
+  const f = [];
+  const b = Number(c.brightness) || 0, ct = Number(c.contrast) || 1, s = Number(c.saturation) || 1;
+  if (b || ct !== 1 || s !== 1) f.push(`eq=brightness=${b.toFixed(3)}:contrast=${ct.toFixed(3)}:saturation=${s.toFixed(3)}`);
+  const temp = Number(c.temperature) || 0;
+  if (temp) f.push(`colortemperature=temperature=${Math.round(6500 - temp * 2.2)}:mix=0.55`);
+  const hi = Number(c.highlights) || 0, sh = Number(c.shadows) || 0;
+  if (hi || sh) f.push(`curves=all='0/0 0.25/${(0.25 + sh).toFixed(3)} 0.75/${(0.75 + hi).toFixed(3)} 1/1'`);
+  const sp = Number(c.sharpen) || 0;
+  if (sp > 0) f.push(`unsharp=5:5:${Math.min(1.5, sp).toFixed(2)}:5:5:0`);
+  return f;
+}
+
+// ---------- 장면 클립 ----------
+function clipSpec(project, tl, scene, layoutItem, quality) {
+  const m = project.media.find((x) => x.id === scene.mediaId);
+  if (!m) throw new Error(`장면 ${scene.label}의 사진/영상을 찾을 수 없어요 (삭제되었을 수 있어요)`);
+  return {
+    v: 3,
+    media: m.id,
+    sha1: m.sha1,
+    kind: m.kind,
+    fit: scene.fit,
+    motion: scene.motion,
+    focus: scene.focus,
+    trimIn: scene.trimIn || 0,
+    speed: scene.speed || 1,
+    leadIn: layoutItem.leadIn,
+    clipDuration: layoutItem.clipDuration,
+    color: colorSettings(tl, scene),
+    quality,
+    ai: scene.aiVideo?.file || null,
+  };
+}
+
+function specHash(spec) {
+  return crypto.createHash('sha1').update(JSON.stringify(spec)).digest('hex').slice(0, 16);
+}
+
+function x264Args(quality, intermediate) {
+  if (intermediate) return ['-c:v', 'libx264', '-preset', quality === 'high' ? 'medium' : 'veryfast', '-crf', quality === 'high' ? '12' : '15', '-pix_fmt', 'yuv420p', '-g', '30'];
+  if (quality === 'high') return ['-c:v', 'libx264', '-preset', 'slow', '-crf', '16', '-maxrate', '20M', '-bufsize', '40M', '-profile:v', 'high', '-level', '4.2', '-pix_fmt', 'yuv420p'];
+  if (quality === 'draft') return ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '24', '-pix_fmt', 'yuv420p'];
+  return ['-c:v', 'libx264', '-preset', 'medium', '-crf', '19', '-maxrate', '12M', '-bufsize', '24M', '-profile:v', 'high', '-level', '4.1', '-pix_fmt', 'yuv420p'];
+}
+
+async function renderImageClip(project, scene, spec, outFile, { signal, onFrame }) {
+  const m = project.media.find((x) => x.id === scene.mediaId);
+  const dir = projectDir(project.id);
+  const src = spec.ai ? null : path.join(dir, m.workFile);
+  const zMid = (() => {
+    const a = viewportAt(scene.motion, 1, scene.focus, 0).z, b = viewportAt(scene.motion, 1, scene.focus, 1).z;
+    return (a + b) / 2;
+  })();
+  const canvas = await loadCanvas(src, scene, zMid);
+  const n = framesOf(spec.clipDuration);
+  const vf = [...colorFilter(spec.color), 'format=yuv420p'].join(',');
+  await runFfmpeg(['-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', `${OUT_W}x${OUT_H}`, '-r', String(FPS), '-i', 'pipe:0', '-vf', vf, ...x264Args(spec.quality, true), '-r', String(FPS), '-an', outFile], {
+    signal,
+    input: async (stdin, proc) => {
+      let failed = false;
+      stdin.on('error', () => { failed = true; });
+      try {
+        // 다음 프레임을 미리 계산해 두어 인코딩과 병렬 처리
+        let next = renderFrame(canvas, scene, 0);
+        for (let f = 0; f < n; f++) {
+          if (signal?.aborted || failed) break;
+          const buf = await next;
+          if (f + 1 < n) next = renderFrame(canvas, scene, (f + 1) / n);
+          if (!stdin.write(buf)) await new Promise((r) => stdin.once('drain', r));
+          onFrame?.(f + 1, n);
+        }
+      } catch (e) {
+        console.error('frame error', e);
+        try { proc.kill('SIGKILL'); } catch { /* */ }
+      } finally {
+        try { stdin.end(); } catch { /* */ }
+      }
+    },
+  });
+}
+
+async function renderVideoClip(project, scene, spec, outFile, { signal, onProgress }) {
+  const m = project.media.find((x) => x.id === scene.mediaId);
+  const dir = projectDir(project.id);
+  const src = spec.ai || path.join(dir, m.proxyFile || m.workFile);
+  const srcDur = m.duration || ffprobe(src).duration;
+  const speed = Math.max(0.25, Math.min(2, spec.speed || 1));
+  const need = spec.clipDuration * speed;
+  let ss = (spec.trimIn || 0) - spec.leadIn * speed;
+  let padStart = 0;
+  if (ss < 0) { padStart = -ss / speed; ss = 0; }
+  const avail = Math.max(0, srcDur - ss);
+  const take = Math.min(need - padStart * speed, avail);
+  const padEnd = Math.max(0, spec.clipDuration - padStart - take / speed);
+  const fx = Math.max(0, Math.min(1, spec.focus?.x ?? 0.5)), fy = Math.max(0, Math.min(1, spec.focus?.y ?? 0.5));
+  const chain = [`setpts=(PTS-STARTPTS)/${speed}`, `fps=${FPS}`];
+  let filter;
+  if (spec.fit === 'blurFill' || spec.fit === 'contain') {
+    filter = `[0:v]${chain.join(',')},split[a][b];[a]scale=${OUT_W}:${OUT_H}:force_original_aspect_ratio=increase,crop=${OUT_W}:${OUT_H},boxblur=30:2,eq=brightness=-0.12[bg];[b]scale=${OUT_W}:${OUT_H}:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2`;
+  } else {
+    const z = spec.motion?.type === 'subtle' ? 1.04 : 1;
+    filter = `[0:v]${chain.join(',')},scale=${Math.round(OUT_W * z)}:${Math.round(OUT_H * z)}:force_original_aspect_ratio=increase,crop=${OUT_W}:${OUT_H}:(iw-${OUT_W})*${fx.toFixed(3)}:(ih-${OUT_H})*${fy.toFixed(3)}`;
+  }
+  const tail = [];
+  if (padStart > 0.001 || padEnd > 0.001) tail.push(`tpad=start_mode=clone:start_duration=${padStart.toFixed(3)}:stop_mode=clone:stop_duration=${padEnd.toFixed(3)}`);
+  tail.push(...colorFilter(spec.color), 'setsar=1', 'format=yuv420p');
+  filter += `,${tail.join(',')}[v]`;
+  await runFfmpeg(['-ss', ss.toFixed(3), '-t', (take + 0.05).toFixed(3), '-i', src, '-filter_complex', filter, '-map', '[v]', '-t', spec.clipDuration.toFixed(3), '-r', String(FPS), ...x264Args(spec.quality, true), '-an', outFile], {
+    signal,
+    onProgress: (s) => onProgress?.(Math.min(1, s / spec.clipDuration)),
+  });
+}
+
+/** 모든 장면 클립 준비 (캐시 활용). 반환: [{file, item}] */
+export async function prepareClips(project, tl, { quality = 'standard', signal, onProgress } = {}) {
+  const dir = projectDir(project.id);
+  const cacheDir = path.join(dir, 'cache', 'clips');
+  fs.mkdirSync(cacheDir, { recursive: true });
+  const layout = layoutScenes(tl.scenes);
+  const tasks = tl.scenes.map((scene, i) => {
+    const item = layout.items[i];
+    const spec = clipSpec(project, tl, scene, item, quality === 'high' ? 'high' : 'standard');
+    const file = path.join(cacheDir, `${specHash(spec)}.mp4`);
+    return { scene, item, spec, file, weight: item.clipDuration, done: fs.existsSync(file) ? 1 : 0 };
+  });
+  const totalW = tasks.reduce((a, t) => a + t.weight, 0) || 1;
+  const report = () => onProgress?.(tasks.reduce((a, t) => a + t.weight * t.done, 0) / totalW, tasks.filter((t) => t.done >= 1).length, tasks.length);
+  report();
+  const pending = tasks.filter((t) => !t.done);
+  let idx = 0;
+  const worker = async () => {
+    while (idx < pending.length) {
+      const t = pending[idx++];
+      if (signal?.aborted) throw Object.assign(new Error('취소되었습니다'), { cancelled: true });
+      const tmp = `${t.file}.tmp.mp4`;
+      if (t.spec.kind === 'image' && !t.spec.ai) {
+        await renderImageClip(project, t.scene, t.spec, tmp, { signal, onFrame: (f, n) => { t.done = f / n; report(); } });
+      } else {
+        await renderVideoClip(project, t.scene, t.spec, tmp, { signal, onProgress: (p) => { t.done = p; report(); } });
+      }
+      fs.renameSync(tmp, t.file);
+      t.done = 1;
+      report();
+    }
+  };
+  await Promise.all([worker(), worker()]);
+  return { clips: tasks.map((t) => ({ file: t.file, item: t.item, scene: t.scene })), layout };
+}
+
+// ---------- 최종 합성 ----------
+export const VARIANTS = {
+  full: { label: '완성 영상 (자막+음악+효과음)', captions: true, texts: true, music: true, sfx: true, narration: true },
+  nosubs: { label: '자막 없는 영상', captions: false, texts: false, music: true, sfx: true, narration: true },
+  nomusic: { label: '배경음악 없는 영상', captions: true, texts: true, music: false, sfx: true, narration: true },
+  nonarration: { label: '내레이션 없는 영상', captions: true, texts: true, music: true, sfx: true, narration: false },
+  effectsonly: { label: '사진·영상 효과만 (자막·소리 없음)', captions: false, texts: false, music: false, sfx: false, narration: false },
+  hq: { label: '고화질 원본 영상', captions: true, texts: true, music: true, sfx: true, narration: true, quality: 'high' },
+};
+
+function relForFfmpeg(from, to) {
+  return path.relative(from, to).split(path.sep).join('/').replace(/:/g, '\\:').replace(/'/g, "\\'");
+}
+
+export async function composeFinal(project, tl, clipsInfo, variantId, outFile, { signal, onProgress, quality } = {}) {
+  const variant = VARIANTS[variantId] || VARIANTS.full;
+  const dir = projectDir(project.id);
+  const workDir = path.join(dir, 'cache', 'compose');
+  fs.mkdirSync(workDir, { recursive: true });
+  const { clips, layout } = clipsInfo;
+  const total = layout.total;
+  const args = [];
+  const fc = [];
+  clips.forEach((c) => args.push('-i', c.file));
+  let nIn = clips.length;
+
+  // 비디오: 전환 체인
+  let acc = '[0:v]';
+  for (let k = 1; k < clips.length; k++) {
+    const prevScene = tl.scenes[k - 1];
+    const T = transitionDuration(prevScene);
+    const out = `[v${k}]`;
+    if (T > 0) {
+      const type = TRANSITIONS[prevScene.transitionOut.type]?.ffmpeg || 'fade';
+      const offset = layout.items[k - 1].end - T / 2;
+      fc.push(`${acc}[${k}:v]xfade=transition=${type}:duration=${T.toFixed(3)}:offset=${offset.toFixed(3)}${out}`);
+    } else {
+      fc.push(`${acc}[${k}:v]concat=n=2:v=1:a=0${out}`);
+    }
+    acc = out;
+  }
+  const assFile = path.join(workDir, `subs_${variantId}.ass`);
+  const wantSubs = (variant.captions && tl.subtitlesEnabled !== false && tl.captions.length) || (variant.texts && (tl.texts || []).length);
+  if (wantSubs) {
+    fs.writeFileSync(assFile, buildAss({ ...tl, subtitlesEnabled: variant.captions && tl.subtitlesEnabled !== false }, { includeCaptions: variant.captions, includeTexts: variant.texts }));
+    fc.push(`${acc}ass=${relForFfmpeg(workDir, assFile)}:fontsdir=${relForFfmpeg(workDir, FONTS_DIR)},format=yuv420p[vout]`);
+  } else {
+    fc.push(`${acc}format=yuv420p[vout]`);
+  }
+
+  // 오디오
+  const amixIn = [];
+  const narrSegs = variant.narration && tl.narration?.enabled ? (tl.narration.segments || []).filter((s) => s.file && fs.existsSync(path.join(dir, s.file))) : [];
+  const music = tl.music;
+  if (variant.music && music?.enabled && music.trackId) {
+    const track = getTrack(music.trackId);
+    if (track && fs.existsSync(track.file)) {
+      const loop = music.offset + total > track.duration - 0.2;
+      if (loop) args.push('-stream_loop', '-1');
+      args.push('-ss', String(Math.max(0, music.offset || 0)), '-i', track.file);
+      const fi = Math.max(0, music.fadeIn ?? 0.5), fo = Math.max(0, music.fadeOut ?? 1.5);
+      let chain = `[${nIn}:a]aresample=48000,aformat=channel_layouts=stereo,atrim=0:${total.toFixed(3)},asetpts=PTS-STARTPTS`;
+      if (fi > 0) chain += `,afade=t=in:st=0:d=${fi.toFixed(2)}`;
+      if (fo > 0) chain += `,afade=t=out:st=${Math.max(0, total - fo).toFixed(3)}:d=${fo.toFixed(2)}`;
+      chain += `,volume=${(music.volume ?? 0.8).toFixed(3)}`;
+      if (narrSegs.length) {
+        const duck = tl.narration.duckLevel ?? 0.3;
+        const terms = narrSegs.map((s) => `min(clip((t-${(s.start - DUCK_RAMP).toFixed(3)})/${DUCK_RAMP},0,1),clip((${(s.start + s.duration + DUCK_RAMP).toFixed(3)}-t)/${DUCK_RAMP},0,1))`);
+        const env = terms.reduce((a, b) => `max(${a},${b})`);
+        chain += `,volume='1-${(1 - duck).toFixed(3)}*${env}':eval=frame`;
+      }
+      fc.push(`${chain}[mus]`);
+      amixIn.push('[mus]');
+      nIn++;
+    }
+  }
+  if (variant.sfx && tl.sfxEnabled !== false) {
+    const lib = Object.fromEntries(listSfx().map((s) => [s.id, s]));
+    for (const fx of tl.sfx || []) {
+      const s = lib[fx.type];
+      if (!s || !fs.existsSync(s.file) || fx.time >= total) continue;
+      args.push('-i', s.file);
+      const ms = Math.round(fx.time * 1000);
+      fc.push(`[${nIn}:a]aresample=48000,aformat=channel_layouts=stereo,adelay=${ms}|${ms},volume=${((fx.volume ?? 0.5) * (tl.sfxVolume ?? 1)).toFixed(3)}[fx${nIn}]`);
+      amixIn.push(`[fx${nIn}]`);
+      nIn++;
+    }
+  }
+  for (const s of narrSegs) {
+    args.push('-i', path.join(dir, s.file));
+    const ms = Math.round(s.start * 1000);
+    fc.push(`[${nIn}:a]aresample=48000,aformat=channel_layouts=stereo,adelay=${ms}|${ms},volume=${(tl.narration.volume ?? 1).toFixed(3)}[nr${nIn}]`);
+    amixIn.push(`[nr${nIn}]`);
+    nIn++;
+  }
+  // 동영상 원본 소리 유지 장면
+  if (variant.music || variant.sfx) {
+    tl.scenes.forEach((sc, i) => {
+      if (!sc.keepAudio) return;
+      const m = project.media.find((x) => x.id === sc.mediaId);
+      if (!m || m.kind !== 'video' || !m.hasAudio) return;
+      const speed = sc.speed || 1;
+      args.push('-ss', String(sc.trimIn || 0), '-t', String(layout.items[i].duration * speed), '-i', path.join(dir, m.proxyFile));
+      const ms = Math.round(layout.items[i].start * 1000);
+      const tempo = speed === 1 ? '' : `,atempo=${Math.max(0.5, Math.min(2, speed))}`;
+      fc.push(`[${nIn}:a]aresample=48000,aformat=channel_layouts=stereo${tempo},afade=t=in:d=0.15,adelay=${ms}|${ms},volume=${(sc.audioVolume ?? 0.8).toFixed(2)}[va${nIn}]`);
+      amixIn.push(`[va${nIn}]`);
+      nIn++;
+    });
+  }
+  if (amixIn.length) {
+    fc.push(`${amixIn.join('')}amix=inputs=${amixIn.length}:normalize=0:duration=longest,apad,atrim=0:${total.toFixed(3)},alimiter=limit=0.95:level=false[aout]`);
+  } else {
+    args.push('-f', 'lavfi', '-t', total.toFixed(3), '-i', 'anullsrc=r=48000:cl=stereo');
+    fc.push(`[${nIn}:a]anull[aout]`);
+    nIn++;
+  }
+  const fcFile = path.join(workDir, `graph_${variantId}.txt`);
+  fs.writeFileSync(fcFile, fc.join(';\n'));
+  const q = quality || variant.quality || 'standard';
+  const tmp = `${outFile}.tmp.mp4`;
+  await runFfmpeg([
+    ...args,
+    '-filter_complex_script', path.basename(fcFile),
+    '-map', '[vout]', '-map', '[aout]',
+    ...x264Args(q, false),
+    '-r', String(FPS),
+    '-c:a', 'aac', '-b:a', '192k', '-ar', '48000',
+    '-t', total.toFixed(3),
+    '-movflags', '+faststart',
+    '-metadata', 'comment=깨비의 AI 숏폼 메이커',
+    tmp,
+  ], { cwd: workDir, signal, onProgress: (s) => onProgress?.(Math.min(1, s / total)) });
+  fs.renameSync(tmp, outFile);
+  return { file: outFile, duration: total };
+}
+
+/** 장면별 개별 MP4 (전환 여유분을 잘라낸 정확한 장면 길이, 자막·소리 없음) */
+export async function exportSceneClips(project, tl, clipsInfo, outDir, { signal, onProgress } = {}) {
+  fs.mkdirSync(outDir, { recursive: true });
+  const files = [];
+  for (let i = 0; i < clipsInfo.clips.length; i++) {
+    const c = clipsInfo.clips[i];
+    const name = `${String(i + 1).padStart(2, '0')}_${c.scene.label || `장면${i + 1}`}.mp4`;
+    const out = path.join(outDir, name);
+    await runFfmpeg(['-ss', c.item.leadIn.toFixed(3), '-i', c.file, '-t', c.item.duration.toFixed(3), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '16', '-pix_fmt', 'yuv420p', '-r', String(FPS), '-an', '-movflags', '+faststart', out], { signal });
+    files.push(out);
+    onProgress?.((i + 1) / clipsInfo.clips.length);
+  }
+  return files;
+}
+
+/** 색감 비교용 정지 화면 (보정 전/후) — 렌더러와 같은 필터 사용 */
+export async function renderStill(project, tl, sceneId, { graded = true, p = 0.5 } = {}) {
+  const scene = tl.scenes.find((s) => s.id === sceneId);
+  if (!scene) throw new Error('장면 없음');
+  const m = project.media.find((x) => x.id === scene.mediaId);
+  const dir = projectDir(project.id);
+  let frame;
+  if (m.kind === 'image') {
+    const canvas = await loadCanvas(path.join(dir, m.workFile), scene, 1.1);
+    frame = await renderFrame(canvas, scene, p);
+  } else {
+    const tmp = path.join(dir, 'cache', `still_${scene.id}.png`);
+    fs.mkdirSync(path.dirname(tmp), { recursive: true });
+    await runFfmpeg(['-ss', String((scene.trimIn || 0) + 0.3), '-i', path.join(dir, m.proxyFile), '-frames:v', '1', '-vf', `scale=${OUT_W}:${OUT_H}:force_original_aspect_ratio=increase,crop=${OUT_W}:${OUT_H}`, tmp]);
+    const r = await sharp(tmp).removeAlpha().raw().toBuffer();
+    frame = r;
+  }
+  const vf = graded ? colorFilter(colorSettings(tl, scene)) : [];
+  const out = path.join(dir, 'cache', `still_${scene.id}_${graded ? 'g' : 'o'}.jpg`);
+  fs.mkdirSync(path.dirname(out), { recursive: true });
+  await runFfmpeg(['-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', `${OUT_W}x${OUT_H}`, '-i', 'pipe:0', ...(vf.length ? ['-vf', vf.join(',')] : []), '-frames:v', '1', '-q:v', '3', out], {
+    input: (stdin) => { stdin.on('error', () => {}); stdin.end(frame); },
+  });
+  return out;
+}
+
+export function writeSubtitleFiles(tl, outDir) {
+  fs.mkdirSync(outDir, { recursive: true });
+  const srt = path.join(outDir, 'subtitles.srt');
+  const ass = path.join(outDir, 'subtitles.ass');
+  fs.writeFileSync(srt, `\ufeff${buildSrt(tl)}`);
+  fs.writeFileSync(ass, buildAss(tl));
+  return { srt, ass };
+}

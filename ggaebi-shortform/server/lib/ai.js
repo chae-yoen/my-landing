@@ -1,0 +1,404 @@
+// Claude API 연동: 블로그 분석, 사진 분석, 스크린샷 글자 인식, 영상 기획(스토리보드·후킹·자막), 장면 재생성, 게시글 생성, 참고 영상 스타일 분석
+// API 키는 서버에만 저장되며 프론트엔드로 전달되지 않는다.
+import Anthropic from '@anthropic-ai/sdk';
+import fs from 'node:fs';
+import { getSecret, getSettings } from './config.js';
+import { analysisJpeg } from './media.js';
+import { containsBanned } from './ruleAnalysis.js';
+
+// 가격 (USD / 100만 토큰) — 2026-11 기준 Anthropic 공식 가격. 변경될 수 있음.
+export const MODEL_PRICES = {
+  'claude-opus-5-5': { in: 4, out: 20, label: 'Claude Opus 5.5 (기본, 최고 품질)' },
+  'claude-sonnet-5-5': { in: 2, out: 10, label: 'Claude Sonnet 5.5 (빠르고 저렴)' },
+  'claude-haiku-5-5': { in: 0.1, out: 0.5, label: 'Claude Haiku 5.5 (가장 저렴)' },
+};
+
+export function aiAvailable() {
+  return !!getSecret('ANTHROPIC_API_KEY');
+}
+
+let cachedClient = null;
+let cachedKey = null;
+function client() {
+  const key = getSecret('ANTHROPIC_API_KEY');
+  if (!key) throw Object.assign(new Error('Claude API 키가 설정되지 않았어요. 환경 설정에서 키를 입력하면 AI 분석을 사용할 수 있어요.'), { code: 'NO_KEY' });
+  if (!cachedClient || cachedKey !== key) {
+    cachedClient = new Anthropic({ apiKey: key, baseURL: process.env.GGAEBI_ANTHROPIC_BASE_URL || undefined, timeout: 180000, maxRetries: 2 });
+    cachedKey = key;
+  }
+  return cachedClient;
+}
+
+// ---- JSON 스키마 도우미 (structured outputs: 모든 속성 required, additionalProperties false) ----
+const S = { type: 'string' };
+const SN = { type: ['string', 'null'] };
+const N = { type: 'number' };
+const I = { type: 'integer' };
+const B = { type: 'boolean' };
+const arr = (items) => ({ type: 'array', items });
+const obj = (props) => ({ type: 'object', properties: props, required: Object.keys(props), additionalProperties: false });
+const en = (values) => ({ type: 'string', enum: values });
+
+const usageLog = [];
+export function recentUsage() {
+  return usageLog.slice(-50);
+}
+
+const TRUTH_RULES = `당신은 네이버 블로거의 숏폼 영상 제작을 돕는 전문 영상 기획자이자 카피라이터입니다.
+반드시 지킬 원칙:
+- 블로그 본문에 실제로 적힌 사실과 감상만 사용합니다. 블로그에 없는 메뉴, 가격, 맛 평가, 서비스 평가, 방문 경험, 수상 이력, 웨이팅 정보를 절대 지어내지 않습니다.
+- 확인되지 않는 정보는 null 또는 빈 배열로 둡니다.
+- "무조건 가야 하는 곳", "1등", "역대급", "인생 최고", "웨이팅 필수", "현지인만 아는 숨은 맛집" 같은 근거 없는 과장 표현을 쓰지 않습니다.
+- 자연스럽고 담백한 한국어 구어체를 사용합니다. 광고 문구처럼 쓰지 않습니다.`;
+
+async function callJson({ system, content, schema, maxTokens = 16000, effort, purpose }) {
+  const settings = getSettings();
+  const model = settings.claudeModel || 'claude-opus-5-5';
+  const c = client();
+  const params = {
+    model,
+    max_tokens: maxTokens,
+    system,
+    messages: [{ role: 'user', content }],
+    output_config: { format: { type: 'json_schema', schema }, effort: effort || settings.claudeEffort || 'medium' },
+  };
+  const started = Date.now();
+  let res;
+  // Opus 5.5 / Sonnet 5.5: 안전 분류기가 요청을 거절하면 서버 측에서 다른 모델로 자동 재시도 (server-side fallback)
+  const useFallback = model === 'claude-opus-5-5' || model === 'claude-sonnet-5-5';
+  try {
+    if (useFallback) {
+      res = await c.beta.messages.stream({ ...params, betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' }).finalMessage();
+    } else {
+      res = await c.messages.stream(params).finalMessage();
+    }
+  } catch (e) {
+    if (useFallback && e instanceof Anthropic.BadRequestError && /fallback/i.test(e.message)) {
+      res = await c.messages.stream(params).finalMessage();
+    } else {
+      throw translateError(e);
+    }
+  }
+  const price = MODEL_PRICES[model] || MODEL_PRICES['claude-opus-5-5'];
+  const u = res.usage || {};
+  const cost = ((u.input_tokens || 0) * price.in + (u.output_tokens || 0) * price.out + (u.cache_read_input_tokens || 0) * price.in * 0.1 + (u.cache_creation_input_tokens || 0) * price.in * 1.25) / 1e6;
+  usageLog.push({ at: new Date().toISOString(), purpose, model: res.model || model, inputTokens: u.input_tokens, outputTokens: u.output_tokens, costUsd: +cost.toFixed(4), ms: Date.now() - started });
+  if (res.stop_reason === 'refusal') throw new Error('AI가 이 요청을 처리하지 않았어요 (안전 정책). 내용을 확인하거나 규칙 기반 분석을 사용해 주세요.');
+  if (res.stop_reason === 'max_tokens') throw new Error('AI 응답이 너무 길어 중간에 잘렸어요. 사진 수를 줄이거나 다시 시도해 주세요.');
+  const text = res.content.filter((b) => b.type === 'text').map((b) => b.text).join('');
+  try {
+    return { data: JSON.parse(text), cost, model: res.model || model };
+  } catch {
+    throw new Error('AI 응답을 해석하지 못했어요. 다시 시도해 주세요.');
+  }
+}
+
+function translateError(e) {
+  if (e instanceof Anthropic.AuthenticationError) return Object.assign(new Error('Claude API 키가 올바르지 않아요. 환경 설정에서 키를 확인해 주세요.'), { code: 'BAD_KEY' });
+  if (e instanceof Anthropic.PermissionDeniedError) return new Error('이 API 키로는 선택한 모델을 사용할 권한이 없어요. 환경 설정에서 다른 모델을 선택해 보세요.');
+  if (e instanceof Anthropic.RateLimitError) return new Error('Claude API 사용량 한도에 걸렸어요. 잠시 후 다시 시도해 주세요.');
+  if (e instanceof Anthropic.BadRequestError) return new Error(`Claude API 요청 오류: ${e.message}`);
+  if (e instanceof Anthropic.APIConnectionError) return new Error('Claude API에 연결하지 못했어요. 인터넷 연결을 확인해 주세요.');
+  if (e instanceof Anthropic.APIError) return new Error(`Claude API 오류 (${e.status}): ${e.message}`);
+  return e;
+}
+
+/** 대략적인 비용 미리보기 (한국어 1자 ≈ 1토큰 보수적 추정, 이미지 1024px ≈ 1,400토큰) */
+export function estimateCost({ textChars = 0, images = 0, outputTokens = 3000 }) {
+  const model = getSettings().claudeModel || 'claude-opus-5-5';
+  const p = MODEL_PRICES[model] || MODEL_PRICES['claude-opus-5-5'];
+  const inTok = textChars * 1.0 + images * 1400 + 1500;
+  return { model, inputTokens: Math.round(inTok), outputTokens, usd: +((inTok * p.in + outputTokens * p.out) / 1e6).toFixed(3) };
+}
+
+// ---------------- 블로그 분석 ----------------
+const BLOG_SCHEMA = obj({
+  title: SN,
+  category: en(['restaurant', 'cafe', 'hotel', 'travel', 'product', 'other']),
+  categoryLabel: S,
+  placeName: SN,
+  region: SN,
+  address: SN,
+  visitPurpose: SN,
+  menus: arr(obj({ name: S, price: SN, note: SN })),
+  features: arr(S),
+  interior: SN,
+  tasteImpressions: arr(S),
+  pros: arr(S),
+  cons: arr(S),
+  recommendedFor: arr(S),
+  conclusion: SN,
+  keywords: arr(S),
+  sponsorship: obj({ status: en(['sponsored', 'self_paid', 'unknown']), evidence: SN }),
+  highlights: arr(S),
+  evidence: arr(S),
+  musicMood: arr(S),
+});
+
+export async function aiAnalyzeBlog(raw) {
+  const body = [
+    `제목: ${raw.title || '(없음)'}`,
+    raw.category ? `블로그 카테고리: ${raw.category}` : '',
+    raw.date ? `작성일: ${raw.date}` : '',
+    raw.places?.length ? `지도 정보: ${raw.places.map((p) => `${p.name} / ${p.address}`).join('; ')}` : '',
+    raw.tags?.length ? `태그: ${raw.tags.join(', ')}` : '',
+    '본문:',
+    raw.text.slice(0, 60000),
+  ].filter(Boolean).join('\n');
+  const { data, cost } = await callJson({
+    purpose: 'blog-analysis',
+    system: TRUTH_RULES,
+    schema: BLOG_SCHEMA,
+    content: `아래 네이버 블로그 포스팅을 분석해 숏폼 영상 제작에 필요한 정보를 추출해 주세요.
+- category: 맛집=restaurant, 카페=cafe, 호텔/숙소=hotel, 여행=travel, 제품 리뷰=product
+- menus: 본문에 나온 메뉴와 가격만 (가격이 없으면 null)
+- tasteImpressions/pros/cons: 블로거가 실제로 쓴 감상을 짧게 요약 (원문 의미 유지)
+- sponsorship: 협찬·광고·원고료·제공 문구가 있으면 sponsored, '내돈내산' 등 직접 결제 언급이 있으면 self_paid, 판단 불가하면 unknown. evidence에 근거 문장 인용
+- highlights: 숏폼 영상에서 강조하면 좋을 핵심 포인트 3~6개 (본문 근거가 있는 것만)
+- evidence: 위 판단의 근거가 된 본문 문장 원문 인용 3~8개
+- musicMood: 어울리는 배경음악 분위기 키워드 2~4개
+- keywords: 핵심 키워드 6~12개
+
+${body}`,
+  });
+  return { ...data, analyzedBy: 'claude', aiCostUsd: +cost.toFixed(4), notes: [] };
+}
+
+// ---------------- 스크린샷 → 본문 텍스트 ----------------
+export async function aiOcrScreenshots(files) {
+  const content = [];
+  for (const f of files.slice(0, 12)) {
+    const buf = await analysisJpeg(f, 1568);
+    content.push({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: buf.toString('base64') } });
+  }
+  content.push({ type: 'text', text: '위 이미지는 네이버 블로그 포스팅 화면 캡처입니다. 화면에 보이는 블로그 제목과 본문 글자를 순서대로 그대로 옮겨 적어 주세요. 메뉴·버튼·광고 등 본문이 아닌 요소는 제외하고, 보이지 않는 내용은 추측하지 마세요.' });
+  const { data } = await callJson({
+    purpose: 'screenshot-ocr',
+    system: '당신은 정확한 한국어 OCR 도우미입니다. 보이는 글자만 옮겨 적습니다.',
+    schema: obj({ title: SN, text: S, unreadableParts: B }),
+    content,
+    effort: 'low',
+  });
+  return data;
+}
+
+// ---------------- 사진 분석 ----------------
+const IMAGE_SCHEMA = obj({
+  results: arr(obj({
+    id: S,
+    category: S,
+    subject: S,
+    description: S,
+    relevance: N,
+    appeal: N,
+    hookScore: N,
+    verticalScore: N,
+    sharpnessNote: SN,
+    composition: S,
+    brightness: en(['dark', 'normal', 'bright']),
+    colorTone: S,
+    captionSpace: en(['top', 'middle', 'bottom']),
+    focusX: N,
+    focusY: N,
+    matchedBlogPoint: SN,
+  })),
+});
+
+export async function aiAnalyzeImages(items, blog, categories) {
+  // items: [{id, file, orientation}]
+  const results = [];
+  for (let i = 0; i < items.length; i += 10) {
+    const batch = items.slice(i, i + 10);
+    const content = [];
+    for (const it of batch) {
+      const buf = await analysisJpeg(it.file, 1024);
+      content.push({ type: 'text', text: `사진 ID: ${it.id} (${it.kind === 'video' ? '동영상의 대표 프레임' : '사진'}, ${it.orientation})` });
+      content.push({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: buf.toString('base64') } });
+    }
+    content.push({
+      type: 'text',
+      text: `블로그 요약: ${blog.placeName || ''} / ${blog.categoryLabel || ''} / 주요 메뉴: ${(blog.menus || []).map((m) => m.name).join(', ')} / 강조점: ${(blog.highlights || []).join(' · ')}
+
+각 사진을 분석해 주세요.
+- category: 다음 중 하나 → ${categories.join(', ')}
+- subject: 주요 피사체 (짧게)
+- description: 사진에 실제로 보이는 것만 한 문장
+- relevance: 블로그 내용과의 관련성 0~1
+- appeal: 시각적 매력도 0~1 (선명도·구도·색감·식욕/분위기 자극 종합)
+- hookScore: 영상 첫 장면(후킹)으로 쓰기 좋은 정도 0~1
+- verticalScore: 9:16 세로 영상에 크롭해 넣었을 때 적합도 0~1
+- composition: 구도 설명 (짧게)
+- captionSpace: 자막을 올려도 주요 피사체를 가리지 않는 위치
+- focusX, focusY: 주요 피사체 중심 좌표 (이미지 너비·높이 대비 0~1)
+- matchedBlogPoint: 이 사진과 연결되는 블로그 내용 (없으면 null)`,
+    });
+    const { data } = await callJson({ purpose: 'image-analysis', system: TRUTH_RULES, schema: IMAGE_SCHEMA, content, effort: 'low' });
+    results.push(...data.results);
+  }
+  return results;
+}
+
+// ---------------- 영상 기획 (콘셉트·후킹·스토리보드·자막) ----------------
+const PLAN_SCHEMA = obj({
+  styleId: en(['emotional', 'trendy', 'premium', 'cute', 'cinematic', 'info', 'vlog']),
+  styleReason: S,
+  concept: S,
+  hooks: arr(obj({ text: S, reason: S, basis: S })),
+  chosenHook: I,
+  scenes: arr(obj({
+    mediaId: S,
+    purpose: S,
+    label: S,
+    captionLines: arr(S),
+    highlight: arr(S),
+    motion: en(['zoomIn', 'zoomOut', 'panLeft', 'panRight', 'panUp', 'panDown', 'kenBurns', 'focusZoom', 'subtle']),
+    weight: N,
+    sfx: en(['none', 'whoosh', 'pop', 'shutter', 'ding', 'sparkle', 'swish']),
+    narration: SN,
+    isHighlight: B,
+  })),
+  infoCard: arr(S),
+  endingLines: arr(S),
+  musicCategories: arr(S),
+  unusedReason: S,
+});
+
+export async function aiPlanVideo({ blog, media, settings, styleHint, learnedStyle, narration }) {
+  const mediaList = media.map((m) => ({
+    id: m.id,
+    kind: m.kind,
+    category: m.manualCategory || m.ai?.category || m.ruleCategory,
+    subject: m.ai?.subject || null,
+    description: m.ai?.description || null,
+    appeal: +(m.ai?.appeal ?? m.metrics?.appeal ?? 0.5).toFixed(2),
+    hookScore: +(m.ai?.hookScore ?? m.metrics?.hookScore ?? 0.5).toFixed(2),
+    orientation: m.orientation,
+    duration: m.duration || null,
+    quality: [m.flags?.blurry && '흐림', m.flags?.motionBlur && '흔들림', m.flags?.lowRes && '저화질', m.flags?.similarGroup && !m.flags?.bestInGroup && '유사사진 중 차선'].filter(Boolean).join(',') || '양호',
+  }));
+  const targetSec = settings.duration;
+  const sceneCount = Math.max(4, Math.min(16, Math.round(targetSec / (settings.style === 'trendy' ? 1.6 : 2.6))));
+  const { data, cost } = await callJson({
+    purpose: 'video-plan',
+    system: TRUTH_RULES,
+    schema: PLAN_SCHEMA,
+    content: `블로그 분석 결과와 사진 목록으로 ${targetSec}초 세로 숏폼(${settings.platformLabel}) 영상을 기획해 주세요.
+
+[블로그 분석]
+${JSON.stringify(blog, null, 1).slice(0, 12000)}
+
+[사진·영상 목록]
+${JSON.stringify(mediaList)}
+
+[요청 조건]
+- 영상 스타일: ${styleHint === 'auto' ? 'AI 자동 추천 (블로그 카테고리와 사진 분위기로 결정)' : styleHint}
+- 영상 분위기: ${settings.mood || '자동'}
+- 장면 수: 약 ${sceneCount}개 (사진이 부족하면 줄이고, 같은 사진은 최대 1번만 사용)
+${learnedStyle ? `- 사용자가 승인한 편집 스타일 규칙: ${JSON.stringify(learnedStyle)}` : ''}
+${narration ? '- AI 내레이션 사용: 각 장면 narration에 1문장(15자~30자)의 자연스러운 구어체 문장. 블로그 내용 기반.' : '- 내레이션 미사용: narration은 모두 null'}
+
+[작성 규칙]
+1. hooks: 첫 1~3초용 후킹 문구 후보 5개 (각 8~18자). 블로그의 실제 특징·경험 기반. basis에 근거. chosenHook은 가장 적합한 후보의 인덱스(0~4).
+2. scenes: 시청자의 관심을 끄는 순서로 재구성 (블로그 순서를 그대로 따르지 말 것). 첫 장면은 hookScore가 높은 가장 매력적인 사진 + 선택된 후킹 문구를 captionLines로.
+3. 품질이 '흐림·흔들림·저화질'이거나 유사 사진 중 차선인 것은 가급적 제외. 모든 사진을 쓸 필요 없음.
+4. captionLines: 1~2줄, 줄당 8~16자. 한 장면에 핵심 하나만. 사진 내용과 일치. 같은 표현 반복 금지. 블로그에 없는 맛·서비스 평가 금지.
+5. highlight: 자막 중 강조할 핵심 단어 0~2개 (captionLines에 실제 포함된 단어).
+6. motion: 음식은 focusZoom/zoomIn 위주, 넓은 인테리어·가로 사진은 panLeft/panRight, 모든 장면에 같은 효과 반복 금지.
+7. weight: 장면 상대 길이 (0.7~1.6). 대표 메뉴·핵심 장면은 크게.
+8. isHighlight: 음악 후렴 구간에 배치하면 좋을 가장 매력적인 장면 1~2개만 true.
+9. sfx: 꼭 필요한 장면에만 (전체 장면의 1/3 이하), 나머지는 none.
+10. label: 파일명에 쓸 2~6자 한글 장면 이름 (예: 후킹장면, 매장외관, 대표메뉴, 마무리).
+11. infoCard: 마지막에 보여줄 매장 정보 1~3줄 (매장명·지역·대표 메뉴/가격 등 블로그에 있는 정보만, 없으면 빈 배열).
+12. endingLines: 마무리 자막 1~2줄 (추천 대상 또는 총평 기반).
+13. musicCategories: 다음 중 어울리는 순서로 2~4개 → 감성적인 피아노, 잔잔한 재즈, 세련된 라운지 음악, 트렌디한 팝 스타일, 경쾌한 어쿠스틱, 귀엽고 발랄한 음악, 시네마틱 음악, 여행 브이로그 음악, 고급스러운 클래식 스타일, 리듬감 있는 숏폼 음악, 로파이 음악
+14. unusedReason: 사용하지 않은 사진들을 뺀 이유 요약.`,
+  });
+  // 안전장치: 존재하지 않는 미디어 ID 제거, 과장 표현 필터
+  const ids = new Set(media.map((m) => m.id));
+  data.scenes = data.scenes.filter((s) => ids.has(s.mediaId));
+  data.hooks = data.hooks.filter((h) => !containsBanned(h.text));
+  if (data.chosenHook >= data.hooks.length) data.chosenHook = 0;
+  data.aiCostUsd = +cost.toFixed(4);
+  return data;
+}
+
+// ---------------- 장면 하나만 재생성 ----------------
+export async function aiRegenerateScene({ blog, scene, media, neighbors, instruction }) {
+  const { data } = await callJson({
+    purpose: 'scene-regenerate',
+    system: TRUTH_RULES,
+    schema: obj({ options: arr(obj({ captionLines: arr(S), highlight: arr(S), narration: SN, why: S })) }),
+    effort: 'low',
+    content: `숏폼 영상의 한 장면 자막을 다시 써 주세요. 대안 3개.
+블로그: ${JSON.stringify({ placeName: blog.placeName, region: blog.region, menus: blog.menus, tasteImpressions: blog.tasteImpressions, pros: blog.pros, features: blog.features, recommendedFor: blog.recommendedFor })}
+이 장면 사진: ${media?.ai?.description || media?.manualCategory || media?.ai?.category || '정보 없음'}
+현재 자막: ${(scene.captionLines || []).join(' / ')}
+장면 목적: ${scene.purpose}
+앞뒤 장면 자막(중복 피하기): ${neighbors.join(' | ')}
+${instruction ? `사용자 요청: ${instruction}` : ''}
+규칙: 1~2줄, 줄당 8~16자, 블로그 근거만, 앞뒤와 다른 표현.`,
+  });
+  return data.options.filter((o) => !o.captionLines.some(containsBanned));
+}
+
+// ---------------- 플랫폼별 게시글 ----------------
+const POST_SCHEMA = obj({
+  naverclip: obj({ title: S, description: S, placeName: SN, region: SN, placeTag: SN, hashtags: arr(S), disclosure: SN }),
+  reels: obj({ hook: S, body: S, keyPoints: arr(S), location: SN, saveCta: S, hashtags: arr(S), disclosure: SN }),
+  shorts: obj({ titles: arr(S), description: S, hashtags: arr(S), keywords: arr(S) }),
+});
+
+export async function aiGeneratePosts({ blog, plan }) {
+  const { data } = await callJson({
+    purpose: 'posts',
+    system: TRUTH_RULES,
+    schema: POST_SCHEMA,
+    effort: 'low',
+    content: `완성된 숏폼 영상에 붙일 플랫폼별 게시글을 작성해 주세요.
+블로그 분석: ${JSON.stringify(blog).slice(0, 10000)}
+영상 후킹 문구: ${plan?.hookText || ''}
+
+규칙:
+- 블로그에 있는 내용만. 확인되지 않은 정보(영업시간, 주차, 웨이팅 등) 추가 금지.
+- 해시태그는 블로그 내용과 관련된 것만 (# 없이 단어만). 인기 해시태그라고 단정하지 말 것.
+- disclosure: 협찬(sponsored)이면 플랫폼 관례에 맞는 광고 표시 문구(예: "업체로부터 제품/서비스를 제공받아 작성했어요 #광고"), 직접 결제면 null, 판단 불가면 "협찬 여부 확인 필요".
+- naverclip: 제목(30자 이내), 설명(3~5문장), 장소 태그용 정보.
+- reels: 첫 문장 후킹, 자연스러운 방문 후기(3~5문장), 핵심 메뉴·특징, 위치, 저장 유도 문구(자연스럽게), 해시태그 8~15개.
+- shorts: 제목 후보 3개(40자 이내), 설명, 해시태그 3~6개, 검색 키워드 5~10개.`,
+  });
+  return { ...data, generatedBy: 'claude' };
+}
+
+// ---------------- 참고 영상 스타일 분석 ----------------
+export async function aiAnalyzeReferenceFrames(frameFiles, metrics) {
+  const content = [];
+  for (const f of frameFiles.slice(0, 8)) {
+    const buf = await analysisJpeg(f, 768);
+    content.push({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: buf.toString('base64') } });
+  }
+  content.push({ type: 'text', text: `위 이미지는 사용자가 예전에 만든 숏폼 영상에서 시간 순서대로 뽑은 프레임입니다. 측정값: ${JSON.stringify(metrics)}
+자막 스타일을 분석해 주세요. 보이지 않으면 null.` });
+  const { data } = await callJson({
+    purpose: 'style-learning',
+    system: '당신은 숏폼 영상 편집 스타일을 분석하는 전문가입니다. 프레임에 보이는 것만 근거로 답합니다.',
+    effort: 'low',
+    schema: obj({
+      subtitlePosition: en(['top', 'middle', 'bottom', 'unknown']),
+      subtitleSizeRatio: { type: ['number', 'null'] },
+      fontType: en(['gothic_bold', 'gothic', 'serif', 'handwriting', 'rounded', 'unknown']),
+      textColor: SN,
+      hasBackgroundBox: B,
+      hasOutline: B,
+      hookStyle: SN,
+      endingStyle: SN,
+      colorMood: S,
+      summary: S,
+    }),
+    content,
+  });
+  return data;
+}
+
+export function readFileB64(file) {
+  return fs.readFileSync(file).toString('base64');
+}

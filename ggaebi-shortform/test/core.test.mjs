@@ -1,0 +1,130 @@
+// 핵심 로직 단위 테스트 (npm test)
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+
+process.env.GGAEBI_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'ggaebi-test-'));
+
+const { layoutScenes, viewportAt, frameStateAt, MOTIONS, captionLayout, splitHighlights } = await import('../shared/timeline.js');
+const { parseNaverHtml, parseNaverUrl, fromPastedText } = await import('../server/lib/blog.js');
+const { extractMenus, ruleHooks, ruleAnalyzeBlog, wrapCaption, containsBanned } = await import('../server/lib/ruleAnalysis.js');
+const { buildSrt, buildAss } = await import('../server/lib/subtitles.js');
+const { analyzeSamples } = await import('../server/lib/music/beats.js');
+const { SUBTITLE_STYLES } = await import('../server/lib/styles.js');
+const { generatePostsRules } = await import('../server/lib/posts.js');
+
+const fixtureHtml = fs.readFileSync(new URL('./fixtures/sample-blog.html', import.meta.url), 'utf8');
+
+test('장면 배치: 전환이 있어도 전체 길이는 장면 길이의 합', () => {
+  const scenes = [
+    { id: 'a', duration: 2, transitionOut: { type: 'fade', duration: 0.5 } },
+    { id: 'b', duration: 3, transitionOut: { type: 'cut', duration: 0 } },
+    { id: 'c', duration: 2.5, transitionOut: { type: 'slideleft', duration: 0.4 } },
+  ];
+  const l = layoutScenes(scenes);
+  assert.equal(l.total, 7.5);
+  assert.equal(l.items[1].start, 2);
+  assert.equal(l.items[1].leadIn, 0.25);
+  assert.equal(l.items[0].tail, 0.25);
+  assert.equal(l.items[2].tail, 0); // 마지막 장면은 뒤 전환 없음
+  const st = frameStateAt(scenes, l, 2.0);
+  assert.equal(st.a, 0);
+  assert.equal(st.b, 1);
+  assert.ok(Math.abs(st.progress - 0.5) < 1e-9);
+});
+
+test('움직임: 모든 효과·사진 비율에서 뷰포트가 사진 밖으로 나가지 않음 (왜곡·빈 화면 없음)', () => {
+  for (const type of Object.keys(MOTIONS)) {
+    for (const aspect of [0.5625, 0.75, 1, 1.333, 1.777, 2.2]) {
+      for (const focus of [{ x: 0, y: 0 }, { x: 0.5, y: 0.5 }, { x: 1, y: 1 }]) {
+        for (const p of [0, 0.25, 0.5, 0.75, 1]) {
+          const v = viewportAt({ type, intensity: 1.5 }, aspect, focus, p);
+          assert.ok(v.x >= -1e-9 && v.y >= -1e-9, `${type} ${aspect} ${p} x/y`);
+          assert.ok(v.x + v.w <= 1 + 1e-9 && v.y + v.h <= 1 + 1e-9, `${type} ${aspect} ${p} right/bottom`);
+          // 9:16 비율 유지 (늘리거나 찌그러뜨리지 않음)
+          const ratio = (v.w * aspect) / v.h;
+          assert.ok(Math.abs(ratio - 9 / 16) < 1e-6, `${type} ratio ${ratio}`);
+        }
+      }
+    }
+  }
+});
+
+test('네이버 SmartEditor 본문 파싱', () => {
+  const r = parseNaverHtml(fixtureHtml);
+  assert.match(r.title, /테스트식당/);
+  assert.equal(r.category, '맛집 기록');
+  assert.ok(r.paragraphs.length >= 8);
+  assert.equal(r.places[0].name, '테스트식당 성수점');
+  assert.deepEqual(r.tags, ['성수맛집', '기념일레스토랑']);
+});
+
+test('네이버 URL 형식 정규화', async () => {
+  assert.deepEqual((await parseNaverUrl('https://blog.naver.com/ggaeb_ee/224498291441')).logNo, '224498291441');
+  assert.equal((await parseNaverUrl('blog.naver.com/PostView.naver?blogId=abc&logNo=123')).blogId, 'abc');
+  assert.equal((await parseNaverUrl('https://m.blog.naver.com/abc/999')).logNo, '999');
+  await assert.rejects(parseNaverUrl('https://tistory.com/abc'), /네이버 블로그/);
+});
+
+test('붙여넣은 본문: 짧은 카테고리 줄 대신 제목 줄을 사용', () => {
+  const r = fromPastedText('맛집 기록\n[성수] 테스트식당 솔직 후기\n본문 내용이 여기에 있어요. 아주 맛있었어요.');
+  assert.equal(r.title, '[성수] 테스트식당 솔직 후기');
+});
+
+test('규칙 기반 분석: 메뉴·가격, 협찬 여부, 과장 표현 금지', () => {
+  const menus = extractMenus('대표 메뉴인 트러플 크림 파스타 24,000원, 한우 채끝 스테이크 49,000원을 주문했어요.');
+  assert.deepEqual(menus.map((m) => m.name), ['트러플 크림 파스타', '한우 채끝 스테이크']);
+  const b = ruleAnalyzeBlog(parseNaverHtml(fixtureHtml));
+  assert.equal(b.sponsorship.status, 'self_paid');
+  assert.equal(b.region, '성수');
+  assert.ok(b.recommendedFor.includes('기념일'));
+  const hooks = ruleHooks(b);
+  assert.equal(hooks.length, 5);
+  for (const h of hooks) assert.ok(!containsBanned(h.text) && h.text.length <= 20, h.text);
+  assert.ok(containsBanned('역대급 맛집'));
+});
+
+test('자막 줄바꿈: 2줄 이하, 균형 있게', () => {
+  assert.deepEqual(wrapCaption('기념일이나 데이트로 방문하기 좋은 곳으로 추천해요'), ['기념일이나 데이트로 방문하기', '좋은 곳으로 추천해요']);
+  assert.deepEqual(wrapCaption('짧은 자막'), ['짧은 자막']);
+  assert.deepEqual(splitHighlights('트러플 크림 파스타', ['트러플']), [{ text: '트러플', hl: true }, { text: ' 크림 파스타', hl: false }]);
+});
+
+test('SRT/ASS 생성', () => {
+  const tl = {
+    platform: 'reels', subtitlesEnabled: true, subtitleStyle: SUBTITLE_STYLES.white,
+    captions: [{ id: 'c1', lines: ['첫 줄', '둘째 줄'], highlight: ['첫'], start: 0, end: 2.5, position: 'bottom', isHook: true }, { id: 'c2', lines: ['다음'], start: 61.2, end: 63.04, position: 'top' }],
+    texts: [{ id: 't', lines: ['정보'], start: 1, end: 2, position: 'top', size: 50 }],
+  };
+  const srt = buildSrt(tl);
+  assert.match(srt, /^1\n00:00:00,000 --> 00:00:02,500\n첫 줄\n둘째 줄\n/);
+  assert.match(srt, /00:01:01,200 --> 00:01:03,040/);
+  const ass = buildAss(tl);
+  assert.match(ass, /PlayResX: 1080/);
+  assert.match(ass, /PlayResY: 1920/);
+  assert.match(ass, /\\fnPretendard Bold/);
+  assert.ok(ass.includes('Dialogue: 2,'));
+  const lay = captionLayout(tl.captions[0], SUBTITLE_STYLES.white, 'reels');
+  assert.ok(lay.centers[1] < 1920 - 480, '하단 자막이 릴스 UI 영역을 피함');
+});
+
+test('비트 분석: 120 BPM 클릭 트랙', () => {
+  const sr = 22050;
+  const x = new Float32Array(sr * 20);
+  for (let b = 0; b < 40; b++) {
+    const s = Math.round(b * 0.5 * sr);
+    for (let i = 0; i < 400 && s + i < x.length; i++) x[s + i] = Math.sin(i * 0.3) * Math.exp(-i / 80);
+  }
+  const r = analyzeSamples(x, sr);
+  assert.ok(Math.abs(r.bpm - 120) < 3 || Math.abs(r.bpm - 60) < 2, `bpm ${r.bpm}`);
+  assert.ok(r.beats.length >= 15);
+});
+
+test('규칙 기반 게시글: 블로그 정보만 사용, 광고 표시', () => {
+  const p = generatePostsRules({ placeName: '테스트식당', region: '서울 성수', menus: [{ name: '파스타', price: '24,000원' }], keywords: ['성수맛집'], sponsorship: { status: 'sponsored' } }, '성수 맛집 찾는다면');
+  assert.match(p.reels.disclosure, /광고/);
+  assert.ok(p.reels.hashtags.includes('테스트식당'));
+  assert.match(p.note, /검색량/);
+});

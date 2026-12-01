@@ -1,0 +1,54 @@
+// 실제 영상 제작 전 과정 점검 (npm run test:e2e)
+// 테스트용 합성 사진·동영상 + 샘플 블로그 HTML로: 분석 → 기획 → MP4 렌더링 → 캡컷 ZIP 생성까지 실행하고 결과 파일을 검사한다.
+// ※ 샘플 데이터이며 실제 블로그·사진 분석 결과가 아님
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { execFileSync } from 'node:child_process';
+
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ggaebi-e2e-'));
+process.env.GGAEBI_DATA_DIR = dataDir;
+const fixDir = path.join(dataDir, 'fixtures');
+
+const { FFMPEG, ffprobe } = await import('../server/lib/ffmpeg.js');
+if (!FFMPEG) { console.error('FFmpeg 없음'); process.exit(1); }
+process.env.PATH = `${path.dirname(FFMPEG.path)}${path.delimiter}${process.env.PATH}`;
+execFileSync(process.execPath, [path.join(path.dirname(new URL(import.meta.url).pathname), 'fixtures', 'make-fixtures.mjs'), fixDir], { stdio: 'inherit', env: { ...process.env, FFMPEG_BIN: FFMPEG.path } });
+
+const { parseNaverHtml } = await import('../server/lib/blog.js');
+const { createProject, projectDir, saveProject } = await import('../server/lib/store.js');
+const { ingestFile } = await import('../server/lib/media.js');
+const { analyzeBlogStep, analyzeMediaStep, planStep, renderStep, postsStep } = await import('../server/lib/pipeline.js');
+const { ensureBuiltinLibrary } = await import('../server/lib/music/library.js');
+const { buildCapcutPackage } = await import('../server/lib/exporter.js');
+
+const ok = (cond, msg) => { console.log(`${cond ? '✅' : '❌'} ${msg}`); if (!cond) process.exitCode = 1; };
+const t0 = Date.now();
+console.log('🎵 내장 음악 준비 (처음 1회 1~2분)…');
+await ensureBuiltinLibrary();
+
+const p = createProject({ duration: 20, platform: 'reels' });
+p.blogRaw = parseNaverHtml(fs.readFileSync(new URL('./fixtures/sample-blog.html', import.meta.url), 'utf8'));
+for (const f of fs.readdirSync(fixDir)) p.media.push(await ingestFile(path.join(fixDir, f), f, projectDir(p.id)));
+ok(p.media.length === 9, `사진·동영상 업로드 ${p.media.length}개 (HEIC 외 JPG/PNG/WEBP/MOV)`);
+await analyzeBlogStep(p);
+ok(!!p.blog.placeName && p.blog.menus.length >= 3, `블로그 분석 (${p.blog.analyzedBy}): ${p.blog.placeName}, 메뉴 ${p.blog.menus.length}개`);
+await analyzeMediaStep(p);
+ok(p.media.find((m) => m.originalName === 'blurry.jpg').flags.blurry, '흐린 사진 감지');
+ok(p.media.find((m) => m.originalName === 'lowres.jpg').flags.lowRes, '저화질 사진 감지');
+await planStep(p);
+ok(p.timeline.scenes.length >= 4, `스토리보드 ${p.timeline.scenes.length}장면, 후킹 후보 ${p.plan.hooks.length}개`);
+ok(Math.abs(p.timeline.total - 20) < 0.01, `영상 길이 ${p.timeline.total}초`);
+ok(!p.timeline.scenes.some((s) => p.media.find((m) => m.id === s.mediaId).flags.blurry), '흐린 사진은 장면에서 제외');
+saveProject(p);
+const { rec } = await renderStep(p, 'full');
+const out = path.join(projectDir(p.id), rec.file);
+const info = ffprobe(out);
+ok(info.width === 1080 && info.height === 1920 && info.videoCodec === 'h264' && info.audioCodec === 'aac' && Math.abs(info.duration - 20) < 0.1, `MP4 렌더링 ${info.width}x${info.height} ${info.videoCodec}/${info.audioCodec} ${info.duration}s`);
+p.renders.push(rec);
+const pkg = await buildCapcutPackage(p);
+ok(pkg.files.some((f) => /^02_장면클립\/01_/.test(f)) && pkg.files.includes('05_자막/subtitles.srt') && pkg.files.includes('timeline.json') && pkg.files.includes('04_오디오/background_music.mp3'), `캡컷 ZIP ${pkg.name} (${(pkg.size / 1e6).toFixed(1)}MB, 파일 ${pkg.files.length}개)`);
+await postsStep(p);
+ok(!!p.posts?.reels?.hook, `게시글 생성 (${p.posts.generatedBy})`);
+saveProject(p);
+console.log(`\n완성 영상: ${out}\nZIP: ${path.join(projectDir(p.id), pkg.file)}\n총 ${(Date.now() - t0) / 1000}초`);

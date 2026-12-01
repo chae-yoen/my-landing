@@ -1,0 +1,460 @@
+// 스토리보드 → 편집 타임라인 변환
+// - 장면 길이를 영상 길이에 맞게 배분하고 음악 비트에 맞춰 컷 지점을 정렬
+// - 후렴(가장 에너지가 높은 구간)에 하이라이트 장면이 오도록 음악 시작 위치 조정
+// - 사진 방향·피사체 위치에 맞는 움직임/크롭 방식, 자막 위치(여백 분석), 효과음 배치
+import crypto from 'node:crypto';
+import { VIDEO_STYLES, SUBTITLE_STYLES, COLOR_PRESETS, subtitleStyleById, PLATFORMS, activeLearnedStyle } from './styles.js';
+import { applyLearnedRules } from './styleLearn.js';
+import { getTrack, recommendTracks } from './music/library.js';
+import { ruleHooks, shortenForCaption, wrapCaption, containsBanned } from './ruleAnalysis.js';
+import { qualityScore, categorySetFor } from './media.js';
+
+const uid = (p) => `${p}_${crypto.randomBytes(4).toString('hex')}`;
+
+const PURPOSE_BY_CATEGORY = {
+  '매장 외관': '매장 소개', 간판: '매장 소개', 입구: '매장 소개', '카페 외관': '매장 소개', '간판·입구': '매장 소개', '호텔 외관': '장소 소개',
+  인테리어: '분위기 소개', '테이블 및 좌석': '분위기 소개', '프라이빗 룸': '분위기 소개', '좌석·창가 뷰': '분위기 소개', 로비: '분위기 소개', '객실 전경': '공간 소개',
+  메뉴판: '메뉴 정보', '기본 상차림': '상차림 소개', '메인 메뉴': '대표 메뉴', '시그니처 음료': '대표 메뉴', '음식 클로즈업': '음식 디테일', '음료 클로즈업': '음료 디테일',
+  '사이드 메뉴': '추가 메뉴', 음료: '음료', 디저트: '디저트', 커피: '음료', 베이커리: '디저트', '조리 과정': '조리 장면', '창밖 뷰': '뷰 소개',
+};
+
+const LABEL_BY_CATEGORY = {
+  '매장 외관': '매장외관', 간판: '간판', 입구: '입구', 인테리어: '인테리어', '테이블 및 좌석': '좌석', '프라이빗 룸': '프라이빗룸', 메뉴판: '메뉴판',
+  '기본 상차림': '상차림', '메인 메뉴': '대표메뉴', '사이드 메뉴': '사이드메뉴', '음식 클로즈업': '음식클로즈업', '조리 과정': '조리과정', 음료: '음료', 디저트: '디저트',
+};
+
+const ORDER = {
+  restaurant: ['매장 외관', '간판', '입구', '인테리어', '프라이빗 룸', '테이블 및 좌석', '메뉴판', '기본 상차림', '메인 메뉴', '음식 클로즈업', '조리 과정', '사이드 메뉴', '음료', '디저트', '기타 시설'],
+  cafe: ['카페 외관', '간판·입구', '인테리어', '좌석·창가 뷰', '메뉴판', '시그니처 음료', '음료 클로즈업', '커피', '디저트', '베이커리', '소품·포토존', '기타'],
+  hotel: ['호텔 외관', '로비', '객실 전경', '침구·침대', '창밖 뷰', '욕실·어메니티', '수영장·부대시설', '라운지·바', '조식·다이닝', '기타'],
+  travel: ['랜드마크·풍경', '거리·골목', '액티비티', '현지 음식', '숙소', '야경', '이동·교통', '기타'],
+  product: ['패키지·박스', '제품 전체', '구성품', '디테일 클로즈업', '사용 장면', '착용·적용 샷', '비교 사진', '기타'],
+};
+
+export function mediaCategory(m) {
+  return m.manualCategory || m.ai?.category || m.ruleCategory || '기타';
+}
+
+export function resolveDuration(setting, media, styleId) {
+  if (setting === 'auto' || !setting) {
+    const good = media.filter((m) => !m.excluded && !(m.flags?.exactDuplicateOf) && !(m.flags?.similarGroup && !m.flags?.bestInGroup) && !m.flags?.blurry).length;
+    const st = VIDEO_STYLES[styleId] || VIDEO_STYLES.emotional;
+    const guess = Math.round((Math.max(4, good) * st.avgScene + 2) / 5) * 5;
+    return Math.max(15, Math.min(45, guess));
+  }
+  return Math.max(5, Math.min(180, Number(setting) || 30));
+}
+
+/** AI가 없을 때 사용하는 규칙 기반 기획 */
+export function rulePlan(project, styleId, totalSec) {
+  const blog = project.blog;
+  const st = VIDEO_STYLES[styleId] || VIDEO_STYLES.emotional;
+  const usable = project.media.filter((m) => !m.excluded && !m.flags?.exactDuplicateOf && !(m.flags?.similarGroup && !m.flags?.bestInGroup));
+  const ranked = usable.slice().sort((a, b) => qualityScore(b) - qualityScore(a));
+  const want = Math.max(3, Math.min(ranked.length, Math.round(totalSec / st.avgScene)));
+  const chosen = ranked.filter((m) => !m.flags?.blurry || ranked.length <= want).slice(0, want);
+  const order = ORDER[blog.category] || ORDER.restaurant;
+  const hookMedia = chosen.slice().sort((a, b) => (b.ai?.hookScore ?? b.metrics?.hookScore ?? 0) - (a.ai?.hookScore ?? a.metrics?.hookScore ?? 0))[0];
+  const rest = chosen.filter((m) => m !== hookMedia).sort((a, b) => {
+    const ia = order.indexOf(mediaCategory(a)), ib = order.indexOf(mediaCategory(b));
+    return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+  });
+  const hooks = ruleHooks(blog);
+  const tastes = [...(blog.tasteImpressions || [])];
+  const pros = [...(blog.pros || []), ...(blog.features || [])];
+  const menus = [...(blog.menus || [])];
+  const used = new Set();
+  const take = (list) => {
+    while (list.length) {
+      const s = shortenForCaption(list.shift());
+      if (s && s.length >= 4 && !used.has(s) && !containsBanned(s)) { used.add(s); return s; }
+    }
+    return null;
+  };
+  const scenes = [];
+  if (hookMedia) scenes.push({ mediaId: hookMedia.id, purpose: '후킹', label: '후킹장면', captionLines: wrapCaption(hooks[0]?.text || blog.placeName || ''), highlight: [], motion: 'focusZoom', weight: 1.1, sfx: 'none', narration: null, isHighlight: false });
+  let introDone = false;
+  rest.forEach((m, i) => {
+    const cat = mediaCategory(m);
+    const purpose = PURPOSE_BY_CATEGORY[cat] || '장면';
+    let caption = null;
+    let highlight = [];
+    if (!introDone && /매장 소개|장소 소개|분위기 소개|공간 소개/.test(purpose)) {
+      caption = [blog.placeName, blog.region].filter(Boolean).join('\n') || null;
+      introDone = !!caption;
+      if (blog.placeName) highlight = [blog.placeName];
+    } else if (/대표 메뉴|메뉴 정보|추가 메뉴|디저트|음료/.test(purpose) && menus.length) {
+      const mm = menus.shift();
+      caption = [mm.name, mm.price].filter(Boolean).join('\n');
+      highlight = [mm.name];
+    } else if (/디테일|대표 메뉴|조리/.test(purpose)) {
+      caption = take(tastes) || take(pros);
+    } else if (/분위기|공간|뷰/.test(purpose)) {
+      caption = blog.interior ? shortenForCaption(blog.interior) : take(pros);
+    } else {
+      caption = take(pros) || take(tastes);
+    }
+    if (i === rest.length - 1) {
+      const end = blog.recommendedFor?.length ? `${blog.recommendedFor.slice(0, 2).join('·')}에 추천해요` : (blog.conclusion ? shortenForCaption(blog.conclusion) : null);
+      caption = end || caption;
+    }
+    const isMenu = /대표 메뉴|디테일/.test(purpose);
+    scenes.push({
+      mediaId: m.id,
+      purpose: i === rest.length - 1 ? '마무리' : purpose,
+      label: i === rest.length - 1 ? '마무리' : (LABEL_BY_CATEGORY[cat] || cat.replace(/[^가-힣A-Za-z0-9]/g, '').slice(0, 8) || '장면'),
+      captionLines: caption ? wrapCaption(caption) : [],
+      highlight,
+      motion: null,
+      weight: isMenu ? 1.25 : 1,
+      sfx: 'none',
+      narration: null,
+      isHighlight: isMenu && !scenes.some((s) => s.isHighlight),
+    });
+  });
+  const info = [blog.placeName, blog.region, blog.menus?.[0] ? `${blog.menus[0].name}${blog.menus[0].price ? ` ${blog.menus[0].price}` : ''}` : null].filter(Boolean);
+  return {
+    styleId,
+    concept: `${blog.placeName || '이곳'}의 핵심을 ${Math.round(totalSec)}초에 담은 ${VIDEO_STYLES[styleId]?.label || ''}`,
+    hooks,
+    chosenHook: 0,
+    scenes,
+    infoCard: info.slice(0, 3),
+    endingLines: [],
+    musicCategories: [],
+    unusedReason: '흐림·중복·유사 사진 중 차선 컷과 영상 길이에 비해 넘치는 사진은 제외했어요.',
+    generatedBy: 'rules',
+  };
+}
+
+function snapToGrid(t, grid) {
+  if (!grid.length) return t;
+  let lo = 0, hi = grid.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (grid[mid] < t) lo = mid + 1; else hi = mid;
+  }
+  const c = [grid[lo], grid[Math.max(0, lo - 1)]];
+  return Math.abs(c[0] - t) < Math.abs(c[1] - t) ? c[0] : c[1];
+}
+
+/** 장면 길이 배분 + 비트 정렬 */
+export function allocateDurations(scenes, total, style, beatGrid, mediaById) {
+  const weights = scenes.map((s) => Math.max(0.5, Math.min(2, s.weight || 1)));
+  const wsum = weights.reduce((a, b) => a + b, 0);
+  let durs = weights.map((w) => (total * w) / wsum);
+  // 동영상은 원본 길이 이상 늘릴 수 없음
+  durs = durs.map((d, i) => {
+    const m = mediaById[scenes[i].mediaId];
+    if (m?.kind === 'video') return Math.min(d, Math.max(0.8, (m.duration || d) / (scenes[i].speed || 1)));
+    return d;
+  });
+  // 경계 계산 후 비트 스냅
+  const minD = style.minScene;
+  const bounds = [];
+  let acc = 0;
+  for (let i = 0; i < durs.length - 1; i++) {
+    acc += durs[i];
+    let b = beatGrid.length ? snapToGrid(acc, beatGrid) : acc;
+    const prev = bounds.length ? bounds[bounds.length - 1] : 0;
+    if (b - prev < minD * 0.9) b = beatGrid.find((g) => g - prev >= minD * 0.9 && g > b - 1e-6) ?? acc;
+    if (b > total - minD * 0.8) b = Math.min(acc, total - minD * 0.8);
+    bounds.push(+b.toFixed(3));
+  }
+  const out = [];
+  let prev = 0;
+  for (let i = 0; i < scenes.length; i++) {
+    const end = i < bounds.length ? bounds[i] : total;
+    out.push(Math.max(0.5, +(end - prev).toFixed(3)));
+    prev = end;
+  }
+  return out;
+}
+
+/** 밝은 배경 위 테두리·박스 없는 자막은 읽기 어려우므로 자동으로 얇은 어두운 외곽선 추가 */
+function readabilityOverride(style, bgBrightness) {
+  if (bgBrightness == null) return null;
+  const weak = !style.boxEnabled && (style.outlineWidth || 0) < 2;
+  const lightText = parseInt(String(style.color || '#FFFFFF').slice(1, 3), 16) > 180;
+  if (weak && lightText && bgBrightness > 0.62) return { outlineWidth: 3, outlineColor: '#2B2B2B', shadowDepth: 2, shadowOpacity: 0.6, auto: '밝은 배경 가독성 보정' };
+  return null;
+}
+
+function colorFor(st) {
+  return { preset: st.color, ...COLOR_PRESETS[st.color] };
+}
+
+/**
+ * 기획(plan) → 타임라인
+ */
+export function buildTimeline(project, plan, opts = {}) {
+  const styleId = plan.styleId || 'emotional';
+  const learned = project.settings.useLearnedStyle === false ? null : activeLearnedStyle();
+  const st = applyLearnedRules(learned?.rules, VIDEO_STYLES[styleId] || VIDEO_STYLES.emotional, {}).vs;
+  const platform = project.settings.platform || 'all';
+  const total = opts.total || resolveDuration(project.settings.duration, project.media, styleId);
+  const mediaById = Object.fromEntries(project.media.map((m) => [m.id, m]));
+  let planScenes = plan.scenes.filter((s) => mediaById[s.mediaId]);
+  if (!planScenes.length) throw new Error('영상에 사용할 수 있는 사진이 없어요. 사진을 추가해 주세요.');
+  // 장면 수가 너무 많으면 최소 길이를 지키도록 줄임
+  const maxScenes = Math.max(1, Math.floor(total / st.minScene));
+  if (planScenes.length > maxScenes) planScenes = [planScenes[0], ...planScenes.slice(1).sort((a, b) => (b.weight || 1) - (a.weight || 1)).slice(0, maxScenes - 1)].sort((a, b) => plan.scenes.indexOf(a) - plan.scenes.indexOf(b));
+
+  // ---- 음악 ----
+  const recs = recommendTracks(styleId, { category: project.blog?.category, moods: project.blog?.musicMood || [], aiCategories: plan.musicCategories || [] });
+  const trackId = opts.trackId || project.timeline?.music?.trackId || recs[0]?.id || null;
+  const track = trackId ? getTrack(trackId) : null;
+  const chorus = track?.sections?.find((s) => s.name === 'chorus');
+
+  // 1차: 비트 없이 배분 → 하이라이트 장면 위치 → 음악 시작 위치 결정 → 비트 격자 생성 → 재배분
+  const rough = allocateDurations(planScenes, total, st, [], mediaById);
+  let hlIndex = planScenes.findIndex((s) => s.isHighlight);
+  if (hlIndex < 0) hlIndex = Math.min(planScenes.length - 1, Math.max(1, Math.floor(planScenes.length * 0.45)));
+  const hlStartRough = rough.slice(0, hlIndex).reduce((a, b) => a + b, 0);
+  let offset = 0;
+  if (track && chorus) {
+    offset = chorus.start - hlStartRough;
+    if (offset < 0 || offset + total > track.duration - 1) offset = Math.max(0, Math.min(track.duration - total - 1.5, chorus.start - hlStartRough));
+    if (offset < 0) offset = 0;
+  }
+  const beatEvery = Math.max(1, st.beatsPerCut >= 4 ? 2 : 1); // 컷 후보 간격(박 단위)
+  const grid = track?.beats ? track.beats.filter((_, i) => i % beatEvery === 0).map((b) => +(b - offset).toFixed(3)).filter((b) => b > 0.4 && b < total - 0.4) : [];
+  const durs = allocateDurations(planScenes, total, st, grid, mediaById);
+  if (track && chorus) {
+    // 하이라이트 장면 시작을 정확히 후렴 시작에 맞추기 (둘 다 비트 위에 있으므로 박자 정렬 유지)
+    const hlStart = durs.slice(0, hlIndex).reduce((a, b) => a + b, 0);
+    const o2 = chorus.start - hlStart;
+    if (o2 >= 0 && o2 + total <= track.duration - 0.5) offset = +o2.toFixed(3);
+  }
+
+  // ---- 장면 ----
+  let lastMotion = null;
+  const scenes = planScenes.map((ps, i) => {
+    const m = mediaById[ps.mediaId];
+    const landscape = m.orientation === 'landscape';
+    let motion = ps.motion || st.motions[i % st.motions.length];
+    if (motion === lastMotion) motion = st.motions[(st.motions.indexOf(motion) + 1) % st.motions.length];
+    if (landscape && !ps.motion && /인테리어|외관|전경|풍경|로비|뷰|거리/.test(mediaCategory(m))) motion = i % 2 ? 'panLeft' : 'panRight';
+    lastMotion = motion;
+    const fit = landscape ? (/pan(Left|Right)/.test(motion) ? 'pan' : 'blurFill') : 'cover';
+    const focus = m.ai?.focusX != null ? { x: m.ai.focusX, y: m.ai.focusY } : (m.metrics?.focus || { x: 0.5, y: 0.5 });
+    const tIdx = i % st.transitions.length;
+    const ttype = i === planScenes.length - 1 ? 'cut' : st.transitions[tIdx];
+    return {
+      id: uid('sc'),
+      mediaId: m.id,
+      kind: m.kind,
+      label: (ps.label || `장면${i + 1}`).replace(/[\\/:*?"<>|\s]/g, '').slice(0, 12) || `장면${i + 1}`,
+      purpose: ps.purpose || '',
+      duration: durs[i],
+      motion: { type: motion, intensity: styleId === 'premium' || styleId === 'cinematic' ? 0.8 : 1 },
+      fit,
+      focus,
+      trimIn: m.kind === 'video' ? Math.max(0, Math.min((m.duration || 0) - durs[i], (m.duration || 0) * 0.15)) : 0,
+      speed: m.kind === 'video' && (styleId === 'cinematic' || styleId === 'premium') && (m.duration || 0) >= durs[i] * 2 ? 0.5 : 1,
+      keepAudio: false,
+      transitionOut: { type: ttype, duration: ttype === 'cut' ? 0 : st.transitionDur },
+      color: null,
+      isHighlight: !!ps.isHighlight || i === hlIndex,
+      captionLines: ps.captionLines || [],
+      highlight: ps.highlight || [],
+      narration: ps.narration || null,
+      sfxHint: ps.sfx || 'none',
+    };
+  });
+  // 전환 길이가 장면보다 길지 않도록
+  scenes.forEach((s, i) => {
+    if (s.transitionOut.duration > 0) {
+      const lim = 0.45 * Math.min(s.duration, scenes[i + 1]?.duration || s.duration);
+      s.transitionOut.duration = +Math.min(s.transitionOut.duration, lim).toFixed(2);
+    }
+  });
+
+  // ---- 자막 ----
+  const subStyleId = project.settings.subtitleStyle && project.settings.subtitleStyle !== 'auto' ? project.settings.subtitleStyle : st.subtitle;
+  const subStyle = applyLearnedRules(learned?.rules, st, { ...subtitleStyleById(subStyleId) }).ss;
+  const captions = [];
+  let t = 0;
+  scenes.forEach((s, i) => {
+    const lines = (s.captionLines || []).map((l) => String(l).trim()).filter(Boolean).slice(0, 2);
+    if (lines.length) {
+      const m = mediaById[s.mediaId];
+      const space = m.ai?.captionSpace || m.metrics?.copySpace?.best || 'bottom';
+      const pos = i === 0 ? (space === 'top' ? 'top' : 'middle') : space === 'middle' ? 'middle' : space === 'top' ? 'top' : 'bottom';
+      captions.push({
+        id: uid('cap'),
+        sceneId: s.id,
+        lines,
+        highlight: (s.highlight || []).filter((w) => lines.join(' ').includes(w)),
+        start: +(t + (i === 0 ? 0 : 0.15)).toFixed(3),
+        end: +(t + s.duration - (i === scenes.length - 1 ? 0.05 : 0.12)).toFixed(3),
+        position: pos,
+        isHook: i === 0,
+        // 첫 프레임(플랫폼 썸네일)에 후킹 문구가 바로 보이도록 등장 효과 없음
+        animIn: i === 0 ? 'none' : null,
+        animOut: null,
+        styleOverride: readabilityOverride(subStyle, m.metrics?.copySpace?.brightness?.[pos === 'middle' ? 'middle' : pos]),
+      });
+    }
+    t += s.duration;
+  });
+
+  // ---- 그래픽 텍스트 (매장 정보 카드, 광고 표시) ----
+  const texts = [];
+  const last = scenes[scenes.length - 1];
+  const lastStart = scenes.slice(0, -1).reduce((a, s) => a + s.duration, 0);
+  const info = (plan.infoCard || []).filter(Boolean).slice(0, 3);
+  if (info.length && last) {
+    texts.push({ id: uid('tx'), kind: 'infoCard', lines: info, start: +(lastStart + 0.3).toFixed(3), end: +(total - 0.05).toFixed(3), position: 'top', size: 50, color: '#FFFFFF', boxColor: '#1F2A24', boxOpacity: 0.72, font: 'pretendard-bold' });
+    // 정보 카드와 마지막 자막이 겹치지 않도록 마지막 자막은 하단으로
+    const lc = captions.find((c) => c.sceneId === last.id);
+    if (lc) lc.position = 'bottom';
+  }
+  const sp = project.blog?.sponsorship?.status;
+  if (sp === 'sponsored') {
+    texts.push({ id: uid('tx'), kind: 'disclosure', lines: ['광고 · 제품/서비스 제공'], start: 0, end: Math.min(total, 6), position: 'topLeft', size: 34, color: '#FFFFFF', boxColor: '#000000', boxOpacity: 0.45, font: 'pretendard-bold' });
+  }
+
+  // ---- 효과음 ----
+  const sfx = [];
+  if (project.settings.sfxEnabled !== false) {
+    let tt = 0;
+    const budget = Math.max(1, Math.round(scenes.length * st.sfxRate));
+    scenes.forEach((s, i) => {
+      if (s.sfxHint && s.sfxHint !== 'none' && sfx.length < budget + 1) {
+        sfx.push({ id: uid('fx'), type: s.sfxHint, time: +Math.max(0, tt - (s.sfxHint === 'whoosh' ? 0.25 : 0)).toFixed(3), volume: 0.45 });
+      }
+      tt += s.duration;
+    });
+    if (!sfx.length && st.sfxRate > 0.1) {
+      // AI가 효과음을 지정하지 않았으면 스타일 규칙에 따라 일부 전환에만 배치
+      let acc = 0;
+      scenes.forEach((s, i) => {
+        acc += s.duration;
+        if (i < scenes.length - 1 && sfx.length < budget && (i % Math.max(2, Math.round(1 / st.sfxRate)) === 0)) {
+          const type = st.sfx[sfx.length % st.sfx.length];
+          sfx.push({ id: uid('fx'), type, time: +Math.max(0, acc - (type === 'whoosh' || type === 'swish' ? 0.25 : 0)).toFixed(3), volume: 0.4 });
+        }
+      });
+    }
+  }
+
+  // ---- 내레이션 (선택) ----
+  const narration = {
+    enabled: !!project.settings.narration,
+    voice: project.settings.voice || 'natural-female',
+    rate: 1.0,
+    volume: 1.0,
+    duckLevel: 0.3,
+    segments: [],
+  };
+  if (narration.enabled) {
+    let acc = 0;
+    scenes.forEach((s) => {
+      if (s.narration) narration.segments.push({ id: uid('nr'), sceneId: s.id, text: s.narration, start: +(acc + 0.2).toFixed(3), duration: 0, file: null });
+      acc += s.duration;
+    });
+  }
+
+  for (const s of scenes) {
+    delete s.captionLines; delete s.highlight; delete s.narration;
+  }
+
+  return {
+    version: 1,
+    width: 1080,
+    height: 1920,
+    fps: 30,
+    platform,
+    platformLabel: PLATFORMS[platform] || PLATFORMS.all,
+    styleId,
+    total: +total.toFixed(3),
+    scenes,
+    captions,
+    texts,
+    subtitleStyle: subStyle,
+    subtitlesEnabled: true,
+    color: colorFor(st),
+    learnedStyleId: learned?.id || null,
+    music: track ? {
+      enabled: true,
+      trackId: track.id,
+      offset: +offset.toFixed(3),
+      volume: learned?.rules?.musicVolume ?? 0.8,
+      fadeIn: 0.8,
+      fadeOut: 1.5,
+      bpm: track.bpm,
+    } : { enabled: false, trackId: null, offset: 0, volume: 0.8, fadeIn: 0.8, fadeOut: 1.5 },
+    musicRecommendations: recs,
+    sfx,
+    sfxVolume: 1.0,
+    sfxEnabled: project.settings.sfxEnabled !== false,
+    narration,
+    hookIndex: plan.chosenHook || 0,
+  };
+}
+
+/** 타임라인 장면 길이가 바뀐 후 자막·텍스트·효과음 시간을 장면에 맞춰 재배치 */
+export function reflowTimeline(tl, prevScenes) {
+  const starts = {};
+  let t = 0;
+  for (const s of tl.scenes) { starts[s.id] = { start: t, end: t + s.duration }; t += s.duration; }
+  const prevStarts = {};
+  let pt = 0;
+  for (const s of prevScenes || []) { prevStarts[s.id] = { start: pt, end: pt + s.duration }; pt += s.duration; }
+  tl.total = +t.toFixed(3);
+  for (const c of tl.captions) {
+    if (c.sceneId && starts[c.sceneId]) {
+      const ns = starts[c.sceneId], os = prevStarts[c.sceneId];
+      if (os) {
+        const rel0 = (c.start - os.start) / Math.max(0.01, os.end - os.start);
+        const rel1 = (c.end - os.start) / Math.max(0.01, os.end - os.start);
+        c.start = +(ns.start + rel0 * (ns.end - ns.start)).toFixed(3);
+        c.end = +(ns.start + rel1 * (ns.end - ns.start)).toFixed(3);
+      }
+    }
+  }
+  tl.captions = tl.captions.filter((c) => !c.sceneId || starts[c.sceneId]).sort((a, b) => a.start - b.start);
+  for (const x of tl.texts) {
+    x.start = Math.min(x.start, Math.max(0, tl.total - 0.5));
+    x.end = Math.min(x.end, tl.total);
+  }
+  tl.sfx = tl.sfx.filter((f) => f.time < tl.total);
+  return tl;
+}
+
+export function pickCategorySet(blog) {
+  return categorySetFor(blog?.category);
+}
+
+export { SUBTITLE_STYLES };
+
+/** 음악 교체/비트 재정렬: 하이라이트 장면이 후렴에 오도록 음악 시작 위치를 다시 잡고, 원하면 컷 지점을 비트에 다시 맞춤 */
+export function realignToMusic(project, tl, trackId, { resnap = true } = {}) {
+  const track = getTrack(trackId);
+  if (!track) throw new Error('음악을 찾을 수 없어요');
+  const prevScenes = tl.scenes.map((s) => ({ id: s.id, duration: s.duration }));
+  const st = VIDEO_STYLES[tl.styleId] || VIDEO_STYLES.emotional;
+  const total = tl.scenes.reduce((a, s) => a + s.duration, 0);
+  let hl = tl.scenes.findIndex((s) => s.isHighlight);
+  if (hl < 0) hl = Math.min(tl.scenes.length - 1, Math.max(1, Math.floor(tl.scenes.length * 0.45)));
+  const chorus = track.sections?.find((s) => s.name === 'chorus');
+  const hlStart = () => tl.scenes.slice(0, hl).reduce((a, s) => a + s.duration, 0);
+  let offset = 0;
+  if (chorus) offset = Math.max(0, Math.min(Math.max(0, track.duration - total - 1), chorus.start - hlStart()));
+  if (resnap && track.beats?.length) {
+    const every = st.beatsPerCut >= 4 ? 2 : 1;
+    const grid = track.beats.filter((_, i) => i % every === 0).map((b) => +(b - offset).toFixed(3)).filter((b) => b > 0.4 && b < total - 0.4);
+    const mediaById = Object.fromEntries(project.media.map((m) => [m.id, m]));
+    const weights = tl.scenes.map((s) => ({ ...s, weight: s.duration / (total / tl.scenes.length) }));
+    const durs = allocateDurations(weights, total, st, grid, mediaById);
+    tl.scenes.forEach((s, i) => { s.duration = durs[i]; });
+    if (chorus) {
+      const o2 = chorus.start - hlStart();
+      if (o2 >= 0 && o2 + total <= track.duration - 0.5) offset = o2;
+    }
+  }
+  tl.music = { ...(tl.music || {}), enabled: true, trackId: track.id, offset: +offset.toFixed(3), bpm: track.bpm, volume: tl.music?.volume ?? 0.8, fadeIn: tl.music?.fadeIn ?? 0.8, fadeOut: tl.music?.fadeOut ?? 1.5 };
+  reflowTimeline(tl, prevScenes);
+  return tl;
+}

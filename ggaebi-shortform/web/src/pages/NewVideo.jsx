@@ -1,0 +1,261 @@
+import React, { useEffect, useState } from 'react';
+import { api, upload } from '../api.js';
+import { useApp, go } from '../App.jsx';
+import MediaGrid, { ACCEPT_MEDIA, uploadMedia } from '../components/MediaGrid.jsx';
+import { Dropzone, JobProgress, useJob, Badge } from '../components/common.jsx';
+
+const DURATIONS = [
+  { v: 15, l: '15초' }, { v: 20, l: '20초' }, { v: 30, l: '30초' }, { v: 45, l: '45초' }, { v: 60, l: '60초' }, { v: 'custom', l: '직접 설정' }, { v: 'auto', l: 'AI 자동 추천' },
+];
+
+export function BlogInput({ project, onProject, compact }) {
+  const { toast, status } = useApp();
+  const [url, setUrl] = useState(project?.source?.url || '');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState(null);
+  const [alt, setAlt] = useState(null); // 'text' | 'shot' | 'file'
+  const [text, setText] = useState('');
+  const [title, setTitle] = useState('');
+
+  const ensure = async () => project || onProject(await api.post('/api/projects', {}), true);
+
+  const fetchUrl = async () => {
+    setBusy(true);
+    setErr(null);
+    try {
+      const p = await ensure();
+      const np = await api.post(`/api/projects/${p.id}/blog/url`, { url });
+      onProject(np);
+      toast('블로그 본문을 불러왔어요');
+    } catch (e) {
+      setErr(e);
+      setAlt('text');
+    } finally {
+      setBusy(false);
+    }
+  };
+  const sendText = async () => {
+    setBusy(true);
+    try {
+      const p = await ensure();
+      onProject(await api.post(`/api/projects/${p.id}/blog/text`, { text, title, url }));
+      setErr(null);
+      toast('붙여넣은 본문을 저장했어요');
+    } catch (e) { toast(e.message, 'err'); } finally { setBusy(false); }
+  };
+  const sendFiles = async (files, kind) => {
+    setBusy(true);
+    try {
+      const p = await ensure();
+      const np = kind === 'shot'
+        ? await upload(`/api/projects/${p.id}/blog/screenshots`, files)
+        : await upload(`/api/projects/${p.id}/blog/file`, files.slice(0, 1), {}, null, 'file');
+      onProject(np);
+      setErr(null);
+      toast(kind === 'shot' ? '스크린샷에서 본문을 읽었어요' : '파일에서 본문을 읽었어요');
+    } catch (e) { toast(e.message, 'err'); } finally { setBusy(false); }
+  };
+
+  const raw = project?.blogRaw;
+  return (
+    <section className="card">
+      <h2>① 블로그 포스팅 <Badge kind="neutral">필수</Badge></h2>
+      <div className="row gap-s wrap">
+        <input className="grow" placeholder="https://blog.naver.com/아이디/글번호" value={url} onChange={(e) => setUrl(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && url && fetchUrl()} />
+        <button className="btn primary" disabled={!url || busy} onClick={fetchUrl}>{busy ? '불러오는 중…' : '블로그 분석'}</button>
+      </div>
+      {err && (
+        <div className="alert err">
+          <b>URL 분석에 실패했어요.</b> {err.message}
+          {err.detail && Array.isArray(err.detail) && <details><summary className="small">자세한 원인</summary><ul className="small">{err.detail.map((d) => <li key={d}>{d}</li>)}</ul></details>}
+          <div className="small">아래 대체 방법 중 하나로 본문을 넣어 주세요. (임의로 내용을 만들어내지 않아요)</div>
+        </div>
+      )}
+      {raw && (
+        <div className="alert ok">
+          <b>✓ {project.source?.type === 'url' ? 'URL에서 불러온 실제 본문' : project.source?.type === 'screenshot' ? '스크린샷에서 읽은 본문' : project.source?.type === 'file' ? '파일에서 읽은 본문' : '직접 입력한 본문'}</b>
+          <div>제목: {raw.title || '(없음)'} · 문단 {raw.paragraphs?.length || 0}개 · {raw.text?.length || 0}자{raw.places?.length ? ` · 지도: ${raw.places.map((x) => x.name).join(', ')}` : ''}</div>
+          {!compact && <details><summary className="small">본문 미리보기</summary><pre className="pre small">{raw.text?.slice(0, 1500)}</pre></details>}
+        </div>
+      )}
+      <div className="tabs small-tabs">
+        <button className={`tab ${alt === 'text' ? 'active' : ''}`} onClick={() => setAlt(alt === 'text' ? null : 'text')}>본문 직접 붙여넣기</button>
+        <button className={`tab ${alt === 'shot' ? 'active' : ''}`} onClick={() => setAlt(alt === 'shot' ? null : 'shot')}>스크린샷 업로드</button>
+        <button className={`tab ${alt === 'file' ? 'active' : ''}`} onClick={() => setAlt(alt === 'file' ? null : 'file')}>PDF·텍스트 파일</button>
+      </div>
+      {alt === 'text' && (
+        <div className="stack">
+          <input placeholder="블로그 제목 (선택)" value={title} onChange={(e) => setTitle(e.target.value)} />
+          <textarea rows={7} placeholder="네이버 블로그 글 본문을 복사해서 붙여넣어 주세요" value={text} onChange={(e) => setText(e.target.value)} />
+          <button className="btn" disabled={text.trim().length < 30 || busy} onClick={sendText}>본문 저장</button>
+        </div>
+      )}
+      {alt === 'shot' && (
+        <div>
+          {!status?.ai?.claude && <div className="alert">스크린샷 글자 인식은 Claude API 키가 필요해요 (환경 설정). 키가 없으면 본문 붙여넣기를 이용해 주세요.</div>}
+          <Dropzone accept="image/*" onFiles={(f) => sendFiles(f, 'shot')}><div className="dz-inner">📷 블로그 화면 캡처 이미지를 끌어다 놓기 (최대 12장)</div></Dropzone>
+        </div>
+      )}
+      {alt === 'file' && <Dropzone accept=".pdf,.txt,.md" multiple={false} onFiles={(f) => sendFiles(f, 'file')}><div className="dz-inner">📄 PDF 또는 TXT 파일을 끌어다 놓기</div></Dropzone>}
+    </section>
+  );
+}
+
+export function OptionsPanel({ settings, onChange, catalog, status }) {
+  const set = (k, v) => onChange({ ...settings, [k]: v });
+  const [custom, setCustom] = useState(typeof settings.duration === 'number' && ![15, 20, 30, 45, 60].includes(settings.duration));
+  return (
+    <div className="options">
+      <div className="opt">
+        <div className="opt-label">업로드 플랫폼</div>
+        <div className="chips">
+          {Object.entries(catalog?.platforms || {}).map(([k, v]) => <button key={k} className={`btn chip ${settings.platform === k ? 'on' : ''}`} onClick={() => set('platform', k)}>{v}</button>)}
+        </div>
+      </div>
+      <div className="opt">
+        <div className="opt-label">영상 길이</div>
+        <div className="chips">
+          {DURATIONS.map((d) => (
+            <button key={d.v} className={`btn chip ${(d.v === 'custom' ? custom : !custom && settings.duration === d.v) ? 'on' : ''}`}
+              onClick={() => { if (d.v === 'custom') { setCustom(true); set('duration', 25); } else { setCustom(false); set('duration', d.v); } }}>{d.l}</button>
+          ))}
+          {custom && <input type="number" min={5} max={180} value={settings.duration} onChange={(e) => set('duration', Number(e.target.value))} style={{ width: 80 }} />}
+        </div>
+      </div>
+      <div className="opt">
+        <div className="opt-label">영상 분위기</div>
+        <div className="chips">{(catalog?.moods || []).map((m) => <button key={m} className={`btn chip ${settings.mood === m ? 'on' : ''}`} onClick={() => set('mood', m)}>{m}</button>)}</div>
+      </div>
+      <div className="opt">
+        <div className="opt-label">영상 스타일</div>
+        <div className="chips">
+          <button className={`btn chip ${settings.style === 'auto' ? 'on' : ''}`} onClick={() => set('style', 'auto')}>⑧ AI 자동 추천</button>
+          {(catalog?.videoStyles || []).map((s, i) => <button key={s.id} title={s.desc} className={`btn chip ${settings.style === s.id ? 'on' : ''}`} onClick={() => set('style', s.id)}>{'①②③④⑤⑥⑦'[i]} {s.label}</button>)}
+        </div>
+      </div>
+      <div className="opt">
+        <div className="opt-label">자막 스타일</div>
+        <select value={settings.subtitleStyle || 'auto'} onChange={(e) => set('subtitleStyle', e.target.value)}>
+          <option value="auto">영상 스타일에 맞게 자동</option>
+          {(catalog?.subtitleStyles || []).map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+        </select>
+      </div>
+      <div className="opt row gap-m wrap">
+        <label className="check"><input type="checkbox" checked={settings.sfxEnabled !== false} onChange={(e) => set('sfxEnabled', e.target.checked)} /> 효과음 자동 삽입</label>
+        <label className="check" title={status?.ai?.tts ? '' : 'Google TTS API 키가 필요해요'}>
+          <input type="checkbox" checked={!!settings.narration} disabled={!status?.ai?.tts && !settings.narration} onChange={(e) => set('narration', e.target.checked)} /> AI 내레이션 {status?.ai?.tts ? '' : '(키 필요)'}
+        </label>
+        {settings.narration && (
+          <select value={settings.voice} onChange={(e) => set('voice', e.target.value)}>
+            {(catalog?.voices?.styles || []).map((v) => <option key={v.id} value={v.id} disabled={catalog?.voices?.configured && !v.available}>{v.label} ({v.voice}){catalog?.voices?.configured && !v.available ? ' - 사용 불가' : ''}</option>)}
+          </select>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export default function NewVideo() {
+  const { catalog, status, toast, reloadStatus } = useApp();
+  const [project, setProject] = useState(null);
+  const [settings, setSettings] = useState(null);
+  const [mode, setMode] = useState('oneclick');
+  const [estimate, setEstimate] = useState(null);
+  const [uploading, setUploading] = useState(null);
+  const { job, run, cancel } = useJob();
+
+  useEffect(() => {
+    if (status && !settings) {
+      setSettings({ platform: status.settings.defaultPlatform, duration: status.settings.defaultDuration, style: status.settings.defaultStyle, mood: '자동', subtitleStyle: status.settings.defaultSubtitleStyle, sfxEnabled: status.settings.sfxEnabled, narration: false, voice: 'natural-female' });
+      setMode(status.settings.defaultMode || 'oneclick');
+    }
+  }, [status]); // eslint-disable-line
+
+  const onProject = (p) => { setProject(p); return p; };
+  const ensure = async () => project || onProject(await api.post('/api/projects', { ...settings, mode }));
+
+  useEffect(() => {
+    if (project && status?.ai?.claude) api.get(`/api/projects/${project.id}/estimate`).then(setEstimate).catch(() => {});
+  }, [project?.media?.length, project?.blogRaw]); // eslint-disable-line
+
+  const onFiles = async (files) => {
+    setUploading(0);
+    try {
+      const p = await ensure();
+      const res = await uploadMedia(p.id, files, setUploading);
+      setProject(res.project);
+      res.errors?.forEach((e) => toast(e.error, 'err'));
+    } catch (e) { toast(e.message, 'err'); } finally { setUploading(null); }
+  };
+
+  const start = async () => {
+    try {
+      const p = await ensure();
+      await api.patch(`/api/projects/${p.id}`, { settings, mode });
+      if (mode === 'step') { go(`p/${p.id}/blog`); return; }
+      await run(api.post(`/api/projects/${p.id}/oneclick`));
+      reloadStatus();
+      toast('영상이 완성됐어요! 🎉');
+      go(`p/${p.id}/result`);
+    } catch (e) {
+      if (!e.cancelled) toast(e.message, 'err');
+    }
+  };
+
+  const ready = project?.blogRaw && project?.media?.length;
+  return (
+    <div className="page">
+      <div className="hero">
+        <h1>새 영상 만들기</h1>
+        <p>블로그 URL과 직접 찍은 사진만 넣으면, 기획부터 자막·음악·렌더링까지 자동으로 만들어 드려요.</p>
+      </div>
+      {!status?.ffmpeg?.ok && status && <div className="alert err">영상 렌더러(FFmpeg)를 찾지 못했어요. README의 설치 안내를 확인해 주세요.</div>}
+      {status && !status.ai.claude && (
+        <div className="alert">
+          <b>Claude API 미연결 상태예요.</b> 지금은 <b>규칙 기반</b>으로 블로그에서 문장을 골라 자막을 만들어요(사진 내용은 이해하지 못함). 더 자연스러운 기획·자막을 원하면 <a href="#/settings">환경 설정</a>에서 API 키를 입력하세요.
+        </div>
+      )}
+      <BlogInput project={project} onProject={(p, created) => { setProject(p); return p; }} />
+
+      <section className="card">
+        <h2>② 직접 촬영한 사진·동영상 <Badge kind="neutral">필수</Badge></h2>
+        {!project?.media?.length ? (
+          <Dropzone onFiles={onFiles} accept={ACCEPT_MEDIA}>
+            <div className="dz-inner big">
+              {uploading != null ? `업로드·분석 중… ${Math.round(uploading * 100)}%` : <>📸 사진·동영상을 여기로 끌어다 놓거나 클릭해서 선택<br /><span className="small muted">사진 JPG·PNG·WEBP·HEIC / 동영상 MP4·MOV·M4V·WEBM · 여러 개 한 번에 가능</span></>}
+            </div>
+          </Dropzone>
+        ) : (
+          <MediaGrid project={project} onProject={setProject} />
+        )}
+      </section>
+
+      {settings && (
+        <section className="card">
+          <h2>③ 영상 설정</h2>
+          <OptionsPanel settings={settings} onChange={setSettings} catalog={catalog} status={status} />
+          <div className="opt">
+            <div className="opt-label">제작 모드</div>
+            <div className="chips">
+              <button className={`btn chip ${mode === 'oneclick' ? 'on' : ''}`} onClick={() => setMode('oneclick')}>⚡ 원클릭 자동 제작</button>
+              <button className={`btn chip ${mode === 'step' ? 'on' : ''}`} onClick={() => setMode('step')}>🪜 단계별 제작 (단계마다 확인·수정)</button>
+            </div>
+          </div>
+        </section>
+      )}
+
+      <section className="card generate">
+        {estimate?.available && (
+          <div className="small muted">
+            예상 AI 비용 약 ${estimate.totalUsd} ({status?.settings?.claudeModel}) · 사진 외부 전송: {estimate.photoConsent ? '동의함(사진도 Claude가 분석)' : '동의 안 함(사진은 이 PC에서만 분석)'}
+          </div>
+        )}
+        <button className="btn primary huge" disabled={!ready || job?.status === 'running'} onClick={start}>
+          {mode === 'step' ? '🪜 단계별 제작 시작' : '🎬 AI 영상 자동 생성'}
+        </button>
+        {!ready && <div className="hint">블로그 본문과 사진(또는 동영상)을 넣으면 버튼이 활성화돼요.</div>}
+        <JobProgress job={job} onCancel={cancel} />
+      </section>
+    </div>
+  );
+}
