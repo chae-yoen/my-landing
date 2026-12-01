@@ -190,3 +190,32 @@ export function keywordReport(post, defaultCount = 4) {
 export function bodyCharCount(post) {
   return countChars(buildBodyText(post));
 }
+
+/**
+ * 네이버 글쓰기 화면에 넣을 순서대로 블록 만들기 (사진 → 소제목+본문 → … → 총평 → 추천 → 해시태그)
+ * @returns {({type:'text', text:string}|{type:'photos', ids:string[]})[]}
+ */
+export function buildNaverBlocks(post, { infoPosition = 'afterFirstSection', sponsorNotice } = {}) {
+  const blocks = [];
+  const pushText = (t) => {
+    if (!t) return;
+    const last = blocks[blocks.length - 1];
+    if (last?.type === 'text') last.text += `\n\n\n${t}`;
+    else blocks.push({ type: 'text', text: t });
+  };
+  const order = photoNumberMap(post.photos);
+  const info = post.research || post.info ? buildInfoBlock(post) : '';
+  if (info && infoPosition === 'top') pushText(info);
+  (post.sections || []).forEach((s, i) => {
+    const ids = [...(s.photoIds || [])].filter((id) => order.has(id)).sort((a, b) => order.get(a) - order.get(b));
+    if (ids.length) blocks.push({ type: 'photos', ids });
+    pushText(`${s.emoji ? `${s.emoji} ` : ''}${s.heading}`.trim() + `\n\n${sectionText(s)}`);
+    if (i === 0 && info && infoPosition === 'afterFirstSection') pushText(info);
+  });
+  if (info && infoPosition === 'bottom') pushText(info);
+  if (post.closing?.include !== false && post.closing?.text) pushText(`${post.closing.heading || '📝 마무리 총평'}\n\n${post.closing.text.trim()}`);
+  if (post.recommend?.include !== false) pushText(buildRecommendBlock(post));
+  if (sponsorNotice) pushText(sponsorNotice);
+  if (post.hashtags?.include !== false) pushText(buildHashtagLine(post));
+  return blocks;
+}

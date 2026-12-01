@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Busy, Card, CopyButton, ErrorBox, downloadText, useApp, useTask } from '../components/common.jsx';
 import PhonePreview from '../components/PhonePreview.jsx';
+import NaverPublish from '../components/NaverPublish.jsx';
 import * as P from '../components/Panels.jsx';
 import { getPost, savePost, deletePost } from '../lib/db.js';
 import { STATUS_LABEL, STEPS } from '../lib/defaults.js';
@@ -225,6 +226,7 @@ export default function Editor({ postId }) {
               </div>
             </Card>
           )}
+          {(generated || (stepwise && step >= 4)) && <NaverPublish post={post} setPost={setPost} />}
           <div className="row" style={{ justifyContent: 'flex-end' }}>
             <button
               className="btn sm danger"

@@ -2,3 +2,5 @@ node_modules
 dist
 .env
 test-results
+.naver-profile
+naver-debug.png

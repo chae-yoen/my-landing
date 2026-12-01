@@ -206,3 +206,16 @@ test('프롬프트: 스타일 규칙·사실성 규칙·키워드 횟수 포함,
   const r = P.researchTask({ name: 'a', address: 'b' });
   assert.equal(r.tools[0].type, 'web_search_20260209');
 });
+
+test('네이버 블록: 소제목마다 사진 → 글 순서, 기본 정보 위치, 해시태그 마지막', async () => {
+  const { buildNaverBlocks } = await import('../src/lib/compose.js');
+  const post = samplePost();
+  const blocks = buildNaverBlocks(post);
+  assert.deepEqual(blocks.map((b) => b.type), ['photos', 'text', 'photos', 'text']);
+  assert.deepEqual(blocks[0].ids, ['a', 'b']);
+  assert.ok(blocks[1].text.startsWith('🏠 찾아가기 편했던 위치\n\n안녕하세요~!'));
+  assert.ok(blocks[1].text.includes('📋 기본 정보'), '첫 소제목 뒤 기본 정보');
+  assert.ok(blocks[3].text.trim().endsWith('#강남역맛집 #깨비식당'));
+  const reordered = buildNaverBlocks({ ...post, photos: [post.photos[1], post.photos[0], post.photos[2]] });
+  assert.deepEqual(reordered[0].ids, ['b', 'a'], '현재 사진 순서 반영');
+});

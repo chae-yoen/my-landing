@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { AppError, callClaude, checkConnection, isConfigured, MODEL } from './claude.js';
 import * as P from './prompts.js';
 import { fetchNaverPost } from './naver.js';
+import { getStatus, openLogin, publishDraft } from './naverPublisher.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '..');
@@ -133,6 +134,31 @@ app.post(
   }),
 );
 
+// 네이버 블로그로 보내기 (이 PC에서 브라우저를 띄워 글쓰기 화면에 넣음, 발행은 사용자가 직접)
+app.post(
+  '/api/naver/publish',
+  route(async ({ blogId, title, blocks, withPhotos }) => {
+    need(blogId && /^[\w-]+$/.test(blogId), '네이버 블로그 아이디를 확인해 주세요');
+    need(Array.isArray(blocks) && blocks.length, '올릴 내용이 없어요');
+    try {
+      return await publishDraft({ root, blogId, title, blocks, withPhotos: withPhotos !== false });
+    } catch (e) {
+      throw new AppError(e.message, { status: 502, code: `naver_${e.step || 'error'}`, detail: e.screenshot ? `화면 캡처: ${e.screenshot}` : undefined });
+    }
+  }),
+);
+app.post(
+  '/api/naver/login',
+  route(async () => {
+    try {
+      return await openLogin(root);
+    } catch (e) {
+      throw new AppError(e.message, { status: 502, code: 'naver_browser' });
+    }
+  }),
+);
+app.get('/api/naver/status', (_req, res) => res.json({ ok: true, ...getStatus() }));
+
 app.use('/api', (_req, res) => res.status(404).json({ ok: false, error: { message: '없는 API 경로예요', code: 'not_found' } }));
 
 async function start() {
@@ -149,12 +175,14 @@ async function start() {
     app.use(express.static(dist));
     app.get('*', (_req, res) => res.sendFile(path.join(dist, 'index.html')));
   }
-  app.listen(PORT, HOST, () => {
+  const server = app.listen(PORT, HOST, () => {
     console.log(`\n🌿 깨비의 AI 블로그 메이트 → http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`);
     console.log(`   Claude API: ${isConfigured() ? `키 있음 (${MODEL}) · 키가 맞는지는 환경 설정 → 연결 테스트로 확인` : '키 없음 - .env 에 ANTHROPIC_API_KEY 를 넣어 주세요'}`);
     console.log(`   키: ${describeKey()} · 출처: ${{ system: '컴퓨터 환경 변수 (.env 보다 우선!)', '.env': '.env 파일', none: '없음' }[envInfo.keySource]}${envInfo.envFileFound ? '' : ' · .env 파일을 찾지 못함'}`);
     if (process.env.ANTHROPIC_BASE_URL && !/^https:\/\/api\.anthropic\.com\/?$/.test(process.env.ANTHROPIC_BASE_URL)) console.log(`   ⚠️ ANTHROPIC_BASE_URL 이 설정돼 있어요: ${process.env.ANTHROPIC_BASE_URL}`);
     console.log('');
   });
+  // 본문 생성·네이버 업로드는 5분 넘게 걸릴 수 있어서 요청 시간 제한 해제
+  server.requestTimeout = 0;
 }
 start();
