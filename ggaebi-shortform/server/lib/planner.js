@@ -229,7 +229,8 @@ export function chooseCover(project, plan, styleId) {
     + (m.orientation === 'portrait' ? 0.05 : 0) - (m.kind === 'video' ? 0.08 : 0) - (m.flags?.lowRes ? 0.2 : 0) - (m.flags?.motionBlur ? 0.15 : 0) - (m.flags?.similarGroup && !m.flags?.bestInGroup ? 0.1 : 0);
   const best = project.media.filter(okMedia).sort((a, b) => score(b) - score(a))[0];
   if (!best) return null;
-  return { mediaId: best.id, title: hookText, sub, design: coverDesignForStyle(styleId), reason: `후킹 점수가 가장 높고 선명한 사진이에요 (${best.ai ? 'AI 사진 분석' : '이 PC의 사진 품질 분석'} 기준)`, by: 'rules' };
+  // 영상마다 같은 디자인만 나오지 않게, 스타일에 어울리는 후보 중에서 골고루
+  return { mediaId: best.id, title: hookText, sub, design: coverDesignForStyle(styleId, Math.floor(Math.random() * 3)), reason: `후킹 점수가 가장 높고 선명한 사진이에요 (${best.ai ? 'AI 사진 분석' : '이 PC의 사진 품질 분석'} 기준)`, by: 'rules' };
 }
 
 /** 마무리(엔딩) 멘트: AI 추천이 있으면 사용, 없으면 블로그의 추천 대상·총평 기반 */

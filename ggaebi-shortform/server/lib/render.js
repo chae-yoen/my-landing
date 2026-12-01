@@ -13,6 +13,7 @@ import { FONTS_DIR } from './config.js';
 import { projectDir } from './store.js';
 import { getTrack, listSfx } from './music/library.js';
 import { COLOR_PRESETS } from './styles.js';
+import { overlaySvg } from '../../shared/cover.js';
 
 sharp.concurrency(Math.max(2, Math.min(8, (await import('node:os')).cpus().length)));
 sharp.cache({ memory: 512, items: 50 });
@@ -291,6 +292,18 @@ export async function composeFinal(project, tl, clipsInfo, variantId, outFile, {
       fc.push(`${acc}[in${k}]concat=n=2:v=1:a=0,fps=${FPS}${out}`);
     }
     acc = out;
+  }
+  // 커버 장면 위 그래픽(어둡게·그라데이션·띠·프레임): 미리보기와 같은 SVG를 PNG로 만들어 그 장면 시간에만 겹침
+  for (let k = 0; k < tl.scenes.length; k++) {
+    const svg = overlaySvg(tl.scenes[k].overlay);
+    if (!svg) continue;
+    const png = path.join(workDir, `overlay_${crypto.createHash('sha1').update(svg).digest('hex').slice(0, 12)}.png`);
+    if (!fs.existsSync(png)) await sharp(Buffer.from(svg)).png().toFile(png);
+    args.push('-i', png);
+    const it = layout.items[k];
+    fc.push(`${acc}[${nIn}:v]overlay=0:0:eof_action=repeat:enable='between(t,${it.start.toFixed(3)},${(it.end - 0.001).toFixed(3)})',fps=${FPS}[ov${k}]`);
+    acc = `[ov${k}]`;
+    nIn++;
   }
   const assFile = path.join(workDir, `subs_${variantId}.ass`);
   const wantSubs = (variant.captions && tl.subtitlesEnabled !== false && tl.captions.length) || (variant.texts && (tl.texts || []).length);

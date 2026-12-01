@@ -99,6 +99,11 @@ export function buildAss(tl, { includeCaptions = true, includeTexts = true } = {
       const dur = cap.end - cap.start;
       const splitAt = outMs && dur * 1000 > outMs + 120 ? cap.end - outMs / 1000 : null;
       let charOffset = 0;
+      // 기울기(rotate, 시계 방향 +): 자막 덩어리 가운데를 회전 중심으로
+      const rot = Number(style.rotate) || 0;
+      const bcY = lay.centers.reduce((a, b) => a + b, 0) / lay.centers.length;
+      const rotTag = rot ? `\\org(${X},${bcY.toFixed(1)})\\frz${(-rot).toFixed(2)}` : '';
+      const glow = style.outline2Width > 0;
       lay.lines.forEach((line, li) => {
         const y = lay.centers[li];
         const segs = splitAt ? [[cap.start, splitAt, 'in'], [splitAt, cap.end, 'out']] : [[cap.start, cap.end, 'in']];
@@ -111,11 +116,18 @@ export function buildAss(tl, { includeCaptions = true, includeTexts = true } = {
           if (style.boxEnabled) {
             const boxAnim = typewriter ? `\\fad(${ANIM_MS.in},0)` : anim;
             const bpos = /\\move/.test(boxAnim) ? '' : `\\pos(${X},${y.toFixed(1)})`;
-            lines.push(`Dialogue: 0,${ts(s)},${ts(e)},B,,0,0,0,,{\\an5${bpos}${boxAnim}${boxOverride(style, lay.size, cf)}}${esc(line)}`);
+            lines.push(`Dialogue: 0,${ts(s)},${ts(e)},B,,0,0,0,,{\\an5${bpos}${boxAnim}${rotTag}${boxOverride(style, lay.size, cf)}}${esc(line)}`);
+          }
+          if (glow) {
+            // 바깥 두 번째 테두리: 같은 글자를 두 번째 테두리 색으로, 더 두꺼운 테두리로 아래 층에 (그림자도 이 층에서)
+            const g = { ...style, color: style.outline2Color || '#FFFFFF', highlightColor: style.outline2Color || '#FFFFFF', outlineColor: style.outline2Color || '#FFFFFF', outlineWidth: (style.outlineWidth || 0) + style.outline2Width };
+            const gb = textBody(line, cap.highlight, g, typewriter, charOffset);
+            lines.push(`Dialogue: 1,${ts(s)},${ts(e)},T,,0,0,0,,{\\an5${pos}${anim}${rotTag}${baseOverride(g, lay.size, cf)}}${gb.out}`);
           }
           const body = textBody(line, cap.highlight, style, typewriter, charOffset);
           nextOffset = body.next;
-          lines.push(`Dialogue: 1,${ts(s)},${ts(e)},T,,0,0,0,,{\\an5${pos}${anim}${baseOverride(style, lay.size, cf)}}${body.out}`);
+          const top = glow ? { ...style, shadowDepth: 0 } : style;
+          lines.push(`Dialogue: 2,${ts(s)},${ts(e)},T,,0,0,0,,{\\an5${pos}${anim}${rotTag}${baseOverride(top, lay.size, cf)}}${body.out}`);
         }
         charOffset = nextOffset;
       });
@@ -131,8 +143,8 @@ export function buildAss(tl, { includeCaptions = true, includeTexts = true } = {
         const an = lay.align === 'left' ? 4 : 5;
         const x = lay.x;
         const y = lay.centers[i];
-        lines.push(`Dialogue: 2,${ts(tx.start)},${ts(tx.end)},B,,0,0,0,,{\\an${an}\\pos(${x},${y.toFixed(1)})\\fad(300,200)${boxOverride(st, tx.size, tf)}}${esc(line)}`);
-        lines.push(`Dialogue: 3,${ts(tx.start)},${ts(tx.end)},T,,0,0,0,,{\\an${an}\\pos(${x},${y.toFixed(1)})\\fad(300,200)${baseOverride(st, tx.size, tf)}}${esc(line)}`);
+        lines.push(`Dialogue: 3,${ts(tx.start)},${ts(tx.end)},B,,0,0,0,,{\\an${an}\\pos(${x},${y.toFixed(1)})\\fad(300,200)${boxOverride(st, tx.size, tf)}}${esc(line)}`);
+        lines.push(`Dialogue: 4,${ts(tx.start)},${ts(tx.end)},T,,0,0,0,,{\\an${an}\\pos(${x},${y.toFixed(1)})\\fad(300,200)${baseOverride(st, tx.size, tf)}}${esc(line)}`);
       });
     }
   }

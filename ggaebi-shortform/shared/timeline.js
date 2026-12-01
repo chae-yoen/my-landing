@@ -317,9 +317,29 @@ export function captionCenterY(position, platform, blockHeight) {
 }
 
 /** 자막 한 개의 레이아웃 (미리보기와 공유하는 계산) */
+// 폰트별 글자 폭 (자막 크기 1당 픽셀): [한글, 공백, 영문·숫자] — 폰트 파일의 hmtx에서 측정한 값
+export const FONT_ADV = {
+  'pretendard-bold': [0.725, 0.193, 0.503], 'pretendard-extrabold': [0.725, 0.187, 0.513], 'pretendard-regular': [0.725, 0.21, 0.475],
+  blackhansans: [0.816, 0.294, 0.593], dohyeon: [0.768, 0.3, 0.494], jua: [0.731, 0.27, 0.493], 'nanummyeongjo-bold': [0.825, 0.237, 0.472],
+  nanumpen: [0.569, 0.277, 0.347], 'gothica1-black': [0.646, 0.155, 0.388], sunflower: [0.861, 0.211, 0.509], dongle: [0.349, 0.138, 0.239],
+  gaegu: [0.817, 0.418, 0.501], gugi: [0.891, 0.289, 0.56], singleday: [0.805, 0.269, 0.442], eastseadokdo: [0.547, 0.199, 0.371], songmyung: [0.813, 0.209, 0.469],
+};
+/** 한 줄의 대략적인 가로 길이(px) — 화면 밖으로 넘치는 큰 제목을 줄이는 데 사용 (미리보기·렌더링 공통) */
+export function estimateLineWidth(text, style, size) {
+  const a = FONT_ADV[style.font] || FONT_ADV['pretendard-bold'];
+  let w = 0;
+  for (const ch of String(text)) w += ch === ' ' ? a[1] : /[\u3131-\uD7A3]/.test(ch) ? a[0] : a[2];
+  return w * size + (style.letterSpacing || 0) * Math.max(0, String(text).length - 1);
+}
+
 export function captionLayout(cap, style, platform) {
-  const size = cap.isHook ? (style.hookSize || style.size * 1.2) : style.size;
-  const lines = cap.lines.slice(0, 2);
+  let size = cap.isHook ? (style.hookSize || style.size * 1.2) : style.size;
+  const lines = cap.lines.slice(0, cap.isCover ? 3 : 2);
+  // 너무 길면 화면 폭(좌우 여백 포함)에 맞게 글자 크기를 줄임
+  const extra = 2 * ((style.outlineWidth || 0) + (style.outline2Width || 0) + (style.boxEnabled ? style.boxPadding || 16 : 0));
+  const maxW = OUT_W - 100 - extra;
+  const widest = Math.max(...lines.map((l) => estimateLineWidth(l, style, size)));
+  if (widest > maxW) size = +(size * (maxW / widest)).toFixed(2);
   const blockH = lines.length * size * (style.lineSpacing || 1.25) + (style.boxEnabled ? style.boxPadding * 2 : 0);
   const cy = captionCenterY(cap.position || style.position, platform, blockH);
   const centers = captionLineCenters(lines.length, cy, size, style.lineSpacing);

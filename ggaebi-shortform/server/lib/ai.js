@@ -282,7 +282,7 @@ const PLAN_SCHEMA = obj({
   endingLines: arr(S),
   musicCategories: arr(S),
   unusedReason: S,
-  cover: obj({ mediaId: S, title: S, sub: SN, design: en(['clean', 'box', 'bold']), reason: S }),
+  cover: obj({ mediaId: S, title: S, sub: SN, design: en(['clean', 'box', 'bold', 'sticker', 'news', 'magazine', 'cinema', 'neon', 'diary', 'pastel', 'brush', 'retro', 'marker', 'minimal', 'polaroid', 'tag']), reason: S }),
   outro: obj({ title: S, sub: SN, cta: SN }),
 });
 
@@ -361,7 +361,7 @@ ${CAPTION_VOICE}
    - mediaId: 목록에서 피드·프로필에서 가장 눈에 띄고 클릭하고 싶어지는 사진 (선명하고 색감이 좋고 주인공이 분명한 사진, 음식이라면 가장 맛있어 보이는 컷). 흐림·저화질 사진 금지.
    - title: 썸네일 제목 6~16자. 후킹 문구와 겹치지 않게, 블로그에서 확인된 특징·메뉴·상황만으로 궁금증을 주는 문구. 과장 표현 금지.
    - sub: 매장명·지역 등 짧은 보조 문구 (없으면 null).
-   - design: clean(사진이 주인공, 하단 흰 글씨) / box(감성·고급, 명조 박스) / bold(트렌디, 노란 굵은 글씨) 중 영상 스타일에 어울리는 것.
+   - design: 영상 분위기·사진에 어울리는 것 하나 → clean(사진이 주인공, 하단 흰 글씨) / box(감성·고급, 명조 박스) / bold(트렌디, 노란 굵은 글씨) / sticker(스티커 팝, 이중 테두리·기울임) / news(빨간 띠 속보형, 정보·화제성) / magazine(매거진 프레임, 고급) / cinema(위아래 검은 띠, 분위기) / neon(어둡게+네온, 밤·바·라운지) / diary(크림 메모지 손글씨, 감성 카페) / pastel(동글 큰 글씨+핑크, 디저트·귀여움) / brush(붓글씨+하단 어둡게, 임팩트·한식) / retro(레트로 간판, 노포·분식) / marker(노랑 형광펜, 정보·가성비) / minimal(위쪽 얇은 글씨, 깔끔·여백) / polaroid(폴라로이드 테두리+손글씨, 여행·브이로그) / tag(핑크 라벨, 귀엽고 발랄). 사진이 어두우면 neon·cinema·brush, 밝고 화사하면 pastel·tag·marker가 잘 어울려요.
    - reason: 이 사진·문구를 고른 이유 한 문장.
 16. outro: 영상 맨 끝 약 2초 마무리(엔딩) 화면 문구. 갑자기 끝나지 않고 여운이 남게.
    - title: 끝맺는 멘트 8~18자. 블로그의 총평·추천 대상·재방문 의사 등 실제 내용 기반 (예: '기념일 데이트로 추천해요'). 마지막 장면 자막과 다른 표현.

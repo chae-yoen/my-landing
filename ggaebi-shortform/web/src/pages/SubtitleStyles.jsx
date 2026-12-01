@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { api } from '../api.js';
 import { useApp } from '../App.jsx';
-import SubtitleStyleEditor, { StylePreview } from '../components/SubtitleStyleEditor.jsx';
+import SubtitleStyleEditor from '../components/SubtitleStyleEditor.jsx';
+import { SubtitleStyleGallery } from '../components/DesignGallery.jsx';
 import { Badge } from '../components/common.jsx';
 
 export default function SubtitleStyles() {
@@ -17,17 +18,11 @@ export default function SubtitleStyles() {
   const del = async (s) => { if (!confirm('삭제할까요?')) return; await api.del(`/api/styles/subtitle/${s.id}`); reloadCatalog(); setEdit(null); };
   return (
     <div className="page">
-      <div className="hero"><h1>자막 스타일 관리</h1><p>기본 8가지 자막 스타일을 보고, 내 스타일을 만들어 저장할 수 있어요. 저장한 스타일은 새 영상의 자막 스타일 목록에 나타나요.</p></div>
+      <div className="hero"><h1>자막 스타일 관리</h1><p>기본 자막 스타일 20가지(요즘 유행하는 스티커·형광펜·네온·손글씨 등)를 보고, 내 스타일을 만들어 저장할 수 있어요. 저장한 스타일은 새 영상의 자막 스타일 목록에 나타나요.</p></div>
       <div className="grid-side">
         <section className="card">
-          <div className="style-grid">
-            {list.map((s) => (
-              <div key={s.id} className={`style-card clickable ${edit?.id === s.id ? 'on' : ''}`} onClick={() => setEdit({ ...s })}>
-                <StylePreview style={s} catalog={catalog} text={['분위기 좋은 맛집', '데이트로도 괜찮았어요']} />
-                <b>{s.label}</b> {s.builtin ? <Badge kind="neutral">기본</Badge> : <Badge kind="ok">내 스타일</Badge>}
-              </div>
-            ))}
-          </div>
+          <SubtitleStyleGallery styles={list} value={edit?.id} catalog={catalog} onPick={(s) => setEdit({ ...s })} />
+          <p className="small muted">기본 {list.filter((x) => x.builtin).length}가지 · 내 스타일 {list.filter((x) => !x.builtin).length}개</p>
         </section>
         <section className="card">
           {edit ? (

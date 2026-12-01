@@ -3,6 +3,7 @@ import { fileUrl, upload } from '../api.js';
 import { ensureFonts, hexA } from '../player/renderer.js';
 import { Slider, ColorInput, Modal } from './common.jsx';
 import MediaGrid from './MediaGrid.jsx';
+import { CoverDesignGallery } from './DesignGallery.jsx';
 import { COVER_DESIGNS, coverDesignForStyle, applyCover, applyOutro, outroPalette } from '@shared/cover.js';
 import { api } from '../api.js';
 import { useApp } from '../App.jsx';
@@ -102,7 +103,7 @@ export function drawCover(ctx, img, focus, d, fonts, safe) {
 }
 
 /** 영상 첫 장면에 들어가는 커버(썸네일) — 타임라인의 커버 장면을 편집 */
-function VideoCoverPanel({ project, tl, updateTl }) {
+function VideoCoverPanel({ project, tl, updateTl, catalog }) {
   const [pick, setPick] = useState(false);
   const c = tl.cover || { enabled: false };
   const media = project.media.find((m) => m.id === c.mediaId);
@@ -141,7 +142,8 @@ function VideoCoverPanel({ project, tl, updateTl }) {
               <div className="chips">{hooks.map((h) => <button key={h} className={`btn chip ${h === c.title ? 'on' : ''}`} onClick={() => apply({ title: h })}>{h}</button>)}</div>
             )}
             <label className="field"><span className="field-label">보조 문구 (매장명·지역)</span><input value={c.sub || ''} onChange={(e) => apply({ sub: e.target.value || null })} /></label>
-            <div className="chips">{Object.entries(COVER_DESIGNS).map(([k, v]) => <button key={k} className={`btn chip ${c.design === k ? 'on' : ''}`} onClick={() => apply({ design: k, position: undefined })}>{v.label}</button>)}</div>
+            <div className="field-label">썸네일 디자인 ({Object.keys(COVER_DESIGNS).length}가지 · 지금 고른 사진·문구로 미리 그려져요)</div>
+          <CoverDesignGallery project={project} tl={tl} catalog={catalog} onPick={(k) => apply({ design: k, position: undefined })} />
             <Slider label="커버 길이" value={c.duration || 1} min={0.5} max={3} step={0.05} fmt={(v) => `${v.toFixed(2)}초`} onChange={(v) => apply({ duration: v })} />
             <Slider label="문구 위치 (위 ↔ 아래)" value={typeof c.position === 'number' ? c.position : design.position} min={0.2} max={0.8} step={0.01} fmt={(v) => `${Math.round(v * 100)}%`} onChange={(v) => apply({ position: v })} />
             <a className="btn small" href={`#/p/${project.id}/edit`}>▶ 편집 화면 미리보기에서 확인</a>
@@ -297,7 +299,7 @@ export default function CoverMaker({ project, catalog, toast, setProject, tl, up
 
   return (
     <div className="stack">
-    {tl && <VideoCoverPanel project={project} tl={tl} updateTl={updateTl} />}
+    {tl && <VideoCoverPanel project={project} tl={tl} updateTl={updateTl} catalog={catalog} />}
     {tl && <OutroPanel project={project} tl={tl} updateTl={updateTl} />}
     <div className="grid-side">
       <section className="card">

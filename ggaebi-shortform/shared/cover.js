@@ -1,6 +1,6 @@
 // 영상 첫 장면 "커버" (플랫폼 썸네일이 되는 화면) — 서버 기획기와 브라우저 편집기가 함께 사용
 // 커버는 일반 장면 1개 + 큰 제목 자막(+ 매장명·지역 줄)으로 표현되어, 미리보기·렌더링·캡컷 패키지에 그대로 반영된다.
-import { OUT_H } from './timeline.js';
+import { OUT_H, safeAreaFor } from './timeline.js';
 
 export const COVER_DESIGNS = {
   clean: {
@@ -21,11 +21,123 @@ export const COVER_DESIGNS = {
     title: { font: 'blackhansans', size: 122, color: '#FFE600', highlightColor: '#FFFFFF', outlineColor: '#111111', outlineWidth: 8, shadowColor: '#000000', shadowDepth: 5, shadowOpacity: 0.6, boxEnabled: false, lineSpacing: 1.12, letterSpacing: 0, opacity: 1 },
     sub: { font: 'pretendard-extrabold', size: 50, color: '#FFFFFF', outlineColor: '#000000', outlineWidth: 0, shadowDepth: 0, boxEnabled: true, boxColor: '#111111', boxOpacity: 0.85, boxPadding: 14, lineSpacing: 1.2, letterSpacing: 0, opacity: 1 },
   },
+  // ---- 2026 숏폼 트렌드 디자인 (모두 이 프로그램의 오리지널 디자인, 폰트는 상업용 무료 OFL) ----
+  sticker: {
+    label: '스티커 팝형', desc: '노란 글씨 + 검정·흰 이중 테두리, 살짝 기울어진 스티커', position: 0.42,
+    overlay: [{ t: 'dim', color: '#000000', a: 0.15 }],
+    title: { font: 'blackhansans', size: 128, color: '#FFE94D', highlightColor: '#FF5A7A', outlineColor: '#111111', outlineWidth: 7, outline2Color: '#FFFFFF', outline2Width: 9, shadowColor: '#000000', shadowDepth: 6, shadowOpacity: 0.45, boxEnabled: false, lineSpacing: 1.12, letterSpacing: 0, rotate: -4, opacity: 1 },
+    sub: { font: 'pretendard-extrabold', size: 46, color: '#FFFFFF', outlineWidth: 0, shadowDepth: 0, boxEnabled: true, boxColor: '#111111', boxOpacity: 0.9, boxPadding: 14, lineSpacing: 1.2, letterSpacing: 0, rotate: -4, opacity: 1 },
+  },
+  news: {
+    label: '속보 뉴스형', desc: '빨간 띠 제목 + 노란 보조 문구, 하단 어둡게', position: 0.7,
+    overlay: [{ t: 'grad', y: 0.5, h: 0.5, color: '#000000', from: 0, to: 0.65 }],
+    title: { font: 'gothica1-black', size: 132, color: '#FFFFFF', highlightColor: '#FFE600', outlineWidth: 0, shadowDepth: 0, boxEnabled: true, boxColor: '#E8222B', boxOpacity: 1, boxPadding: 22, lineSpacing: 1.32, letterSpacing: 0, opacity: 1 },
+    sub: { font: 'pretendard-extrabold', size: 46, color: '#111111', outlineWidth: 0, shadowDepth: 0, boxEnabled: true, boxColor: '#FFE600', boxOpacity: 1, boxPadding: 12, lineSpacing: 1.2, letterSpacing: 0, opacity: 1 },
+  },
+  magazine: {
+    label: '매거진 커버형', desc: '흰 테두리 프레임 + 위쪽 명조 제목', position: 0.17,
+    overlay: [{ t: 'grad', y: 0, h: 0.42, color: '#000000', from: 0.55, to: 0 }, { t: 'frame', inset: 40, w: 6, color: '#FFFFFF', a: 0.95 }],
+    title: { font: 'songmyung', size: 112, color: '#FFFFFF', highlightColor: '#F3D9A4', outlineWidth: 0, shadowColor: '#000000', shadowDepth: 3, shadowOpacity: 0.5, boxEnabled: false, lineSpacing: 1.25, letterSpacing: 4, opacity: 1 },
+    sub: { font: 'pretendard-regular', size: 38, color: '#FFFFFF', outlineWidth: 0, shadowColor: '#000000', shadowDepth: 2, shadowOpacity: 0.5, boxEnabled: false, lineSpacing: 1.2, letterSpacing: 8, opacity: 1 },
+  },
+  cinema: {
+    label: '시네마 레터박스형', desc: '위아래 검은 띠 + 영화 자막 같은 명조 제목', position: 0.69,
+    overlay: [{ t: 'grad', y: 0.45, h: 0.44, color: '#000000', from: 0, to: 0.5 }, { t: 'rect', x: 0, y: 0, w: 1, h: 0.11, color: '#000000', a: 1 }, { t: 'rect', x: 0, y: 0.89, w: 1, h: 0.11, color: '#000000', a: 1 }],
+    title: { font: 'songmyung', size: 84, color: '#F5F0E6', highlightColor: '#E9C27A', outlineWidth: 0, shadowColor: '#000000', shadowDepth: 2, shadowOpacity: 0.5, boxEnabled: false, lineSpacing: 1.25, letterSpacing: 6, opacity: 1 },
+    sub: { font: 'pretendard-regular', size: 34, color: '#CFC7B8', outlineWidth: 0, shadowDepth: 0, boxEnabled: false, lineSpacing: 1.2, letterSpacing: 10, opacity: 1 },
+  },
+  neon: {
+    label: '네온 나이트형', desc: '어둡게 깔고 핑크·보라 네온 테두리', position: 0.45,
+    overlay: [{ t: 'dim', color: '#0B0614', a: 0.45 }],
+    title: { font: 'gugi', size: 110, color: '#FFF7FD', highlightColor: '#7CF9FF', outlineColor: '#FF4FB8', outlineWidth: 5, outline2Color: '#6A1FB0', outline2Width: 7, shadowDepth: 0, boxEnabled: false, lineSpacing: 1.2, letterSpacing: 2, opacity: 1 },
+    sub: { font: 'sunflower', size: 46, color: '#7CF9FF', outlineColor: '#0B0614', outlineWidth: 3, shadowDepth: 0, boxEnabled: false, lineSpacing: 1.2, letterSpacing: 4, opacity: 1 },
+  },
+  diary: {
+    label: '다이어리 손글씨형', desc: '크림색 메모지 위 손글씨, 살짝 기울임', position: 0.5,
+    title: { font: 'gaegu', size: 104, color: '#4A3426', highlightColor: '#E46A4A', outlineWidth: 0, shadowColor: '#000000', shadowDepth: 0, boxEnabled: true, boxColor: '#FFF8E7', boxOpacity: 0.95, boxPadding: 24, lineSpacing: 1.35, letterSpacing: 0, rotate: 3, opacity: 1 },
+    sub: { font: 'gaegu', size: 48, color: '#FFF8E7', outlineWidth: 0, shadowDepth: 0, boxEnabled: true, boxColor: '#4A3426', boxOpacity: 0.88, boxPadding: 12, lineSpacing: 1.2, letterSpacing: 0, rotate: 3, opacity: 1 },
+  },
+  pastel: {
+    label: '파스텔 말랑형', desc: '동글동글 큰 글씨 + 핑크 테두리, 아래 파스텔 그라데이션', position: 0.64,
+    overlay: [{ t: 'grad', y: 0.45, h: 0.55, color: '#FFB6D0', from: 0, to: 0.55 }],
+    title: { font: 'dongle', size: 230, color: '#FFFFFF', highlightColor: '#FFF27A', outlineColor: '#FF7FAE', outlineWidth: 9, shadowDepth: 0, boxEnabled: false, lineSpacing: 0.95, letterSpacing: 0, opacity: 1 },
+    sub: { font: 'jua', size: 48, color: '#FF6F9A', outlineWidth: 0, shadowDepth: 0, boxEnabled: true, boxColor: '#FFFFFF', boxOpacity: 0.95, boxPadding: 14, lineSpacing: 1.2, letterSpacing: 0, opacity: 1 },
+  },
+  brush: {
+    label: '붓글씨 임팩트형', desc: '큼직한 붓글씨 + 하단 어둡게', position: 0.7,
+    overlay: [{ t: 'grad', y: 0.4, h: 0.6, color: '#000000', from: 0, to: 0.7 }],
+    title: { font: 'eastseadokdo', size: 200, color: '#FFFFFF', highlightColor: '#FFD58A', outlineWidth: 0, shadowColor: '#000000', shadowDepth: 5, shadowOpacity: 0.7, boxEnabled: false, lineSpacing: 1.0, letterSpacing: 0, opacity: 1 },
+    sub: { font: 'pretendard-bold', size: 42, color: '#FFFFFF', outlineWidth: 0, shadowColor: '#000000', shadowDepth: 2, shadowOpacity: 0.6, boxEnabled: false, lineSpacing: 1.2, letterSpacing: 4, opacity: 1 },
+  },
+  retro: {
+    label: '레트로 간판형', desc: '주황 간판 글씨 + 크림 이중 테두리', position: 0.36,
+    title: { font: 'gugi', size: 112, color: '#FF7A1A', highlightColor: '#FFE14D', outlineColor: '#3B1D0E', outlineWidth: 6, outline2Color: '#FFE9C7', outline2Width: 8, shadowColor: '#000000', shadowDepth: 4, shadowOpacity: 0.4, boxEnabled: false, lineSpacing: 1.15, letterSpacing: 0, rotate: -3, opacity: 1 },
+    sub: { font: 'dohyeon', size: 48, color: '#FFE9C7', outlineWidth: 0, shadowDepth: 0, boxEnabled: true, boxColor: '#3B1D0E', boxOpacity: 0.9, boxPadding: 12, lineSpacing: 1.2, letterSpacing: 0, rotate: -3, opacity: 1 },
+  },
+  marker: {
+    label: '형광펜 강조형', desc: '노란 형광펜 띠 위 검정 굵은 글씨', position: 0.6,
+    title: { font: 'pretendard-extrabold', size: 110, color: '#111111', highlightColor: '#E8222B', outlineWidth: 0, shadowDepth: 0, boxEnabled: true, boxColor: '#FFE600', boxOpacity: 1, boxPadding: 16, lineSpacing: 1.32, letterSpacing: -1, opacity: 1 },
+    sub: { font: 'pretendard-bold', size: 44, color: '#FFFFFF', outlineWidth: 0, shadowDepth: 0, boxEnabled: true, boxColor: '#111111', boxOpacity: 0.9, boxPadding: 12, lineSpacing: 1.2, letterSpacing: 0, opacity: 1 },
+  },
+  minimal: {
+    label: '미니멀 상단형', desc: '얇은 글씨 넓은 자간, 위쪽만 살짝 어둡게', position: 0.14,
+    overlay: [{ t: 'grad', y: 0, h: 0.36, color: '#000000', from: 0.5, to: 0 }],
+    title: { font: 'pretendard-regular', size: 88, color: '#FFFFFF', highlightColor: '#FFE7B0', outlineWidth: 0, shadowColor: '#000000', shadowDepth: 2, shadowOpacity: 0.55, boxEnabled: false, lineSpacing: 1.25, letterSpacing: 6, opacity: 1 },
+    sub: { font: 'pretendard-regular', size: 34, color: '#FFFFFF', outlineWidth: 0, shadowColor: '#000000', shadowDepth: 2, shadowOpacity: 0.5, boxEnabled: false, lineSpacing: 1.2, letterSpacing: 10, opacity: 0.9 },
+  },
+  polaroid: {
+    label: '폴라로이드형', desc: '흰 폴라로이드 테두리 + 아래 손글씨 메모', position: 0.645,
+    overlay: [{ t: 'rect', x: 0, y: 0, w: 1, h: 0.03, color: '#FBFAF6', a: 1 }, { t: 'rect', x: 0, y: 0, w: 0.05, h: 1, color: '#FBFAF6', a: 1 }, { t: 'rect', x: 0.95, y: 0, w: 0.05, h: 1, color: '#FBFAF6', a: 1 }, { t: 'rect', x: 0, y: 0.58, w: 1, h: 0.42, color: '#FBFAF6', a: 1 }],
+    title: { font: 'nanumpen', size: 100, color: '#2F2A26', highlightColor: '#D2553C', outlineWidth: 0, shadowDepth: 0, boxEnabled: false, lineSpacing: 1.05, letterSpacing: 0, opacity: 1 },
+    sub: { font: 'nanumpen', size: 52, color: '#8A8178', outlineWidth: 0, shadowDepth: 0, boxEnabled: false, lineSpacing: 1.1, letterSpacing: 0, opacity: 1 },
+  },
+  tag: {
+    label: '핑크 라벨형', desc: '핑크 라벨 위 흰 글씨, 살짝 기울인 태그', position: 0.3,
+    overlay: [{ t: 'dim', color: '#000000', a: 0.1 }],
+    title: { font: 'pretendard-extrabold', size: 104, color: '#FFFFFF', highlightColor: '#FFF27A', outlineWidth: 0, shadowDepth: 0, boxEnabled: true, boxColor: '#FF5C93', boxOpacity: 1, boxPadding: 22, lineSpacing: 1.35, letterSpacing: -1, rotate: -3, opacity: 1 },
+    sub: { font: 'singleday', size: 52, color: '#FF5C93', outlineWidth: 0, shadowDepth: 0, boxEnabled: true, boxColor: '#FFFFFF', boxOpacity: 1, boxPadding: 12, lineSpacing: 1.2, letterSpacing: 0, rotate: -3, opacity: 1 },
+  },
 };
 
-/** 영상 스타일 → 어울리는 커버 디자인 */
-export function coverDesignForStyle(styleId) {
-  return { premium: 'box', emotional: 'box', cinematic: 'clean', vlog: 'clean', trendy: 'bold', cute: 'bold', info: 'bold' }[styleId] || 'clean';
+// 영상 스타일별로 잘 어울리는 커버 디자인 후보 (앞쪽일수록 잘 어울림)
+const STYLE_COVERS = {
+  premium: ['magazine', 'box', 'cinema', 'minimal'],
+  emotional: ['box', 'diary', 'polaroid', 'minimal', 'brush'],
+  cinematic: ['cinema', 'brush', 'clean', 'magazine'],
+  vlog: ['polaroid', 'clean', 'diary', 'minimal'],
+  trendy: ['sticker', 'bold', 'neon', 'marker', 'news'],
+  cute: ['pastel', 'tag', 'sticker', 'diary'],
+  info: ['marker', 'news', 'bold', 'clean'],
+};
+export function coverDesignsForStyle(styleId) {
+  return STYLE_COVERS[styleId] || ['clean', 'bold', 'box'];
+}
+/** 영상 스타일 → 어울리는 커버 디자인 (pick: 후보 중 몇 번째, 기본 첫 번째) */
+export function coverDesignForStyle(styleId, pick = 0) {
+  const list = coverDesignsForStyle(styleId);
+  return list[((pick % list.length) + list.length) % list.length];
+}
+
+/**
+ * 커버 장면 위에 깔리는 그래픽(어둡게·그라데이션·띠·프레임)을 SVG로 — 미리보기와 렌더링이 같은 SVG를 그린다.
+ * overlay: [{t:'dim'|'grad'|'rect'|'frame', ...}] (x·y·w·h는 화면 비율 0~1, inset·w(frame)는 px)
+ */
+export function overlaySvg(overlay, W = 1080, H = 1920) {
+  if (!overlay?.length) return null;
+  const defs = [];
+  const body = [];
+  overlay.forEach((o, i) => {
+    if (o.t === 'dim') body.push(`<rect x="0" y="0" width="${W}" height="${H}" fill="${o.color}" fill-opacity="${o.a}"/>`);
+    else if (o.t === 'rect') body.push(`<rect x="${(o.x * W).toFixed(1)}" y="${(o.y * H).toFixed(1)}" width="${(o.w * W).toFixed(1)}" height="${(o.h * H).toFixed(1)}" fill="${o.color}" fill-opacity="${o.a}"/>`);
+    else if (o.t === 'grad') {
+      defs.push(`<linearGradient id="g${i}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${o.color}" stop-opacity="${o.from}"/><stop offset="1" stop-color="${o.color}" stop-opacity="${o.to}"/></linearGradient>`);
+      body.push(`<rect x="0" y="${(o.y * H).toFixed(1)}" width="${W}" height="${(o.h * H).toFixed(1)}" fill="url(#g${i})"/>`);
+    } else if (o.t === 'frame') {
+      const k = o.inset + o.w / 2;
+      body.push(`<rect x="${k}" y="${k}" width="${W - 2 * k}" height="${H - 2 * k}" fill="none" stroke="${o.color}" stroke-opacity="${o.a}" stroke-width="${o.w}"/>`);
+    }
+  });
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}"><defs>${defs.join('')}</defs>${body.join('')}</svg>`;
 }
 
 export function wrapCoverTitle(text, per = 10) {
@@ -92,19 +204,26 @@ export function applyCover(tl, media) {
     transitionOut: { type: 'cut', duration: 0 },
     color: null,
     isHighlight: false,
+    overlay: design.overlay || null,
   });
   const title = wrapCoverTitle(c.title);
   const tStyle = { ...design.title, ...(c.titleStyle || {}) };
   const blockH = title.length * tStyle.size * tStyle.lineSpacing + (tStyle.boxEnabled ? tStyle.boxPadding * 2 : 0);
-  const pos = typeof c.position === 'number' ? c.position : design.position;
+  const sStyle = { ...design.sub };
+  const gap = 30 + (sStyle.boxEnabled ? sStyle.boxPadding : 0) + (tStyle.boxEnabled ? tStyle.boxPadding : 0);
+  const subH = c.sub && design.subPosition == null ? sStyle.size * (sStyle.lineSpacing || 1.2) + (sStyle.boxEnabled ? sStyle.boxPadding * 2 : 0) : 0;
+  // 제목+보조 문구 덩어리 전체가 플랫폼 버튼·설명 영역(안전 영역) 안에 들어오게 같이 올리고 내림
+  const sa = safeAreaFor(tl.platform);
+  let cy = (typeof c.position === 'number' ? c.position : design.position) * OUT_H;
+  cy = Math.min(cy, OUT_H - sa.bottom - 10 - (subH ? gap + subH : 0) - blockH / 2);
+  cy = Math.max(cy, sa.top + 10 + blockH / 2);
+  const pos = +(cy / OUT_H).toFixed(4);
   tl.captions.unshift({
     id: 'cap_cover_title', sceneId: 'sc_cover', isCover: true, lines: title, highlight: (c.highlight || []).filter((w) => title.join(' ').includes(w)),
     start: 0, end: +d.toFixed(3), position: pos, animIn: 'none', animOut: 'fade', styleOverride: tStyle,
   });
   if (c.sub) {
-    const sStyle = { ...design.sub };
-    const gap = 30 + (sStyle.boxEnabled ? sStyle.boxPadding : 0) + (tStyle.boxEnabled ? tStyle.boxPadding : 0);
-    const subY = (pos * OUT_H + blockH / 2 + gap + sStyle.size / 2) / OUT_H;
+    const subY = design.subPosition ?? (cy + blockH / 2 + gap + subH / 2) / OUT_H;
     tl.captions.splice(1, 0, {
       id: 'cap_cover_sub', sceneId: 'sc_cover', isCover: true, lines: [String(c.sub).slice(0, 30)], highlight: [],
       start: 0, end: +d.toFixed(3), position: +subY.toFixed(4), animIn: 'none', animOut: 'fade', styleOverride: sStyle,

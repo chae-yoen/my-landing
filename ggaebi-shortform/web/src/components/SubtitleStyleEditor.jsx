@@ -2,6 +2,7 @@ import React, { useEffect, useRef } from 'react';
 import { CAPTION_IN, CAPTION_OUT } from '@shared/timeline.js';
 import { Slider, ColorInput } from './common.jsx';
 import { PreviewRenderer, ensureFonts } from '../player/renderer.js';
+import { SubtitleStyleGallery, drawStyleSample, sampleCanvas } from './DesignGallery.jsx';
 
 /** 자막 스타일 편집기 (프리셋 + 세부 항목) + 미니 미리보기 */
 export default function SubtitleStyleEditor({ value, onChange, catalog, showPresets = true }) {
@@ -11,11 +12,7 @@ export default function SubtitleStyleEditor({ value, onChange, catalog, showPres
     <div className="sub-editor">
       <StylePreview style={s} catalog={catalog} />
       {showPresets && (
-        <div className="chips">
-          {(catalog?.subtitleStyles || []).map((p) => (
-            <button key={p.id} className={`btn chip ${s.id === p.id ? 'on' : ''}`} onClick={() => onChange({ ...p })}>{p.label}</button>
-          ))}
-        </div>
+        <SubtitleStyleGallery styles={catalog?.subtitleStyles || []} value={s.id} catalog={catalog} onPick={(p) => onChange({ ...p })} />
       )}
       <div className="grid2">
         <label className="field">
@@ -31,6 +28,9 @@ export default function SubtitleStyleEditor({ value, onChange, catalog, showPres
         <label className="field"><span className="field-label">외곽선 색상</span><ColorInput value={s.outlineColor} onChange={(v) => set('outlineColor', v)} /></label>
         <Slider label="외곽선 두께" value={s.outlineWidth} min={0} max={12} step={0.5} onChange={(v) => set('outlineWidth', v)} />
         <label className="field"><span className="field-label">그림자 색상</span><ColorInput value={s.shadowColor} onChange={(v) => set('shadowColor', v)} /></label>
+        <label className="field"><span className="field-label">바깥 테두리 색상 (스티커·네온)</span><ColorInput value={s.outline2Color || '#FFFFFF'} onChange={(v) => set('outline2Color', v)} /></label>
+        <Slider label="바깥 테두리 두께" value={s.outline2Width || 0} min={0} max={14} step={0.5} onChange={(v) => set('outline2Width', v)} />
+        <Slider label="기울기" value={s.rotate || 0} min={-10} max={10} step={0.5} fmt={(v) => `${v > 0 ? '+' : ''}${v}°`} onChange={(v) => set('rotate', v)} />
         <Slider label="그림자 거리" value={s.shadowDepth} min={0} max={10} step={0.5} onChange={(v) => set('shadowDepth', v)} />
         <Slider label="그림자 진하기" value={s.shadowOpacity ?? 0.5} min={0} max={1} onChange={(v) => set('shadowOpacity', v)} fmt={(v) => `${Math.round(v * 100)}%`} />
         <label className="check"><input type="checkbox" checked={!!s.boxEnabled} onChange={(e) => set('boxEnabled', e.target.checked)} /> 자막 배경 상자</label>
@@ -58,22 +58,17 @@ export default function SubtitleStyleEditor({ value, onChange, catalog, showPres
 }
 
 /** 자막 스타일 단독 미리보기 (실제 렌더러와 같은 그리기 코드) */
-export function StylePreview({ style, catalog, text = ['분위기 좋은 서울 맛집', '기념일에 방문하기 좋은 곳'], bg }) {
+export function StylePreview({ style, catalog, text = ['분위기 좋은 서울 맛집', '기념일에 방문하기 좋은 곳'] }) {
   const ref = useRef(null);
   useEffect(() => {
     if (!catalog?.fonts || !ref.current) return;
-    const r = new PreviewRenderer(ref.current);
-    r.setFonts(catalog.fonts);
     ensureFonts(catalog.fonts).then(() => {
-      const ctx = ref.current.getContext('2d');
-      const g = ctx.createLinearGradient(0, 0, 1080, 1920);
-      g.addColorStop(0, bg?.[0] || '#c9b79c');
-      g.addColorStop(1, bg?.[1] || '#5f6f61');
-      ctx.fillStyle = g;
-      ctx.fillRect(0, 0, 1080, 1920);
-      r.tl = { subtitleStyle: style, platform: 'all' };
-      r.drawCaption(ctx, { lines: text, highlight: [text[0].split(' ').slice(-1)[0]], start: -10, end: 10, position: 'middle' }, 0, 'all');
+      if (!ref.current) return;
+      const r = new PreviewRenderer(sampleCanvas());
+      r.setFonts(catalog.fonts);
+      drawStyleSample(r, style, text);
+      ref.current.getContext('2d').drawImage(sampleCanvas(), 0, 0, ref.current.width, ref.current.height);
     });
   }, [style, catalog]); // eslint-disable-line
-  return <canvas ref={ref} width={1080} height={1920} className="style-preview" />;
+  return <canvas ref={ref} width={540} height={960} className="style-preview" />;
 }

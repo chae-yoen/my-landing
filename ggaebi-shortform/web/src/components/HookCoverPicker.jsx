@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { api, fileUrl } from '../api.js';
+import { CoverDesignGallery } from './DesignGallery.jsx';
 import { COVER_DESIGNS, coverDesignForStyle, applyCover } from '@shared/cover.js';
 import { Badge, JobProgress, useJob, Slider } from './common.jsx';
 import Player from '../player/Player.jsx';
@@ -95,7 +96,8 @@ export default function HookCoverPicker({ project, tl, updateTl, catalog, tracks
             <span className="field-label">썸네일 보조 문구 (매장명·지역)</span>
             <input value={c.sub || ''} onChange={(e) => setCover({ sub: e.target.value || null })} />
           </label>
-          <div className="chips">{Object.entries(COVER_DESIGNS).map(([k, v]) => <button key={k} className={`btn chip ${c.design === k ? 'on' : ''}`} onClick={() => setCover({ design: k, position: undefined })}>{v.label}</button>)}</div>
+          <div className="field-label">썸네일 디자인 ({Object.keys(COVER_DESIGNS).length}가지 · 지금 고른 사진·문구로 미리 그려져요)</div>
+          <CoverDesignGallery project={project} tl={tl} catalog={catalog} onPick={(k) => setCover({ design: k, position: undefined })} />
         </section>
 
         <section className="card">

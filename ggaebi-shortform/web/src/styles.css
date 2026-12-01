@@ -368,3 +368,12 @@ input[type=range] { accent-color: var(--green-d); }
 .narr-block .handle.r { width: 9px; }
 .narr-block.resizing { box-shadow: 0 0 0 2px #ffd84d; }
 .narr-speed { display: inline-block; margin-right: 4px; padding: 0 4px; border-radius: 4px; background: rgba(0, 0, 0, 0.35); font-size: 10px; }
+.design-gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 10px; margin: 8px 0 12px; }
+.design-gallery.subs { grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); }
+.design-card { display: flex; flex-direction: column; gap: 4px; padding: 4px; border-radius: 12px; border: 2px solid transparent; background: rgba(127, 127, 127, 0.08); cursor: pointer; color: inherit; font: inherit; text-align: center; }
+.design-card canvas { width: 100%; aspect-ratio: 9 / 16; height: auto; border-radius: 8px; background: #222; display: block; }
+.design-card span { font-size: 11px; line-height: 1.25; font-weight: 600; }
+.design-card:hover { border-color: rgba(123, 201, 143, 0.5); }
+.design-card.on { border-color: var(--green-m, #4caf72); background: rgba(123, 201, 143, 0.18); }
+.design-gallery.subs { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+.design-gallery.subs .design-card canvas { aspect-ratio: 360 / 220; }

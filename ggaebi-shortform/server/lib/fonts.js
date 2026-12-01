@@ -15,6 +15,14 @@ export const FONT_LIST = [
   { id: 'jua', file: 'Jua-Regular.ttf', label: '주아체 (귀여운 둥근체)', license: 'OFL-jua.txt', author: 'Woowa Brothers', kind: 'rounded' },
   { id: 'nanummyeongjo-bold', file: 'NanumMyeongjo-Bold.ttf', label: '나눔명조 Bold (고급 명조)', license: 'OFL-nanummyeongjo.txt', author: 'Sandoll / NAVER', kind: 'serif' },
   { id: 'nanumpen', file: 'NanumPenScript-Regular.ttf', label: '나눔손글씨 펜 (브이로그 손글씨)', license: 'OFL-nanumpenscript.txt', author: 'Sandoll / NAVER', kind: 'handwriting' },
+  { id: 'gothica1-black', file: 'GothicA1-Black.ttf', label: '고딕 A1 Black (아주 굵은 임팩트)', license: 'OFL-gothica1.txt', author: 'HanYang I&C', kind: 'gothic_bold' },
+  { id: 'sunflower', file: 'Sunflower-Bold.ttf', label: '해바라기 Bold (깔끔 모던)', license: 'OFL-sunflower.txt', author: 'JIKJI SOFT', kind: 'gothic' },
+  { id: 'dongle', file: 'Dongle-Bold.ttf', label: '동글 Bold (요즘 감성 둥근체)', license: 'OFL-dongle.txt', author: 'Yanghee Ryu', kind: 'rounded' },
+  { id: 'gaegu', file: 'Gaegu-Bold.ttf', label: '개구 Bold (귀여운 손글씨)', license: 'OFL-gaegu.txt', author: 'JIKJI SOFT', kind: 'handwriting' },
+  { id: 'gugi', file: 'Gugi-Regular.ttf', label: '구기 (레트로 간판체)', license: 'OFL-gugi.txt', author: 'TAE System & Typefaces', kind: 'display' },
+  { id: 'singleday', file: 'SingleDay-Regular.ttf', label: '싱글데이 (데코 손글씨)', license: 'OFL-singleday.txt', author: 'DXKorea', kind: 'display' },
+  { id: 'eastseadokdo', file: 'EastSeaDokdo-Regular.ttf', label: '동해독도 (붓 손글씨)', license: 'OFL-eastseadokdo.txt', author: 'YoonDesign', kind: 'handwriting' },
+  { id: 'songmyung', file: 'SongMyung-Regular.ttf', label: '송명 (클래식 명조)', license: 'OFL-songmyung.txt', author: 'JIKJI SOFT', kind: 'serif' },
 ];
 
 function readTables(buf) {

@@ -3,6 +3,7 @@ import {
   OUT_W, OUT_H, layoutScenes, frameStateAt, viewportAt, captionAnimState, splitHighlights, safeAreaFor, captionLayout, textLayout,
 } from '@shared/timeline.js';
 import { fileUrl } from '../api.js';
+import { overlaySvg } from '@shared/cover.js';
 
 const fontLoads = new Map();
 export function ensureFonts(fonts) {
@@ -239,6 +240,7 @@ export class PreviewRenderer {
       }
       ctx.restore();
     }
+    this.drawOverlays(ctx, t);
     const platformId = platform || this.tl.platform;
     if (subtitles) {
       for (const tx of this.tl.texts || []) if (t >= tx.start && t < tx.end) this.drawText(ctx, tx, t, platformId);
@@ -266,6 +268,25 @@ export class PreviewRenderer {
     return this.fonts[id] || Object.values(this.fonts)[0] || { id: 'x', emRatio: 0.85, ascentRatio: 0.8 };
   }
 
+  /** 커버 장면 위 그래픽(어둡게·그라데이션·띠·프레임) — 렌더링과 같은 SVG */
+  drawOverlays(ctx, t) {
+    this.tl.scenes.forEach((s, i) => {
+      if (!s.overlay?.length) return;
+      const it = this.layout.items[i];
+      if (t < it.start || t >= it.end) return;
+      const svg = overlaySvg(s.overlay);
+      this.svgCache = this.svgCache || new Map();
+      let img = this.svgCache.get(svg);
+      if (!img) {
+        img = new Image();
+        img.onload = () => this.onNeedRedraw?.();
+        img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+        this.svgCache.set(svg, img);
+      }
+      if (img.complete && img.naturalWidth) ctx.drawImage(img, 0, 0, OUT_W, OUT_H);
+    });
+  }
+
   drawCaption(ctx, cap, t, platform) {
     const style = { ...this.tl.subtitleStyle, ...(cap.styleOverride || {}) };
     const lay = captionLayout(cap, style, platform);
@@ -276,6 +297,14 @@ export class PreviewRenderer {
     ctx.font = `${px}px "gg-${f.id}", sans-serif`;
     ctx.textBaseline = 'alphabetic';
     if ('letterSpacing' in ctx) ctx.letterSpacing = `${style.letterSpacing || 0}px`;
+    // 기울기: 자막 덩어리 가운데를 중심으로 회전 (ASS \\frz + \\org 와 같은 기준)
+    const rot = Number(style.rotate) || 0;
+    if (rot) {
+      const bc = lay.centers.reduce((a, b) => a + b, 0) / lay.centers.length + anim.dy;
+      ctx.translate(OUT_W / 2, bc);
+      ctx.rotate((rot * Math.PI) / 180);
+      ctx.translate(-OUT_W / 2, -bc);
+    }
     let charBudget = anim.chars;
     lay.lines.forEach((line, li) => {
       const cy = lay.centers[li] + anim.dy;
@@ -316,14 +345,20 @@ export class PreviewRenderer {
       ctx.textAlign = 'left';
       ctx.lineJoin = 'round';
       const bord = style.outlineWidth || 0;
+      const bord2 = style.outline2Width > 0 ? bord + style.outline2Width : 0; // 바깥 두 번째 테두리(스티커·네온)
       if (style.shadowDepth > 0) {
         ctx.save();
         ctx.globalAlpha *= style.shadowOpacity ?? 0.5;
         ctx.fillStyle = style.shadowColor || '#000';
         ctx.strokeStyle = style.shadowColor || '#000';
-        ctx.lineWidth = bord * 2;
-        drawRun(style.shadowColor || '#000', bord > 0, style.shadowDepth, style.shadowDepth);
+        ctx.lineWidth = (bord2 || bord) * 2;
+        drawRun(style.shadowColor || '#000', (bord2 || bord) > 0, style.shadowDepth, style.shadowDepth);
         ctx.restore();
+      }
+      if (bord2) {
+        ctx.strokeStyle = style.outline2Color || '#FFFFFF';
+        ctx.lineWidth = bord2 * 2;
+        drawRun(style.outline2Color || '#FFFFFF', true, 0, 0);
       }
       if (bord > 0) {
         ctx.strokeStyle = style.outlineColor || '#000';

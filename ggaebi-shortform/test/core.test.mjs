@@ -173,3 +173,25 @@ test('배경음악: 최근 영상에서 쓴 곡·장르는 피해서 고름', as
   const first = recommendTracks('emotional', ctx)[0].id;
   assert.notEqual(recommendTracks('emotional', { ...ctx, avoid: [first] })[0].id, first);
 });
+
+test('썸네일·자막 디자인: 10가지 이상, 기울기·이중 테두리·배경 그래픽이 렌더링에 들어감', async () => {
+  const { COVER_DESIGNS, overlaySvg } = await import('../shared/cover.js');
+  const { captionLayout, FONT_ADV } = await import('../shared/timeline.js');
+  const { fontRegistry } = await import('../server/lib/fonts.js');
+  assert.ok(Object.keys(COVER_DESIGNS).length >= 10);
+  assert.ok(Object.keys(SUBTITLE_STYLES).length >= 10);
+  // 디자인·자막에 쓰인 폰트는 모두 실제 파일이 있고 글자 폭 정보도 있음
+  const fonts = Object.fromEntries(fontRegistry().map((f) => [f.id, f]));
+  for (const d of Object.values(COVER_DESIGNS)) for (const st of [d.title, d.sub]) assert.ok(fonts[st.font]?.available && FONT_ADV[st.font], st.font);
+  for (const st of Object.values(SUBTITLE_STYLES)) assert.ok(fonts[st.font]?.available && FONT_ADV[st.font], st.font);
+  const svg = overlaySvg(COVER_DESIGNS.magazine.overlay);
+  assert.match(svg, /linearGradient/);
+  assert.match(svg, /stroke-width="6"/);
+  assert.equal(overlaySvg(null), null);
+  // 너무 긴 큰 제목은 화면 폭에 맞게 줄어듦
+  const big = captionLayout({ lines: ['아주아주긴제목이에요정말로길어요'], position: 0.5, isCover: true }, { ...COVER_DESIGNS.bold.title }, 'all');
+  assert.ok(big.size < COVER_DESIGNS.bold.title.size);
+  const ass = buildAss({ platform: 'all', subtitleStyle: SUBTITLE_STYLES.sticker, captions: [{ id: 'a', lines: ['스티커'], start: 0, end: 2, position: 'middle' }, { id: 'b', lines: ['다이어리'], start: 2, end: 4, position: 'middle', styleOverride: SUBTITLE_STYLES.diary }], texts: [] });
+  assert.ok(ass.includes('Dialogue: 1,')); // 바깥 테두리 층
+  assert.match(ass, /\\frz2\.00/); // 다이어리: 시계 방향 2도 (ASS는 반시계가 +)
+});

@@ -43,6 +43,7 @@ const baseSub = {
   font: 'pretendard-bold', size: 72, color: '#FFFFFF', highlightColor: '#FFE08A', outlineColor: '#000000', outlineWidth: 4,
   shadowColor: '#000000', shadowDepth: 2, shadowOpacity: 0.5, boxEnabled: false, boxColor: '#000000', boxOpacity: 0.55, boxPadding: 18,
   opacity: 1, position: 'bottom', lineSpacing: 1.25, animIn: 'fade', animOut: 'fade', letterSpacing: 0, hookSize: 88,
+  outline2Color: '#FFFFFF', outline2Width: 0, rotate: 0,
 };
 
 export const SUBTITLE_STYLES = {
@@ -54,6 +55,19 @@ export const SUBTITLE_STYLES = {
   keyword: { ...baseSub, id: 'keyword', label: '키워드 강조형 자막', font: 'pretendard-extrabold', size: 74, hookSize: 90, highlightColor: '#7CFFB2', outlineWidth: 5, animIn: 'slideUp' },
   minimal: { ...baseSub, id: 'minimal', label: '미니멀 자막', font: 'pretendard-regular', size: 58, hookSize: 70, outlineWidth: 0, shadowDepth: 2, shadowOpacity: 0.7, highlightColor: '#FFFFFF', letterSpacing: 1 },
   vlog: { ...baseSub, id: 'vlog', label: '브이로그 스타일 자막', font: 'nanumpen', size: 92, hookSize: 108, color: '#FFFFFF', outlineWidth: 0, boxEnabled: true, boxColor: '#2F3E34', boxOpacity: 0.6, boxPadding: 16, highlightColor: '#C8F0C0', animIn: 'typewriter' },
+  // ---- 2026 숏폼 트렌드 자막 (오리지널 디자인 · 폰트는 모두 상업용 무료 OFL) ----
+  sticker: { ...baseSub, id: 'sticker', label: '스티커 이중테두리 자막', font: 'blackhansans', size: 80, hookSize: 98, color: '#FFE94D', highlightColor: '#FF5A7A', outlineColor: '#111111', outlineWidth: 5, outline2Color: '#FFFFFF', outline2Width: 6, shadowDepth: 3, shadowOpacity: 0.35, animIn: 'pop', animOut: 'none' },
+  marker: { ...baseSub, id: 'marker', label: '노랑 형광펜 자막', font: 'pretendard-extrabold', size: 68, hookSize: 84, color: '#111111', highlightColor: '#E8222B', outlineWidth: 0, shadowDepth: 0, boxEnabled: true, boxColor: '#FFE600', boxOpacity: 1, boxPadding: 12, lineSpacing: 1.4, animIn: 'slideUp' },
+  blackbox: { ...baseSub, id: 'blackbox', label: '블랙 박스 자막 (뉴스형)', font: 'pretendard-extrabold', size: 66, hookSize: 82, color: '#FFFFFF', highlightColor: '#FFD400', outlineWidth: 0, shadowDepth: 0, boxEnabled: true, boxColor: '#000000', boxOpacity: 0.85, boxPadding: 14, lineSpacing: 1.4, animIn: 'fade' },
+  whitelabel: { ...baseSub, id: 'whitelabel', label: '화이트 라벨 자막 (스토리형)', font: 'pretendard-bold', size: 66, hookSize: 82, color: '#111111', highlightColor: '#FF4D6D', outlineWidth: 0, shadowDepth: 0, boxEnabled: true, boxColor: '#FFFFFF', boxOpacity: 0.95, boxPadding: 14, lineSpacing: 1.4, animIn: 'pop' },
+  impact: { ...baseSub, id: 'impact', label: '예능 임팩트 자막', font: 'gothica1-black', size: 108, hookSize: 128, color: '#FFFFFF', highlightColor: '#FFE600', outlineColor: '#000000', outlineWidth: 7, shadowDepth: 4, shadowOpacity: 0.6, lineSpacing: 1.15, animIn: 'pop', animOut: 'none' },
+  neon: { ...baseSub, id: 'neon', label: '네온 글로우 자막', font: 'sunflower', size: 74, hookSize: 90, color: '#FFF7FD', highlightColor: '#7CF9FF', outlineColor: '#FF4FB8', outlineWidth: 4, outline2Color: '#5B1E8C', outline2Width: 5, shadowDepth: 0, letterSpacing: 1, animIn: 'fade' },
+  dongle: { ...baseSub, id: 'dongle', label: '동글 말랑 자막', font: 'dongle', size: 170, hookSize: 200, color: '#FFFFFF', highlightColor: '#FFD6F0', outlineColor: '#5A4A8A', outlineWidth: 6, shadowDepth: 0, lineSpacing: 0.95, animIn: 'pop' },
+  diary: { ...baseSub, id: 'diary', label: '다이어리 손글씨 자막', font: 'gaegu', size: 74, hookSize: 90, color: '#4A3426', highlightColor: '#E46A4A', outlineWidth: 0, shadowDepth: 0, boxEnabled: true, boxColor: '#FFF8E7', boxOpacity: 0.92, boxPadding: 14, lineSpacing: 1.4, rotate: -2, animIn: 'fade' },
+  brush: { ...baseSub, id: 'brush', label: '붓글씨 감성 자막', font: 'eastseadokdo', size: 118, hookSize: 146, color: '#FFFFFF', highlightColor: '#FFD58A', outlineWidth: 0, shadowDepth: 4, shadowOpacity: 0.7, lineSpacing: 1.05, animIn: 'fade' },
+  retro: { ...baseSub, id: 'retro', label: '레트로 간판 자막', font: 'gugi', size: 70, hookSize: 86, color: '#FF7A1A', highlightColor: '#FFE14D', outlineColor: '#3B1D0E', outlineWidth: 4, outline2Color: '#FFE9C7', outline2Width: 5, shadowDepth: 2, shadowOpacity: 0.4, animIn: 'pop' },
+  cinema: { ...baseSub, id: 'cinema', label: '시네마 명조 자막', font: 'songmyung', size: 62, hookSize: 76, color: '#F5F0E6', highlightColor: '#E9C27A', outlineWidth: 0, shadowDepth: 3, shadowOpacity: 0.65, letterSpacing: 3, lineSpacing: 1.4, animIn: 'fade' },
+  pinktag: { ...baseSub, id: 'pinktag', label: '핑크 태그 자막', font: 'singleday', size: 74, hookSize: 90, color: '#FFFFFF', highlightColor: '#FFF27A', outlineWidth: 0, shadowDepth: 0, boxEnabled: true, boxColor: '#FF5C93', boxOpacity: 0.95, boxPadding: 14, lineSpacing: 1.4, rotate: -3, animIn: 'pop' },
 };
 
 // 색감 프리셋 — 과도한 왜곡을 피하도록 보정 폭을 작게 유지
