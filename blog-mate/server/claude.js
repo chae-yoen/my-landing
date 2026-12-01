@@ -111,6 +111,19 @@ export async function callClaude({ system, content, schema, tools, effort = 'med
   return { data, text, usage, searchResults };
 }
 
+/** 키 확인 (모델 목록 조회, 토큰 비용 없음) */
+export async function checkConnection() {
+  if (!isConfigured()) throw new AppError('API 키가 설정되지 않았어요', { code: 'not_configured' });
+  try {
+    await getClient().models.retrieve(MODEL);
+  } catch (err) {
+    const e = translateApiError(err);
+    if (err?.status === 404) e.message = `이 키로는 ${MODEL} 모델을 쓸 수 없어요. 콘솔에서 사용 가능한 모델을 확인해 주세요`;
+    e.detail = err?.message || e.detail;
+    throw e;
+  }
+}
+
 /** 텍스트에서 JSON 추출 (```json 블록 또는 가장 바깥 {...}) */
 export function parseJsonLoose(text) {
   if (!text) return undefined;

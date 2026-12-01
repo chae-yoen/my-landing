@@ -1,12 +1,12 @@
 // 깨비의 AI 블로그 메이트 - API 서버
 // - Claude API 키는 서버 환경 변수(.env)에만 저장하고 브라우저로 보내지 않음
 // - 사진/원고는 서버에 저장하지 않음 (요청 처리 중에만 메모리에 있다가 Claude API로 전달)
-import 'dotenv/config';
+import { envInfo, describeKey } from './env.js';
 import express from 'express';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { AppError, callClaude, isConfigured, MODEL } from './claude.js';
+import { AppError, callClaude, checkConnection, isConfigured, MODEL } from './claude.js';
 import * as P from './prompts.js';
 import { fetchNaverPost } from './naver.js';
 
@@ -44,6 +44,20 @@ app.get('/api/health', (_req, res) => {
     storage: 'browser',
   });
 });
+
+// 연결 진단: 실제로 API에 키 확인 요청 (비용 없음)
+app.get(
+  '/api/check',
+  route(async () => {
+    const info = { key: describeKey(), keySource: envInfo.keySource, envFileFound: envInfo.envFileFound, baseUrl: process.env.ANTHROPIC_BASE_URL || '', model: MODEL };
+    try {
+      await checkConnection();
+      return { info, connected: true };
+    } catch (e) {
+      return { info, connected: false, error: { message: e.message, detail: e.detail, code: e.code } };
+    }
+  }),
+);
 
 // 1. 매장 정보 조사
 app.post(
@@ -137,7 +151,10 @@ async function start() {
   }
   app.listen(PORT, HOST, () => {
     console.log(`\n🌿 깨비의 AI 블로그 메이트 → http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`);
-    console.log(`   Claude API: ${isConfigured() ? `연결 준비됨 (${MODEL})` : '키 없음 - .env 에 ANTHROPIC_API_KEY 를 넣어 주세요'}\n`);
+    console.log(`   Claude API: ${isConfigured() ? `키 있음 (${MODEL}) · 키가 맞는지는 환경 설정 → 연결 테스트로 확인` : '키 없음 - .env 에 ANTHROPIC_API_KEY 를 넣어 주세요'}`);
+    console.log(`   키: ${describeKey()} · 출처: ${{ system: '컴퓨터 환경 변수 (.env 보다 우선!)', '.env': '.env 파일', none: '없음' }[envInfo.keySource]}${envInfo.envFileFound ? '' : ' · .env 파일을 찾지 못함'}`);
+    if (process.env.ANTHROPIC_BASE_URL && !/^https:\/\/api\.anthropic\.com\/?$/.test(process.env.ANTHROPIC_BASE_URL)) console.log(`   ⚠️ ANTHROPIC_BASE_URL 이 설정돼 있어요: ${process.env.ANTHROPIC_BASE_URL}`);
+    console.log('');
   });
 }
 start();

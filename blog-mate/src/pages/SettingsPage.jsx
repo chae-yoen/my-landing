@@ -7,6 +7,15 @@ export default function SettingsPage() {
   const { settings, setSettings, health, toast, refreshCounts, style, setStyle } = useApp();
   const [h, setH] = useState(health);
   const [est, setEst] = useState(null);
+  const [check, setCheck] = useState(null);
+  const runCheck = async () => {
+    setCheck({ loading: true });
+    try {
+      setCheck(await api('check'));
+    } catch (e) {
+      setCheck({ connected: false, error: { message: e.message } });
+    }
+  };
   const refresh = async () => {
     try {
       setH(await api('health'));
@@ -41,7 +50,24 @@ export default function SettingsPage() {
       <h1>⚙️ 환경 설정</h1>
       <p className="sub">AI 연결 상태, 데이터 저장·삭제, 개인정보 안내</p>
 
-      <Card title="🤖 AI 연결 상태" actions={<button className="btn sm" onClick={refresh}>새로고침</button>}>
+      <Card title="🤖 AI 연결 상태" actions={<><button className="btn sm primary" onClick={runCheck} disabled={check?.loading}>🔌 연결 테스트</button><button className="btn sm" onClick={refresh}>새로고침</button></>}>
+        {check?.loading && <div className="progress"><span className="spinner" />Claude API에 키 확인 중</div>}
+        {check && !check.loading && (
+          <div className={`alert ${check.connected ? 'info' : 'error'}`} data-testid="check-result">
+            <b>{check.connected ? '✅ 연결 성공! AI 기능을 쓸 수 있어요' : `❌ ${check.error?.message || '연결 실패'}`}</b>
+            {check.info && (
+              <div className="small" style={{ marginTop: 6 }}>
+                키: {check.info.key} · 출처: {{ system: '컴퓨터 환경 변수 (.env 보다 우선 적용돼요)', '.env': '.env 파일', none: '없음' }[check.info.keySource]}
+                {!check.info.envFileFound && ' · .env 파일을 찾지 못했어요 (blog-mate 폴더 안에 있어야 해요)'}
+                {check.info.baseUrl && !/^https:\/\/api\.anthropic\.com\/?$/.test(check.info.baseUrl) && ` · API 주소가 ${check.info.baseUrl} 로 바뀌어 있어요`}
+              </div>
+            )}
+            {!check.connected && check.info?.keySource === 'system' && (
+              <div className="small">컴퓨터에 ANTHROPIC_API_KEY 환경 변수가 따로 있어서 .env 키 대신 그 키가 쓰이고 있어요. 윈도우 '시스템 환경 변수 편집'에서 지우거나 새 키로 바꿔 주세요</div>
+            )}
+            {check.error?.detail && <pre>{String(check.error.detail).slice(0, 300)}</pre>}
+          </div>
+        )}
         <table className="tbl">
           <tbody>
             <tr><td>앱 서버</td><td>{h?.error ? <span className="badge danger">연결 안 됨</span> : <span className="badge ok">연결됨</span>}</td></tr>
