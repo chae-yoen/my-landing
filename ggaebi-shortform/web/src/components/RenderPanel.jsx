@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { api, fileUrl, fmtBytes, fmtDate, fmtTime, useAsync } from '../api.js';
 import { JobProgress, useJob, Badge } from './common.jsx';
 import { go } from '../App.jsx';
+import ShareRender from './ShareRender.jsx';
 
 export function CapcutButtons({ project, onPackage, latest }) {
   const support = useAsync(() => api.get('/api/capcut/support'), []);
@@ -80,6 +81,7 @@ export default function RenderPanel({ project, tl, catalog, toast, reload, resul
                 <a className="btn tiny" href={fileUrl(project.id, r.file, true)}>다운로드</a>
                 <button className="btn tiny ghost danger" onClick={() => del(r)}>삭제</button>
               </div>
+              <ShareRender project={project} render={r} />
             </div>
           </div>
         ))}

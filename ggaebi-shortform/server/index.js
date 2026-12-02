@@ -34,9 +34,147 @@ import { CAPCUT_SUPPORT } from './lib/capcut.js';
 import { makeOutroBackground, aiImageAvailable, findImageModel, AI_IMAGE_COST } from './lib/outroBg.js';
 import { OUTRO_PALETTES } from '../shared/cover.js';
 import { captionForScene } from '../shared/timeline.js';
+import QRCode from 'qrcode';
+import {
+  accessMiddleware, isRemote, roleOf, passwordSet, checkPassword, setPassword, login, logout, listSessions, revokeSession,
+  createInvite, listInvites, deleteInvite, acceptInvite, createShare, listShares, getShare, deleteShare, loginPage, sharePage, pageShell,
+} from './lib/access.js';
+import { tunnelStatus, startTunnel, stopTunnel, installCloudflared } from './lib/tunnel.js';
 
 const app = express();
 app.use(express.json({ limit: '20mb' }));
+app.disable('x-powered-by');
+const wrap = (fn) => (req, res) => {
+  Promise.resolve(fn(req, res)).catch((e) => {
+    const status = e.status || (e instanceof BlogFetchError ? 422 : 400);
+    if (status >= 500 || !(e instanceof BlogFetchError)) console.error(e?.stack || e);
+    res.status(status).json({ error: e.message, code: e.code || null, detail: e.detail || null });
+  });
+};
+
+// 어디서나 접속: 이 PC가 아닌 곳에서 들어오면 로그인(비밀번호·초대 링크) 필요
+app.use(accessMiddleware);
+
+// ---- 로그인 · 초대 · 공유 (공개 경로) ----
+app.get('/login', (req, res) => {
+  if (roleOf(req)) return res.redirect(302, '/');
+  res.type('html').send(loginPage(String(req.query.next || '/')));
+});
+app.post('/api/auth/login', wrap(async (req, res) => {
+  if (!passwordSet()) throw Object.assign(new Error('아직 원격 접속 비밀번호가 없어요'), { status: 403 });
+  login(req, res, req.body?.password);
+  res.json({ ok: true });
+}));
+app.post('/api/auth/logout', (req, res) => { logout(req, res); res.json({ ok: true }); });
+app.get('/api/auth/me', (req, res) => res.json({ role: roleOf(req), remote: isRemote(req), passwordSet: passwordSet() }));
+app.get('/i/:token', (req, res) => {
+  if (!passwordSet()) return res.status(403).type('html').send(pageShell('초대 링크', '<div class="card"><h1>원격 접속이 꺼져 있어요</h1></div>'));
+  if (acceptInvite(req, res, req.params.token)) return res.redirect(302, '/');
+  res.status(404).type('html').send(pageShell('초대 링크', '<div class="card"><div class="logo">🔒</div><h1>만료되었거나 취소된 초대 링크예요</h1><p>초대해 준 사람에게 새 링크를 받아 주세요.</p></div>'));
+});
+function shareTarget(token, count) {
+  const sh = getShare(token, { count });
+  if (!sh) return null;
+  let p;
+  try { p = loadProject(sh.projectId); } catch { return null; }
+  const r = (p.renders || []).find((x) => x.id === sh.renderId);
+  if (!r?.file) return null;
+  const dir = projectDir(p.id);
+  const file = path.join(dir, r.file);
+  if (!fs.existsSync(file)) return null;
+  const cover = r.coverJpg && fs.existsSync(path.join(dir, r.coverJpg)) ? path.join(dir, r.coverJpg) : null;
+  return { sh, p, r, file, cover };
+}
+const goneShare = (res) => res.status(404).type('html').send(pageShell('공유 영상', '<div class="card"><div class="logo">🎬</div><h1>볼 수 없는 영상이에요</h1><p>공유가 끝났거나 링크가 잘못됐어요.</p></div>'));
+app.get('/s/:token', (req, res) => {
+  const t = shareTarget(req.params.token, true);
+  if (!t) return goneShare(res);
+  res.type('html').send(sharePage(req.params.token, t.sh, { hasCover: !!t.cover, origin: publicBase(req) }));
+});
+app.get('/s/:token/video', (req, res) => {
+  const t = shareTarget(req.params.token);
+  if (!t) return res.status(404).end();
+  res.sendFile(t.file, { headers: { 'Cache-Control': 'private, max-age=300' } });
+});
+app.get('/s/:token/cover', (req, res) => {
+  const t = shareTarget(req.params.token);
+  if (!t?.cover) return res.status(404).end();
+  res.sendFile(t.cover);
+});
+app.get('/s/:token/download', (req, res) => {
+  const t = shareTarget(req.params.token);
+  if (!t) return goneShare(res);
+  res.download(t.file, `${(t.sh.title || 'ggaebi-shortform').replace(/[\\/:*?"<>|]/g, '_')}.mp4`);
+});
+
+/** 다른 사람에게 줄 주소의 앞부분: 터널이 켜져 있으면 인터넷 주소, 아니면 지금 연 주소 */
+function publicBase(req) {
+  const t = tunnelStatus();
+  if (t.status === 'running' && t.url) return t.url;
+  const proto = req.headers['x-forwarded-proto'] || 'http';
+  return `${proto}://${req.headers.host}`;
+}
+
+// ---- 어디서나 접속 설정 (이 PC 또는 비밀번호로 로그인한 주인만) ----
+app.get('/api/access', (req, res) => {
+  const base = publicBase(req);
+  res.json({
+    passwordSet: passwordSet(),
+    remote: isRemote(req),
+    tunnel: tunnelStatus(),
+    autoStart: !!getSettings().remoteAutoStart,
+    publicBase: base,
+    invites: listInvites().map((v) => ({ ...v, link: `${base}/i/${v.token}` })),
+    sessions: listSessions(req),
+    shares: listShares().map((v) => ({ ...v, link: `${base}/s/${v.token}` })),
+  });
+});
+app.put('/api/access/password', wrap(async (req, res) => {
+  if (passwordSet() && isRemote(req) && !checkPassword(req.body?.current)) throw Object.assign(new Error('지금 비밀번호가 맞지 않아요'), { status: 401 });
+  const cur = String(req.headers.cookie || '').match(/gg_session=([^;]+)/)?.[1];
+  setPassword(req.body?.password, isRemote(req) ? cur : null);
+  res.json({ ok: true });
+}));
+app.post('/api/access/tunnel/install', wrap(async (req, res) => {
+  const p = await installCloudflared();
+  res.json({ ok: true, path: p, tunnel: tunnelStatus() });
+}));
+app.post('/api/access/tunnel/start', wrap(async (req, res) => {
+  if (!passwordSet()) throw Object.assign(new Error('먼저 원격 접속 비밀번호를 정해 주세요'), { status: 400 });
+  res.json(await startTunnel(PORT));
+}));
+app.post('/api/access/tunnel/stop', (req, res) => {
+  if (isRemote(req)) return res.status(400).json({ error: '원격으로 접속한 상태에서 끄면 다시 켤 수 없어서, 끄기는 이 PC에서만 할 수 있어요' });
+  stopTunnel();
+  res.json(tunnelStatus());
+});
+app.put('/api/access/autostart', (req, res) => res.json(saveSettings({ remoteAutoStart: !!req.body?.on })));
+app.post('/api/access/invites', wrap(async (req, res) => {
+  if (!passwordSet()) throw Object.assign(new Error('먼저 원격 접속 비밀번호를 정해 주세요'), { status: 400 });
+  const v = createInvite(req.body || {});
+  res.json({ ...v, link: `${publicBase(req)}/i/${v.token}` });
+}));
+app.delete('/api/access/invites/:token', (req, res) => { deleteInvite(req.params.token); res.json({ ok: true }); });
+app.delete('/api/access/sessions/:id', (req, res) => { revokeSession(req.params.id); res.json({ ok: true }); });
+app.get('/api/qr', wrap(async (req, res) => {
+  const text = String(req.query.text || '').slice(0, 500);
+  if (!/^https?:\/\//.test(text)) throw Object.assign(new Error('주소만 QR로 만들 수 있어요'), { status: 400 });
+  res.json({ dataUrl: await QRCode.toDataURL(text, { margin: 1, width: 360 }) });
+}));
+
+// ---- 완성 영상 공유 링크 ----
+app.get('/api/projects/:id/shares', (req, res) => {
+  const base = publicBase(req);
+  res.json({ publicBase: base, tunnel: tunnelStatus().status, shares: listShares(req.params.id).map((v) => ({ ...v, link: `${base}/s/${v.token}` })) });
+});
+app.post('/api/projects/:id/shares', wrap(async (req, res) => {
+  const p = loadProject(req.params.id);
+  const r = (p.renders || []).find((x) => x.id === req.body?.renderId);
+  if (!r) throw Object.assign(new Error('공유할 영상을 찾을 수 없어요'), { status: 404 });
+  const v = createShare({ projectId: p.id, renderId: r.id, title: `${p.title || '깨비 숏폼'}${r.label ? ` · ${r.label}` : ''}`, days: req.body?.days ?? 30 });
+  res.json({ ...v, link: `${publicBase(req)}/s/${v.token}` });
+}));
+app.delete('/api/shares/:token', (req, res) => { deleteShare(req.params.token); res.json({ ok: true }); });
 
 const TMP = path.join(DATA_DIR, 'tmp');
 fs.mkdirSync(TMP, { recursive: true });
@@ -46,13 +184,6 @@ const fixName = (n) => {
   try { return Buffer.from(n, 'latin1').toString('utf8'); } catch { return n; }
 };
 
-const wrap = (fn) => (req, res) => {
-  Promise.resolve(fn(req, res)).catch((e) => {
-    const status = e.status || (e instanceof BlogFetchError ? 422 : 400);
-    if (status >= 500 || !(e instanceof BlogFetchError)) console.error(e?.stack || e);
-    res.status(status).json({ error: e.message, code: e.code || null, detail: e.detail || null });
-  });
-};
 
 function cleanupFiles(files) {
   for (const f of files || []) fs.rm(f.path, { force: true }, () => {});
@@ -824,6 +955,9 @@ app.listen(PORT, HOST, () => {
   console.log(`  👉 브라우저에서 열기: ${url}\n`);
   if (!FFMPEG) console.log('  ⚠️  FFmpeg를 찾지 못했어요. 영상 렌더링이 불가능해요. README를 확인해 주세요.\n');
   ensureBuiltinLibrary().then(() => console.log('  🎵 내장 배경음악 준비 완료')).catch((e) => console.error('  음악 생성 실패:', e.message));
+  if (getSettings().remoteAutoStart && passwordSet()) {
+    startTunnel(PORT).then((t) => console.log(`  🌍 어디서나 접속 주소: ${t.url}\n`)).catch((e) => console.error('  🌍 원격 접속 켜기 실패:', e.message));
+  }
   if (process.env.OPEN_BROWSER === '1') {
     const cmd = process.platform === 'win32' ? ['cmd', ['/c', 'start', '', url]] : process.platform === 'darwin' ? ['open', [url]] : ['xdg-open', [url]];
     try { spawn(cmd[0], cmd[1], { detached: true, stdio: 'ignore' }).unref(); } catch { /* */ }

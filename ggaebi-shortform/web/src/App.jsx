@@ -8,6 +8,7 @@ import SubtitleStyles from './pages/SubtitleStyles.jsx';
 import MusicLibrary from './pages/MusicLibrary.jsx';
 import CapcutPage from './pages/CapcutPage.jsx';
 import Settings from './pages/Settings.jsx';
+import RemoteAccess from './pages/RemoteAccess.jsx';
 
 export const AppCtx = createContext(null);
 export const useApp = () => useContext(AppCtx);
@@ -20,7 +21,8 @@ const MENU = [
   { id: 'subtitles', icon: '🔤', label: '자막 스타일 관리' },
   { id: 'music', icon: '🎵', label: '배경음악 라이브러리' },
   { id: 'capcut', icon: '✂️', label: '캡컷 연동' },
-  { id: 'settings', icon: '⚙️', label: '환경 설정' },
+  { id: 'remote', icon: '🌍', label: '어디서나 접속·공유', owner: true },
+  { id: 'settings', icon: '⚙️', label: '환경 설정', owner: true },
 ];
 
 function parseHash() {
@@ -50,6 +52,7 @@ export default function App() {
   const [music, setMusic] = useState({ tracks: [], status: {} });
   const [toasts, setToasts] = useState([]);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [me, setMe] = useState({ role: null, remote: false });
 
   const toast = (text, kind = 'ok') => {
     const id = Math.random();
@@ -63,6 +66,7 @@ export default function App() {
   useEffect(() => {
     const on = () => { setRoute(parseHash()); setMenuOpen(false); };
     window.addEventListener('hashchange', on);
+    api.get('/api/auth/me').then(setMe).catch(() => {});
     reloadCatalog();
     reloadStatus();
     reloadMusic();
@@ -73,7 +77,7 @@ export default function App() {
   }, []);
 
   const page = route.parts[0] || 'new';
-  const ctx = { catalog, status, music, toast, reloadCatalog, reloadStatus, reloadMusic, toasts, sfxList: catalog?.sfx?.map((s) => ({ ...s, url: s.url })) || [] };
+  const ctx = { me, catalog, status, music, toast, reloadCatalog, reloadStatus, reloadMusic, toasts, sfxList: catalog?.sfx?.map((s) => ({ ...s, url: s.url })) || [] };
 
   let content;
   if (page === 'p' && route.parts[1]) content = <Editor key={route.parts[1]} id={route.parts[1]} tab={route.parts[2] || null} />;
@@ -83,7 +87,8 @@ export default function App() {
   else if (page === 'subtitles') content = <SubtitleStyles />;
   else if (page === 'music') content = <MusicLibrary />;
   else if (page === 'capcut') content = <CapcutPage />;
-  else if (page === 'settings') content = <Settings />;
+  else if (page === 'settings' && me.role === 'owner') content = <Settings />;
+  else if (page === 'remote' && me.role === 'owner') content = <RemoteAccess />;
   else content = <NewVideo key={route.query.get('k') || 'new'} />;
 
   const active = page === 'p' ? null : page;
@@ -97,7 +102,7 @@ export default function App() {
         <aside className={`sidebar ${menuOpen ? 'open' : ''}`}>
           <a className="brand side-brand" href="#/new"><span className="logo">🎬</span><span>깨비의<br /><b>AI 숏폼 메이커</b></span></a>
           <nav>
-            {MENU.map((m) => (
+            {MENU.filter((m) => !m.owner || me.role === 'owner').map((m) => (
               <a key={m.id} href={`#/${m.id}`} className={`nav-item ${active === m.id ? 'active' : ''}`}>
                 <span className="nav-icon">{m.icon}</span>{m.label}
               </a>
@@ -107,6 +112,12 @@ export default function App() {
             <StatusDot ok={status?.ffmpeg?.ok} label="영상 렌더러(FFmpeg)" />
             <StatusDot ok={status?.ai?.claude} label="Claude AI" warn />
             <StatusDot ok={music?.status && !music.status.building && music.status.done > 0} label={music?.status?.building ? `음악 준비 중 ${music.status.done}/${music.status.total}` : '내장 음악'} />
+            {me.remote && (
+              <div className="remote-who small">
+                {me.role === 'guest' ? '🙋 초대받은 손님으로 접속 중' : '🌍 인터넷 주소로 접속 중'}
+                <button className="btn tiny ghost" onClick={() => api.post('/api/auth/logout').then(() => { window.location.href = '/login'; })}>로그아웃</button>
+              </div>
+            )}
           </div>
         </aside>
         {menuOpen && <div className="scrim" onClick={() => setMenuOpen(false)} />}

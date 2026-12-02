@@ -4,6 +4,10 @@ async function handle(res) {
   const ct = res.headers.get('content-type') || '';
   const body = ct.includes('application/json') ? await res.json() : await res.text();
   if (!res.ok) {
+    // 인터넷 주소로 들어왔는데 로그인이 풀린 경우 → 로그인 화면으로
+    if (res.status === 401 && body?.code === 'AUTH_REQUIRED') {
+      window.location.href = `/login?next=${encodeURIComponent(window.location.pathname + window.location.hash)}`;
+    }
     const err = new Error(body?.error || `요청 실패 (${res.status})`);
     err.code = body?.code;
     err.detail = body?.detail;
@@ -35,6 +39,10 @@ export function upload(url, files, fields = {}, onProgress, fieldName = 'files')
       try { body = JSON.parse(xhr.responseText); } catch { body = xhr.responseText; }
       if (xhr.status >= 200 && xhr.status < 300) resolve(body);
       else {
+        if (xhr.status === 413) {
+          reject(new Error('파일이 너무 커서 인터넷 주소로는 올릴 수 없어요 (무료 터널은 한 번에 100MB까지). 이 PC에서 직접 올리거나 영상을 줄여 주세요.'));
+          return;
+        }
         const err = new Error(body?.error || `업로드 실패 (${xhr.status})`);
         err.code = body?.code;
         reject(err);
@@ -121,4 +129,17 @@ export async function copyText(t) {
     ta.remove();
     return true;
   }
+}
+
+/** 이 PC가 아닌 곳(인터넷 주소·다른 기기)에서 열었는지 */
+export const isRemoteView = () => !['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname);
+
+/** 클립보드 복사 (휴대폰에선 공유 시트) */
+export async function shareOrCopy(url, title) {
+  try {
+    if (navigator.share && /Android|iPhone|iPad/i.test(navigator.userAgent)) { await navigator.share({ title, url }); return 'shared'; }
+  } catch { /* 취소 */ }
+  try { await navigator.clipboard.writeText(url); return 'copied'; } catch { /* http에서는 막힐 수 있음 */ }
+  window.prompt('이 주소를 복사해 주세요', url);
+  return 'prompt';
 }

@@ -195,3 +195,32 @@ test('썸네일·자막 디자인: 10가지 이상, 기울기·이중 테두리�
   assert.ok(ass.includes('Dialogue: 1,')); // 바깥 테두리 층
   assert.match(ass, /\\frz2\.00/); // 다이어리: 시계 방향 2도 (ASS는 반시계가 +)
 });
+
+test('어디서나 접속: 이 PC만 로그인 없이, 원격은 비밀번호·초대·공유 링크로만', async () => {
+  const A = await import('../server/lib/access.js');
+  const req = (host, extra = {}, addr = '127.0.0.1') => ({ headers: { host, ...extra }, socket: { remoteAddress: addr } });
+  assert.equal(A.isRemote(req('localhost:5178')), false);
+  assert.equal(A.isRemote(req('127.0.0.1:5178')), false);
+  assert.equal(A.isRemote(req('abc.trycloudflare.com')), true); // 터널(cloudflared는 이 PC에서 접속하지만 주소가 다름)
+  assert.equal(A.isRemote(req('localhost:5178', { 'x-forwarded-for': '1.2.3.4' })), true);
+  assert.equal(A.isRemote(req('localhost:5178', {}, '192.168.0.5')), true); // 같은 와이파이의 다른 기기
+  assert.equal(A.roleOf(req('localhost:5178')), 'owner');
+  assert.equal(A.roleOf(req('abc.trycloudflare.com')), null);
+  assert.throws(() => A.setPassword('short'), /8자/);
+  A.setPassword('correct-horse-9');
+  assert.ok(A.checkPassword('correct-horse-9') && !A.checkPassword('wrong-pass-00'));
+  // 초대 링크 → 손님 세션, 초대 끝내면 바로 끊김
+  const inv = A.createInvite({ label: '동생', days: 1 });
+  let cookie = '';
+  const res = { setHeader: (k, v) => { cookie = String(v).split(';')[0]; } };
+  assert.ok(A.acceptInvite(req('abc.trycloudflare.com'), res, inv.token));
+  assert.equal(A.roleOf(req('abc.trycloudflare.com', { cookie })), 'guest');
+  A.deleteInvite(inv.token);
+  assert.equal(A.roleOf(req('abc.trycloudflare.com', { cookie })), null);
+  assert.equal(A.acceptInvite(req('abc.trycloudflare.com'), res, 'nope'), false);
+  // 공유 링크
+  const sh = A.createShare({ projectId: 'p_x', renderId: 'r_1', title: '테스트', days: 30 });
+  assert.equal(A.getShare(sh.token, { count: true }).views, 1);
+  A.deleteShare(sh.token);
+  assert.equal(A.getShare(sh.token), null);
+});

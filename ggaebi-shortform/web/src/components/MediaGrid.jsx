@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { api, upload, fileUrl } from '../api.js';
+import { api, upload, fileUrl, isRemoteView } from '../api.js';
 import { Badge, Dropzone } from './common.jsx';
 import { useApp } from '../App.jsx';
 
@@ -19,8 +19,30 @@ export function flagBadges(m) {
 }
 
 export async function uploadMedia(projectId, files, setProgress) {
-  const res = await upload(`/api/projects/${projectId}/media`, files, {}, (p) => setProgress?.(p));
-  return res;
+  // 인터넷 주소(무료 터널)는 한 번에 100MB까지라, 원격일 땐 90MB 단위로 나눠서 올림
+  const LIMIT = 90 * 1024 * 1024;
+  if (!isRemoteView()) return upload(`/api/projects/${projectId}/media`, files, {}, (p) => setProgress?.(p));
+  const tooBig = files.filter((f) => f.size > 98 * 1024 * 1024);
+  if (tooBig.length) throw new Error(`인터넷 주소로는 한 파일당 약 98MB까지 올릴 수 있어요: ${tooBig.map((f) => f.name).join(', ')} — 이 PC에서 직접 올리거나 영상을 짧게 줄여 주세요.`);
+  const batches = [];
+  let cur = [], size = 0;
+  for (const f of files) {
+    if (cur.length && size + f.size > LIMIT) { batches.push(cur); cur = []; size = 0; }
+    cur.push(f); size += f.size;
+  }
+  if (cur.length) batches.push(cur);
+  const total = files.reduce((a, f) => a + f.size, 0) || 1;
+  let done = 0;
+  const out = { project: null, added: [], errors: [] };
+  for (const b of batches) {
+    const bs = b.reduce((a, f) => a + f.size, 0);
+    const res = await upload(`/api/projects/${projectId}/media`, b, {}, (p) => setProgress?.((done + p * bs) / total));
+    done += bs;
+    out.project = res.project;
+    out.added.push(...(res.added || []));
+    out.errors.push(...(res.errors || []));
+  }
+  return out;
 }
 
 export default function MediaGrid({ project, onProject, categories, showCategory, showUsage, selectable, onSelect, selectedId }) {
