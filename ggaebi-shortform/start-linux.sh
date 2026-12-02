@@ -7,8 +7,8 @@ if ! command -v node >/dev/null 2>&1; then
   read -r -p "엔터를 누르면 닫혀요"
   exit 1
 fi
-if [ ! -d node_modules ]; then
-  echo "[1/2] 처음 실행이라 필요한 프로그램을 설치하고 있어요. 몇 분 걸릴 수 있어요..."
+if ! node scripts/check-deps.cjs; then
+  echo "[1/2] 필요한 프로그램을 설치하고 있어요. 처음이거나 업데이트 직후라면 몇 분 걸릴 수 있어요..."
   npm install || { echo "설치 중 오류가 났어요."; read -r; exit 1; }
 fi
 echo "[2/2] 화면 파일을 최신으로 준비하고 있어요..."

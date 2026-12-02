@@ -9,8 +9,9 @@ if errorlevel 1 (
   pause
   exit /b
 )
-if not exist node_modules (
-  echo [1/2] 처음 실행이라 필요한 프로그램을 설치하고 있어요. 몇 분 걸릴 수 있어요...
+node scripts\check-deps.cjs
+if errorlevel 1 (
+  echo [1/2] 필요한 프로그램을 설치하고 있어요. 처음이거나 업데이트 직후라면 몇 분 걸릴 수 있어요...
   call npm install
   if errorlevel 1 ( echo 설치 중 오류가 났어요. 위 메시지를 확인해 주세요. & pause & exit /b )
 )

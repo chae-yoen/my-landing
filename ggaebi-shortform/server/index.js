@@ -34,7 +34,6 @@ import { CAPCUT_SUPPORT } from './lib/capcut.js';
 import { makeOutroBackground, aiImageAvailable, findImageModel, AI_IMAGE_COST } from './lib/outroBg.js';
 import { OUTRO_PALETTES } from '../shared/cover.js';
 import { captionForScene } from '../shared/timeline.js';
-import QRCode from 'qrcode';
 import {
   accessMiddleware, isRemote, roleOf, passwordSet, checkPassword, setPassword, login, logout, listSessions, revokeSession,
   createInvite, listInvites, deleteInvite, acceptInvite, createShare, listShares, getShare, deleteShare, loginPage, sharePage, pageShell,
@@ -159,6 +158,8 @@ app.delete('/api/access/sessions/:id', (req, res) => { revokeSession(req.params.
 app.get('/api/qr', wrap(async (req, res) => {
   const text = String(req.query.text || '').slice(0, 500);
   if (!/^https?:\/\//.test(text)) throw Object.assign(new Error('주소만 QR로 만들 수 있어요'), { status: 400 });
+  let QRCode;
+  try { QRCode = (await import('qrcode')).default; } catch { throw Object.assign(new Error('QR 코드 프로그램이 아직 설치되지 않았어요. 프로그램을 껐다가 start 파일로 다시 켜 주세요.'), { status: 503 }); }
   res.json({ dataUrl: await QRCode.toDataURL(text, { margin: 1, width: 360 }) });
 }));
 
