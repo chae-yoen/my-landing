@@ -127,8 +127,14 @@ export default function Editor({ id, tab }) {
       try {
         await api.put(`/api/projects/${id}/timeline`, { timeline: tl });
         const j = await api.post(`/api/projects/${id}/narration/generate`, { segmentIds: todo.map((s) => s.id) });
-        await waitJob(j.id);
+        const done = await waitJob(j.id);
         const p = await api.get(`/api/projects/${id}`);
+        if (done?.result?.retimed) {
+          // 문장이 겹쳐서 서버가 장면 길이를 늘렸으면 새 타임라인을 그대로 받음
+          updateTl(() => p.timeline, { history: false });
+          toast(`내레이션이 겹치지 않게 영상 길이를 ${done.result.before.toFixed(1)}초 → ${done.result.after.toFixed(1)}초로 맞췄어요`);
+          return;
+        }
         const fresh = Object.fromEntries(p.timeline.narration.segments.map((s) => [s.id, s]));
         updateTl((x) => {
           for (const s of x.narration?.segments || []) {

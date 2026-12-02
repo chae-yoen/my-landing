@@ -107,7 +107,7 @@ export async function voiceSample(styleId) {
  * - 문장마다 속도(speed)를 따로 줄 수 있다: 실제 속도 = 전체 속도(rate) × 문장 속도
  * - targetDuration(타임라인에서 길이를 직접 늘이거나 줄인 경우)이 있으면 그 길이에 맞게 속도를 다시 정해
  *   음성을 만들고, 남은 미세한 차이는 음높이를 유지하는 시간 늘이기(atempo)로 정확히 맞춘다.
- * - 둘 다 없으면, 다음 문장과 겹칠 만큼 길 때만 조금 빠르게 다시 만든다.
+ * - 다음 문장과 겹칠 만큼 길어도 빠르게 만들지 않는다: 장면 길이를 늘려서 맞춘다(planner.fitTimelineToNarration).
  * segments: [{id, text, start, speed?, targetDuration?}] → { [id]: {file, duration, rate, tempo, speed, rateUsed, fitUsed, tooLong} }
  */
 export async function generateNarration(segments, { voice, rate = 1, dir, total, onProgress, all }) {
@@ -141,10 +141,8 @@ export async function generateNarration(segments, { voice, rate = 1, dir, total,
         fs.renameSync(tmp, abs);
         r = { file: abs, duration: ffprobe(abs).duration };
       } else tempo = 1;
-    } else if (!s.speedSet && r.duration > avail) {
-      used = Math.min(rate * speed * 1.3, rate * speed * (r.duration / avail) * 1.04);
-      r = await synthesize(s.text, voice, { rate: used, outFile: abs });
     }
+    // 다음 문장과 겹칠 만큼 길어도 말을 빠르게 만들지 않아요 — 장면 길이를 늘려서 맞춰요(fitTimelineToNarration)
     out[s.id] = {
       file: rel, duration: +r.duration.toFixed(3), rate: +used.toFixed(3), tempo: +tempo.toFixed(4),
       speed: +speed.toFixed(3), rateUsed: +(rate * speed).toFixed(3), fitUsed: target || null,

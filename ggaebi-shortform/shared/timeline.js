@@ -446,3 +446,11 @@ export function narrNeedsAudio(n, s) {
 export function narrShownDuration(s) {
   return s?.targetDuration || s?.duration || 2;
 }
+
+/** 한국어 내레이션이 읽히는 데 걸리는 대략적인 시간(초) — 음성을 만들기 전 장면 길이를 미리 맞추는 데 사용 */
+export function estimateSpeechSec(text, rate = 1) {
+  const t = String(text || '');
+  const chars = (t.match(/[가-힣A-Za-z0-9]/g) || []).length;
+  const pauses = (t.match(/[,.!?~…]/g) || []).length;
+  return +((chars / 6.6) / Math.max(0.5, rate) + pauses * 0.18 + 0.15).toFixed(2);
+}

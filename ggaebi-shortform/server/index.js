@@ -22,7 +22,7 @@ import {
 import { VIDEO_STYLES, SUBTITLE_STYLES, COLOR_PRESETS, MOODS, PLATFORMS, userStyles, saveUserStyles, allSubtitleStyles } from './lib/styles.js';
 import { TRANSITIONS, MOTIONS, FITS, SAFE_AREAS, CAPTION_IN, CAPTION_OUT, layoutScenes } from '../shared/timeline.js';
 import { fontRegistry } from './lib/fonts.js';
-import { realignToMusic, reflowTimeline, buildTimeline } from './lib/planner.js';
+import { realignToMusic, reflowTimeline, buildTimeline, fitTimelineToNarration } from './lib/planner.js';
 import { renderStill, blurFillCanvas, VARIANTS } from './lib/render.js';
 import { buildCapcutPackage } from './lib/exporter.js';
 import { buildSrt, buildAss } from './lib/subtitles.js';
@@ -746,11 +746,15 @@ app.post('/api/projects/:id/narration/generate', wrap(async (req, res) => {
     // 겹침 판단은 전체 문장 기준으로 하되, 요청한 문장만 다시 만든다
     const all = await generateNarration(segs, { voice: tl.narration.voice, rate: tl.narration.rate || 1, dir, total: tl.total, onProgress: (f, st) => updateJob(job, f, st), all: tl.narration.segments });
     const results = all;
+    let fit = null;
     await withProject(p0.id, (p) => {
       // 생성하는 동안 사용자가 대본을 또 고쳤을 수 있으니, 그때 쓴 대본을 기록해 둔다(바뀌었으면 다시 만들기 대상으로 남음)
       for (const s of p.timeline.narration.segments) if (results[s.id]) Object.assign(s, results[s.id], { voiceUsed: tl.narration.voice, textUsed: segs.find((x) => x.id === s.id)?.text ?? s.text });
+      // 문장이 겹치면 장면을 늘려서 다 들리게
+      fit = fitTimelineToNarration(p.timeline, p);
+      if (fit.changed) addLog(p, `내레이션이 겹치지 않게 영상 길이를 ${fit.before.toFixed(1)}초 → ${fit.after.toFixed(1)}초로 맞췄어요`);
     });
-    return { count: segs.length };
+    return { count: segs.length, retimed: !!fit?.changed, before: fit?.before, after: fit?.after };
   });
   res.json(job);
 }));
@@ -759,6 +763,8 @@ app.post('/api/projects/:id/narration/script', wrap(async (req, res) => {
     if (req.body?.timeline) pp.timeline = req.body.timeline;
     pp.timeline.narration = { ...(pp.timeline.narration || {}), voice: req.body?.voice || pp.timeline.narration?.voice || 'natural-female' };
     await buildNarrationScript(pp, pp.timeline);
+    const fit = fitTimelineToNarration(pp.timeline, pp);
+    if (fit.changed) addLog(pp, `내레이션이 다 들리도록 영상 길이를 ${fit.before.toFixed(1)}초 → ${fit.after.toFixed(1)}초로 맞췄어요`);
   });
   res.json(p);
 }));

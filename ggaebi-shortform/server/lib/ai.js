@@ -303,7 +303,8 @@ export async function aiPlanVideo({ blog, media, settings, styleHint, learnedSty
     quality: [m.flags?.blurry && '흐림', m.flags?.motionBlur && '흔들림', m.flags?.lowRes && '저화질', m.flags?.similarGroup && !m.flags?.bestInGroup && '유사사진 중 차선'].filter(Boolean).join(',') || '양호',
   }));
   const targetSec = settings.duration;
-  const sceneCount = Math.max(4, Math.min(16, Math.round(targetSec / (settings.style === 'trendy' ? 1.6 : 2.6))));
+  // 내레이션이 있으면 말이 다 들리게 장면을 천천히(장면당 약 2.6초 이상)
+  const sceneCount = Math.max(4, Math.min(16, Math.round(targetSec / (narration ? 2.8 : settings.style === 'trendy' ? 1.6 : 2.6))));
   // 사진 외부 전송 동의 시: 기획할 때 사진을 직접 보여줘서 장면마다 그 사진에 맞는 자막을 쓰게 한다
   const content = [];
   if (images?.length) {
@@ -329,7 +330,7 @@ ${JSON.stringify(mediaList)}
 - 영상 분위기: ${settings.mood || '자동'}
 - 자막(장면 묶음) 수: 약 ${Math.max(3, Math.round(sceneCount * 0.75))}개. 각 자막 아래에 사진 1~3장 (같은 사진은 영상 전체에서 최대 1번만 사용)
 ${learnedStyle ? `- 사용자가 승인한 편집 스타일 규칙: ${JSON.stringify(learnedStyle)}` : ''}
-${narration ? '- AI 내레이션 사용: 각 장면 narration에 친구에게 말하듯 자연스러운 1문장(10~25자). 자막을 그대로 읽지 말고 같은 내용을 말로 풀어서. 장면이 짧으면 더 짧게. 블로그 내용 기반.' : '- 내레이션 미사용: narration은 모두 null'}
+${narration ? `- AI 내레이션 사용: 자막 묶음마다 내레이션 1문장 — 묶음의 첫 장면 narration에만 쓰고 같은 묶음의 나머지 장면은 null. 친구에게 말하듯 자연스러운 구어체로, 자막을 그대로 읽지 말고 같은 내용을 말로 풀어서. 한국어 말하기는 1초에 약 6글자라서, 문장 길이(글자 수)는 그 묶음 길이(초) × 5 이하로. 전체 내레이션을 다 읽어도 ${targetSec}초 안에 끝나야 해요. 블로그 내용 기반.` : '- 내레이션 미사용: narration은 모두 null'}
 ${toneBlock(toneSamples)}
 ${CAPTION_VOICE}
 

@@ -224,3 +224,35 @@ test('어디서나 접속: 이 PC만 로그인 없이, 원격은 비밀번호·�
   A.deleteShare(sh.token);
   assert.equal(A.getShare(sh.token), null);
 });
+
+test('내레이션: 문장이 겹치면 말을 빠르게 하지 않고 장면을 늘려서 다 들리게', async () => {
+  const { fitTimelineToNarration } = await import('../server/lib/planner.js');
+  const { estimateSpeechSec } = await import('../shared/timeline.js');
+  assert.ok(Math.abs(estimateSpeechSec('바삭한 치킨에 치즈가 듬뿍 올라가 있어요') - 3.3) < 0.6);
+  const sc = (id, d) => ({ id, duration: d, mediaId: id, transitionOut: { type: 'cut', duration: 0 } });
+  const tl = {
+    scenes: [sc('a', 1.5), sc('b', 1.5), sc('c', 1.5), sc('d', 2)],
+    captions: [
+      { id: 'c1', sceneId: 'a', sceneIds: ['a'], lines: ['하나'], start: 0, end: 1.4 },
+      { id: 'c2', sceneId: 'b', sceneIds: ['b', 'c'], lines: ['둘'], start: 1.65, end: 4.4 },
+      { id: 'c3', sceneId: 'd', sceneIds: ['d'], lines: ['셋'], start: 4.65, end: 6.4 },
+    ],
+    texts: [], sfx: [{ id: 'f', time: 4.6 }],
+    narration: { enabled: true, rate: 1, segments: [
+      { id: 'n1', text: '이 집 치킨은 진짜 바삭바삭하고 맛있었어요', start: 0.15, duration: 4.2, file: 'x.mp3', textUsed: '이 집 치킨은 진짜 바삭바삭하고 맛있었어요' },
+      { id: 'n2', text: '치즈 소스도 듬뿍', start: 1.65, duration: 1.4, file: 'y.mp3', textUsed: '치즈 소스도 듬뿍' },
+      { id: 'n3', text: '또 갈래요', start: 4.8, duration: 1.0, file: 'z.mp3', textUsed: '또 갈래요' },
+    ] },
+  };
+  const r = fitTimelineToNarration(tl);
+  assert.ok(r.changed && r.after > r.before);
+  const segs = tl.narration.segments.slice().sort((a, b) => a.start - b.start);
+  for (let k = 0; k < segs.length - 1; k++) assert.ok(segs[k].start + segs[k].duration + 0.25 <= segs[k + 1].start + 1e-6, `겹침 ${segs[k].id}`);
+  const last = segs[segs.length - 1];
+  assert.ok(last.start + last.duration <= r.after + 1e-6);
+  // 첫 장면이 늘어났고, 뒤 자막·효과음도 같이 밀림
+  assert.ok(tl.scenes[0].duration > 1.5);
+  assert.ok(tl.captions[1].start > 1.65 && tl.sfx[0].time > 4.6);
+  // 이미 충분하면 그대로
+  assert.equal(fitTimelineToNarration(tl).changed, false);
+});

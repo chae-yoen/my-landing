@@ -102,7 +102,7 @@ export function BlogInput({ project, onProject, compact }) {
   );
 }
 
-export function OptionsPanel({ settings, onChange, catalog, status }) {
+export function OptionsPanel({ settings, onChange, catalog, status, hideDuration }) {
   const set = (k, v) => onChange({ ...settings, [k]: v });
   const [custom, setCustom] = useState(typeof settings.duration === 'number' && ![15, 20, 30, 45, 60].includes(settings.duration));
   return (
@@ -113,7 +113,7 @@ export function OptionsPanel({ settings, onChange, catalog, status }) {
           {Object.entries(catalog?.platforms || {}).map(([k, v]) => <button key={k} className={`btn chip ${settings.platform === k ? 'on' : ''}`} onClick={() => set('platform', k)}>{v}</button>)}
         </div>
       </div>
-      <div className="opt">
+      {!hideDuration && <div className="opt">
         <div className="opt-label">영상 길이</div>
         <div className="chips">
           {DURATIONS.map((d) => (
@@ -122,7 +122,7 @@ export function OptionsPanel({ settings, onChange, catalog, status }) {
           ))}
           {custom && <input type="number" min={5} max={180} value={settings.duration} onChange={(e) => set('duration', Number(e.target.value))} style={{ width: 80 }} />}
         </div>
-      </div>
+      </div>}
       <div className="opt">
         <div className="opt-label">영상 분위기</div>
         <div className="chips">{(catalog?.moods || []).map((m) => <button key={m} className={`btn chip ${settings.mood === m ? 'on' : ''}`} onClick={() => set('mood', m)}>{m}</button>)}</div>
@@ -256,10 +256,12 @@ export default function NewVideo() {
         )}
       </section>
 
+      {settings && <DurationPicker settings={settings} onChange={setSettings} media={project?.media || []} />}
+
       {settings && (
         <section className="card">
-          <h2>③ 영상 설정</h2>
-          <OptionsPanel settings={settings} onChange={setSettings} catalog={catalog} status={status} />
+          <h2>④ 영상 설정</h2>
+          <OptionsPanel settings={settings} onChange={setSettings} catalog={catalog} status={status} hideDuration />
           <div className="opt">
             <div className="opt-label">제작 모드</div>
             <div className="chips">
@@ -290,5 +292,43 @@ export default function NewVideo() {
         <JobProgress job={job} onCancel={cancel} />
       </section>
     </div>
+  );
+}
+
+/** ③ 영상 길이: 만들기 전에 전체 길이를 정함 (사진 수·내레이션에 맞춘 추천과 장면 속도 미리보기) */
+export function DurationPicker({ settings, onChange, media }) {
+  const set = (v) => onChange({ ...settings, duration: v });
+  const usable = media.filter((m) => !m.excluded && !m.flags?.exactDuplicateOf && !(m.flags?.similarGroup && !m.flags?.bestInGroup) && !m.flags?.blurry).length;
+  const narr = !!settings.narration;
+  const pace = narr ? 2.6 : settings.style === 'trendy' ? 1.6 : 2.2;
+  const round5 = (x) => Math.round(x / 5) * 5;
+  const rec = usable ? Math.max(narr ? 25 : 15, Math.min(60, round5(usable * pace + 3))) : narr ? 30 : 20;
+  const auto = settings.duration === 'auto';
+  const sec = auto ? rec : Number(settings.duration) || 30;
+  // 커버(약 1초)·엔딩(약 2초)을 뺀 본편에 들어갈 장면 수와 장면 길이
+  const body = Math.max(3, sec - (settings.cover !== false ? 1 : 0) - (settings.outro !== false ? 2 : 0));
+  const minScene = narr ? 1.8 : 1.2;
+  const scenes = usable ? Math.max(1, Math.min(usable, Math.floor(body / minScene), Math.round(body / pace) + 2)) : Math.round(body / pace);
+  const per = body / Math.max(1, scenes);
+  const speed = per < 1.4 ? ['빠름', 'warn'] : per < 2.2 ? ['보통', 'ok'] : per < 3.5 ? ['여유 있게', 'ok'] : ['느긋하게', 'ok'];
+  return (
+    <section className="card">
+      <h2>③ ⏱ 영상 길이</h2>
+      <p className="small muted">완성 영상 전체 길이예요(첫 화면 커버·마지막 엔딩 포함).{usable ? ` 지금 사진·영상 ${usable}장이면 ` : ' '}<b>{rec}초</b>를 추천해요{narr ? ' (내레이션이 다 들리는 속도 기준)' : ''}.</p>
+      <div className="chips">
+        {[15, 20, 30, 45, 60].map((v) => <button key={v} className={`btn chip ${!auto && Number(settings.duration) === v ? 'on' : ''}`} onClick={() => set(v)}>{v}초{v === rec ? ' ⭐' : ''}</button>)}
+        <button className={`btn chip ${auto ? 'on' : ''}`} onClick={() => set('auto')}>🤖 AI가 알아서 ({rec}초쯤)</button>
+      </div>
+      <div className="duration-slider">
+        <input type="range" min={10} max={120} step={1} value={sec} onChange={(e) => set(Number(e.target.value))} aria-label="영상 길이(초)" />
+        <b>{sec}초</b>
+      </div>
+      <div className="small">
+        → 장면 약 <b>{scenes}개</b>, 장면당 약 <b>{per.toFixed(1)}초</b> <span className={`badge ${speed[1]}`}>{speed[0]}</span>
+        {usable > 0 && usable > scenes && <span className="muted"> · 사진 {usable}장 중 좋은 {scenes}장 정도를 골라 써요</span>}
+      </div>
+      {narr && sec < 25 && <div className="hint warn">🎙️ 내레이션을 켰는데 영상이 짧아요. 말이 다 들어가도록 25초 이상을 추천해요.</div>}
+      {narr && <div className="hint">🎙️ 내레이션이 다 들리도록, 말이 길면 장면을 조금 늘려 영상이 몇 초 길어질 수 있어요(문장끼리 겹치거나 말을 빠르게 하지 않아요).</div>}
+    </section>
   );
 }

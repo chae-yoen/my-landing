@@ -54,10 +54,10 @@ export default function NarrationPanel({ project, tl, updateTl, catalog, toast, 
       await api.put(`/api/projects/${project.id}/timeline`, { timeline: tl });
       const j = await api.post(`/api/projects/${project.id}/narration/generate`, { segmentIds });
       setJob(j);
-      await waitJob(j.id, setJob);
+      const done = await waitJob(j.id, setJob);
       const p = await api.get(`/api/projects/${project.id}`);
       updateTl(() => p.timeline, { history: false });
-      toast('내레이션 음성을 만들었어요 🎙️ 미리보기에서 들어보세요');
+      toast(done?.result?.retimed ? `내레이션이 겹치지 않게 영상 길이를 ${done.result.before.toFixed(1)}초 → ${done.result.after.toFixed(1)}초로 맞췄어요 🎙️` : '내레이션 음성을 만들었어요 🎙️ 미리보기에서 들어보세요');
     } catch (e) { toast(e.message, 'err'); }
   };
 
@@ -83,6 +83,9 @@ export default function NarrationPanel({ project, tl, updateTl, catalog, toast, 
             <Slider label="내레이션 음량" value={n.volume ?? 1} min={0} max={2} step={0.05} fmt={(v) => `${Math.round(v * 100)}%`} onChange={(v) => updateTl((x) => { x.narration.volume = v; })} />
             <Slider label="내레이션 중 배경음악 음량" value={n.duckLevel ?? 0.3} min={0} max={1} step={0.05} fmt={(v) => `${Math.round(v * 100)}%`} onChange={(v) => updateTl((x) => { x.narration.duckLevel = v; })} />
           </div>
+          {segs.length > 0 && !segs.some((x) => x.captionId) && segs.length > tl.captions.filter((c) => !c.isCover && !c.isOutro).length + 1 && (
+            <div className="alert small">예전 방식(사진마다 한 문장) 대본이라 문장이 많아서 겹치거나 영상이 길어질 수 있어요. <b>[✍️ AI로 대본 다시 쓰기]</b>를 누르면 자막 묶음마다 한 문장으로 바뀌어요.</div>
+          )}
           <div className="row space-between wrap gap-s">
             <div className="field-label">대본 ({segs.length}문장 · {chars}자)</div>
             <button className="btn small" disabled={busy} onClick={writeScript}>✍️ AI로 대본 다시 쓰기</button>
@@ -100,7 +103,7 @@ export default function NarrationPanel({ project, tl, updateTl, catalog, toast, 
               </div>
               <textarea rows={2} value={s.text} onChange={(e) => updateTl((x) => { x.narration.segments[i].text = e.target.value; })} />
               <SegSpeed s={s} i={i} updateTl={updateTl} />
-              {s.tooLong && <div className="hint warn">말이 조금 길어서 다음 문장과 겹칠 수 있어요. 문장을 줄여 주세요.</div>}
+              {s.tooLong && <div className="hint">이 문장이 길어서 음성을 만들 때 장면을 조금 늘려 다 들리게 맞춰요.</div>}
             </div>
           ))}
           <div className="small muted">예상 비용 약 ${((chars / 1e6) * 16).toFixed(4)} (Google 월 무료 사용량 안이면 무료)</div>

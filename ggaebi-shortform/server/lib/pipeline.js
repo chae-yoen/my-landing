@@ -5,7 +5,7 @@ import { aiAvailable, aiAnalyzeBlog, aiAnalyzeImages, aiPlanVideo, aiGeneratePos
 import { ttsAvailable, generateNarration } from './tts.js';
 import { ruleAnalyzeBlog, ruleHooks } from './ruleAnalysis.js';
 import { computeQualityFlags, ruleClassify, categorySetFor } from './media.js';
-import { rulePlan, buildTimeline, resolveDuration } from './planner.js';
+import { rulePlan, buildTimeline, resolveDuration, fitTimelineToNarration } from './planner.js';
 import { ruleRecommendStyle, VIDEO_STYLES, PLATFORMS, activeLearnedStyle } from './styles.js';
 import { getSettings } from './config.js';
 import { projectDir, addLog, recentMusicIds } from './store.js';
@@ -84,7 +84,7 @@ export async function planStep(p, opts = {}) {
   const styleSetting = p.settings.style || 'auto';
   const rec = ruleRecommendStyle(p.blog || {}, p.media);
   let styleId = styleSetting !== 'auto' ? styleSetting : rec.styleId;
-  const total = resolveDuration(p.settings.duration, p.media.filter((m) => !m.excluded), styleId);
+  const total = resolveDuration(p.settings.duration, p.media.filter((m) => !m.excluded), styleId, !!p.settings.narration);
   let plan = null;
   if (aiAvailable() && !opts.forceRules) {
     try {
@@ -119,7 +119,7 @@ export async function planStep(p, opts = {}) {
   }
   if (!plan.hooks?.length) plan.hooks = ruleHooks(p.blog || {});
   styleId = plan.styleId;
-  const finalTotal = resolveDuration(p.settings.duration, p.media.filter((m) => !m.excluded), styleId);
+  const finalTotal = resolveDuration(p.settings.duration, p.media.filter((m) => !m.excluded), styleId, !!p.settings.narration);
   p.plan = plan;
   const trackId = opts.trackId || await chooseMusicForProject(p, plan);
   p.timeline = buildTimeline(p, plan, { total: finalTotal, trackId });
@@ -132,6 +132,9 @@ export async function planStep(p, opts = {}) {
       addLog(p, `자막·사진 일치 검사 실패: ${e.message}`, 'warn');
     }
   }
+  // 내레이션이 겹치지 않고 다 들리도록, 예상 말하기 시간에 맞춰 장면 길이를 미리 늘려 둠
+  const fit = fitTimelineToNarration(p.timeline, p);
+  if (fit.changed) addLog(p, `내레이션이 다 들리도록 영상 길이를 ${fit.before.toFixed(1)}초 → ${fit.after.toFixed(1)}초로 맞췄어요`);
   p.timelineOriginal = JSON.parse(JSON.stringify(p.timeline));
   p.steps.plan = { done: true, by: plan.generatedBy, at: new Date().toISOString() };
   const used = new Set(p.timeline.scenes.map((s) => s.mediaId));
@@ -282,11 +285,19 @@ export async function ensureNarrationAudio(p, tl, { onProgress } = {}) {
   if (!n.segments?.length) await buildNarrationScript(p, tl);
   const dir = projectDir(p.id);
   const need = tl.narration.segments.filter((s) => s.text && (narrNeedsAudio(tl.narration, s) || !fs.existsSync(path.join(dir, s.file))));
-  if (!need.length) return { made: 0 };
+  if (!need.length) {
+    // 새로 만들 음성이 없어도, 예전에 겹치게 만들어진 내레이션이 있으면 장면을 늘려서 바로잡음
+    const fit = fitTimelineToNarration(tl, p);
+    if (fit.changed) addLog(p, `내레이션이 겹치지 않게 영상 길이를 ${fit.before.toFixed(1)}초 → ${fit.after.toFixed(1)}초로 맞췄어요`);
+    return { made: 0, retimed: fit.changed, fit };
+  }
   const res = await generateNarration(need, { voice: tl.narration.voice, rate: tl.narration.rate || 1, dir, total: tl.total, onProgress, all: tl.narration.segments });
   for (const s of tl.narration.segments) if (res[s.id]) Object.assign(s, res[s.id], { voiceUsed: tl.narration.voice, textUsed: s.text });
   addLog(p, `내레이션 음성 ${need.length}문장 생성`);
-  return { made: need.length };
+  // 실제 음성 길이로 다시 맞춤: 문장이 겹치면 장면을 늘림 (말을 빠르게 하지 않음)
+  const fit = fitTimelineToNarration(tl, p);
+  if (fit.changed) addLog(p, `내레이션이 겹치지 않게 영상 길이를 ${fit.before.toFixed(1)}초 → ${fit.after.toFixed(1)}초로 맞췄어요`);
+  return { made: need.length, retimed: fit.changed, fit };
 }
 
 /**

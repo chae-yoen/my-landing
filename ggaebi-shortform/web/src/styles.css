@@ -386,3 +386,6 @@ input[type=range] { accent-color: var(--green-d); }
 .remote-who { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; padding-top: 10px; border-top: 1px solid rgba(127,127,127,.25); }
 pre.log { white-space: pre-wrap; word-break: break-all; font-size: 11px; max-height: 180px; overflow: auto; }
 .link-box .mono { flex: 1 1 100%; }
+.duration-slider { display: flex; align-items: center; gap: 12px; margin: 10px 0 6px; }
+.duration-slider input[type=range] { flex: 1; }
+.duration-slider b { min-width: 52px; text-align: right; font-size: 18px; }

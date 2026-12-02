@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import { VIDEO_STYLES, SUBTITLE_STYLES, COLOR_PRESETS, subtitleStyleById, PLATFORMS, activeLearnedStyle } from './styles.js';
 import { applyLearnedRules } from './styleLearn.js';
 import { COVER_DESIGNS, coverDesignForStyle, applyCover, removeCover, applyOutro, removeOutro } from '../../shared/cover.js';
-import { captionScenes, layoutScenes, remapTimedItems } from '../../shared/timeline.js';
+import { captionScenes, layoutScenes, remapTimedItems, estimateSpeechSec, narrShownDuration } from '../../shared/timeline.js';
 import { getTrack, recommendTracks } from './music/library.js';
 import { recentMusicIds } from './store.js';
 import { ruleHooks, shortenForCaption, wrapCaption, containsBanned } from './ruleAnalysis.js';
@@ -38,12 +38,18 @@ export function mediaCategory(m) {
   return m.manualCategory || m.ai?.category || m.ruleCategory || '기타';
 }
 
-export function resolveDuration(setting, media, styleId) {
+/** 내레이션이 있으면 말이 다 들리도록 장면을 더 천천히 넘김 */
+export function paceStyle(st, narration) {
+  if (!narration) return st;
+  return { ...st, avgScene: Math.max(st.avgScene, 2.6), minScene: Math.max(st.minScene, 1.8), beatsPerCut: Math.max(st.beatsPerCut || 4, 4) };
+}
+
+export function resolveDuration(setting, media, styleId, narration = false) {
   if (setting === 'auto' || !setting) {
     const good = media.filter((m) => !m.excluded && !(m.flags?.exactDuplicateOf) && !(m.flags?.similarGroup && !m.flags?.bestInGroup) && !m.flags?.blurry).length;
-    const st = VIDEO_STYLES[styleId] || VIDEO_STYLES.emotional;
+    const st = paceStyle(VIDEO_STYLES[styleId] || VIDEO_STYLES.emotional, narration);
     const guess = Math.round((Math.max(4, good) * st.avgScene + 2) / 5) * 5;
-    return Math.max(15, Math.min(45, guess));
+    return Math.max(narration ? 25 : 15, Math.min(narration ? 60 : 45, guess));
   }
   return Math.max(5, Math.min(180, Number(setting) || 30));
 }
@@ -51,7 +57,7 @@ export function resolveDuration(setting, media, styleId) {
 /** AI가 없을 때 사용하는 규칙 기반 기획 */
 export function rulePlan(project, styleId, totalSec) {
   const blog = project.blog;
-  const st = VIDEO_STYLES[styleId] || VIDEO_STYLES.emotional;
+  const st = paceStyle(VIDEO_STYLES[styleId] || VIDEO_STYLES.emotional, !!project.settings.narration);
   const usable = project.media.filter((m) => !m.excluded && !m.flags?.exactDuplicateOf && !(m.flags?.similarGroup && !m.flags?.bestInGroup));
   const ranked = usable.slice().sort((a, b) => qualityScore(b) - qualityScore(a));
   const want = Math.max(3, Math.min(ranked.length, Math.round((totalSec / st.avgScene) * 1.4)));
@@ -198,6 +204,20 @@ export function allocateDurations(scenes, total, style, beatGrid, mediaById) {
     out.push(Math.max(0.5, +(end - prev).toFixed(3)));
     prev = end;
   }
+  // 비트에 맞추다 너무 짧아진 장면은, 여유 있는 긴 장면에서 시간을 빌려와 최소 길이를 지킴 (전체 길이는 그대로)
+  const minOf = (i) => (scenes[i].minD ?? style.minScene) * 0.9;
+  for (let pass = 0; pass < 3; pass++) {
+    const short = out.map((d, i) => Math.max(0, minOf(i) - d));
+    const deficit = short.reduce((a, b) => a + b, 0);
+    if (deficit < 0.02) break;
+    const spare = out.map((d, i) => Math.max(0, d - minOf(i) - 0.2));
+    const spareSum = spare.reduce((a, b) => a + b, 0);
+    if (spareSum < 0.05) break;
+    const take = Math.min(deficit, spareSum);
+    for (let i = 0; i < out.length; i++) {
+      out[i] = +(out[i] + (short[i] / deficit) * take - (spare[i] / spareSum) * take).toFixed(3);
+    }
+  }
   return out;
 }
 
@@ -260,7 +280,7 @@ export function chooseOutroText(project, plan, lastCaption) {
  */
 export function buildTimeline(project, plan, opts = {}) {
   const styleId = plan.styleId || 'emotional';
-  const fullTotal = opts.total || resolveDuration(project.settings.duration, project.media, styleId);
+  const fullTotal = opts.total || resolveDuration(project.settings.duration, project.media, styleId, !!project.settings.narration);
   const cover = project.settings.cover !== false ? chooseCover(project, plan, styleId) : null;
   const wantOutro = project.settings.outro !== false;
   // 커버(약 1초)·엔딩(약 2초) 길이는 음악 박자의 배수로 맞춰 본편 컷의 비트 정렬을 유지
@@ -357,9 +377,9 @@ export function expandGroups(planScenes, mediaById, st, total) {
 function buildTimelineCore(project, plan, opts = {}) {
   const styleId = plan.styleId || 'emotional';
   const learned = project.settings.useLearnedStyle === false ? null : activeLearnedStyle();
-  const st = applyLearnedRules(learned?.rules, VIDEO_STYLES[styleId] || VIDEO_STYLES.emotional, {}).vs;
+  const st = paceStyle(applyLearnedRules(learned?.rules, VIDEO_STYLES[styleId] || VIDEO_STYLES.emotional, {}).vs, !!project.settings.narration);
   const platform = project.settings.platform || 'all';
-  const total = opts.total || resolveDuration(project.settings.duration, project.media, styleId);
+  const total = opts.total || resolveDuration(project.settings.duration, project.media, styleId, !!project.settings.narration);
   const mediaById = Object.fromEntries(project.media.map((m) => [m.id, m]));
   let planScenes = expandGroups(plan.scenes, mediaById, st, total);
   if (!planScenes.length) throw new Error('영상에 사용할 수 있는 사진이 없어요. 사진을 추가해 주세요.');
@@ -522,12 +542,18 @@ function buildTimelineCore(project, plan, opts = {}) {
     segments: [],
   };
   if (narration.enabled) {
-    let acc = 0;
-    scenes.forEach((s) => {
-      const text = s.narration || (s.captionLines || []).join(' ');
-      if (text) narration.segments.push({ id: uid('nr'), sceneId: s.id, text, start: +(acc + 0.2).toFixed(3), duration: 0, file: null });
-      acc += s.duration;
-    });
+    // 자막 묶음(사진 1~3장)마다 한 문장: 장면마다 한 문장씩 넣으면 짧은 장면에 말이 몰려 겹친다
+    const byId = Object.fromEntries(scenes.map((s) => [s.id, s]));
+    for (const c of captions) {
+      const group = (c.sceneIds || [c.sceneId]).map((id) => byId[id]).filter(Boolean);
+      const span = Math.max(0.5, c.end - c.start);
+      const said = [...new Set(group.map((s) => s.narration).filter(Boolean))];
+      // 묶음 안 문장을 이어 붙여도 구간에 들어가면 이어서, 아니면 첫 문장만
+      let text = said.join(' ');
+      if (said.length > 1 && estimateSpeechSec(text) > span * 1.15) text = said[0];
+      if (!text) text = c.lines.join(' ');
+      narration.segments.push({ id: uid('nr'), sceneId: group[0]?.id || c.sceneId, captionId: c.id, text, start: +(c.start + 0.15).toFixed(3), duration: 0, file: null });
+    }
   }
 
   for (const s of scenes) {
@@ -652,4 +678,74 @@ function realignCore(project, tl, trackId, { resnap = true } = {}) {
   tl.music = { ...(tl.music || {}), enabled: true, trackId: track.id, offset: +offset.toFixed(3), bpm: track.bpm, volume: tl.music?.volume ?? 0.8, fadeIn: tl.music?.fadeIn ?? 0.8, fadeOut: tl.music?.fadeOut ?? 1.5 };
   reflowTimeline(tl, prevScenes);
   return tl;
+}
+
+/**
+ * 내레이션이 겹치지 않고 다 들리게 장면 길이를 늘린다.
+ * - 각 문장이 끝나고(실제 음성 길이, 없으면 예상 길이) 0.3초 쉰 뒤에 다음 문장이 시작되도록,
+ *   그 문장이 나오는 장면(자막 묶음)들을 비율대로 늘린다. 말을 빠르게 만들지 않는다.
+ * - 뒤 장면·자막·효과음·내레이션은 같이 밀린다(reflowTimeline). 영상 전체 길이는 늘어날 수 있다.
+ * 반환: { changed, before, after }
+ */
+export function fitTimelineToNarration(tl, project = null) {
+  const mediaById = Object.fromEntries((project?.media || []).map((m) => [m.id, m]));
+  const n = tl.narration;
+  const before = +tl.scenes.reduce((a, s) => a + s.duration, 0).toFixed(3);
+  if (!n?.enabled || !n.segments?.length) return { changed: false, before, after: before };
+  const rate = (n.rate || 1);
+  const need = (seg) => {
+    if (seg.targetDuration) return seg.targetDuration;
+    const fresh = seg.file && seg.duration && seg.textUsed === seg.text;
+    return fresh ? seg.duration : estimateSpeechSec(seg.text, rate * (seg.speed || 1));
+  };
+  const GAP = 0.3;
+  let changed = false;
+  for (let pass = 0; pass < 4; pass++) {
+    const layout = layoutScenes(tl.scenes);
+    const total = layout.total;
+    const sceneAt = (t) => {
+      const i = layout.items.findIndex((it) => t >= it.start - 1e-6 && t < it.end - 1e-6);
+      return i < 0 ? layout.items.length - 1 : i;
+    };
+    const segs = n.segments.filter((x) => x.text).slice().sort((a, b) => a.start - b.start);
+    const add = new Array(tl.scenes.length).fill(0);
+    segs.forEach((seg, k) => {
+      const next = segs[k + 1];
+      const outroIdx = tl.scenes.findIndex((x) => x.isOutro);
+      const limit = next ? next.start : total - 0.1;
+      const want = seg.start + need(seg) + (next ? GAP : 0.2);
+      if (want <= limit + 0.02) return;
+      const extra = want - limit;
+      // 이 문장이 시작하는 장면부터 다음 문장이 시작하는 장면 직전까지 늘림 (커버 장면은 제외)
+      const a = sceneAt(seg.start);
+      let b = next ? sceneAt(next.start) - 1 : (outroIdx > a ? outroIdx - 1 : tl.scenes.length - 1);
+      if (b < a) b = a;
+      const idx = [];
+      for (let i = a; i <= b; i++) if (!tl.scenes[i].isCover) idx.push(i);
+      if (!idx.length) idx.push(a);
+      // 사진 장면을 우선 늘리고, 동영상만 있으면 동영상을 살짝 느리게(최대 0.5배) 해서 늘림
+      const photos = idx.filter((i) => mediaById[tl.scenes[i].mediaId]?.kind !== 'video');
+      const use = photos.length ? photos : idx;
+      const w = use.reduce((acc, i) => acc + tl.scenes[i].duration, 0) || 1;
+      use.forEach((i) => { add[i] += (extra * tl.scenes[i].duration) / w; });
+    });
+    if (!add.some((x) => x > 0.01)) break;
+    const prev = JSON.parse(JSON.stringify(tl.scenes));
+    tl.scenes.forEach((s, i) => {
+      if (add[i] <= 0) return;
+      s.duration = +(s.duration + add[i] + 0.02).toFixed(3);
+      const m = mediaById[s.mediaId];
+      if (m?.kind === 'video' && m.duration) {
+        const avail = Math.max(0.3, m.duration - (s.trimIn || 0));
+        const sp = s.speed || 1;
+        if (avail / sp < s.duration) s.speed = +Math.max(0.5, avail / s.duration).toFixed(3); // 원본이 모자라면 슬로모션으로
+        if (avail / s.speed < s.duration) s.duration = +(avail / s.speed).toFixed(3);
+      }
+    });
+    reflowTimeline(tl, prev);
+    changed = true;
+  }
+  const after = +tl.scenes.reduce((a, s) => a + s.duration, 0).toFixed(3);
+  tl.total = after;
+  return { changed, before, after };
 }
