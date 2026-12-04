@@ -1,8 +1,10 @@
 // 깨비의 AI 숏폼 메이커 — 로컬 서버
+import { BACKGROUND, LOG_FILE } from './lib/bglog.js'; // 가장 먼저: 백그라운드 실행 기록
 import express from 'express';
 import multer from 'multer';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import {
   DATA_DIR, WEB_DIST, FONTS_DIR, MUSIC_DIR, SFX_DIR, getSettings, saveSettings, secretStatus, setSecret, getSecret,
@@ -161,6 +163,48 @@ app.get('/api/qr', wrap(async (req, res) => {
   let QRCode;
   try { QRCode = (await import('qrcode')).default; } catch { throw Object.assign(new Error('QR 코드 프로그램이 아직 설치되지 않았어요. 프로그램을 껐다가 start 파일로 다시 켜 주세요.'), { status: 503 }); }
   res.json({ dataUrl: await QRCode.toDataURL(text, { margin: 1, width: 360 }) });
+}));
+
+// ---- 프로그램 켜고 끄기 (이 PC에서만) ----
+const STARTUP_FILE = process.platform === 'win32' && process.env.APPDATA
+  ? path.join(process.env.APPDATA, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', 'ggaebi-shortform-maker.vbs')
+  : null;
+const localOnly = (req, res) => {
+  // 이 PC 브라우저·실행 파일에서 보낸 요청만 (다른 사이트가 몰래 보내는 요청은 이 머리글을 붙일 수 없음)
+  if (isRemote(req) || req.headers['x-gg-local'] !== '1') { res.status(403).json({ error: '이 PC에서만 할 수 있어요' }); return false; }
+  return true;
+};
+app.get('/api/system', (req, res) => res.json({
+  background: BACKGROUND, logFile: LOG_FILE, platform: process.platform, pid: process.pid,
+  autoLaunch: STARTUP_FILE ? fs.existsSync(STARTUP_FILE) : null, uptimeSec: Math.round(process.uptime()),
+}));
+app.post('/api/system/shutdown', (req, res) => {
+  if (!localOnly(req, res)) return;
+  res.json({ ok: true });
+  console.log('사용자가 프로그램을 껐어요');
+  setTimeout(() => { try { stopTunnel(); } catch { /* */ } process.exit(0); }, 300);
+});
+app.put('/api/system/autolaunch', wrap(async (req, res) => {
+  if (!localOnly(req, res)) return;
+  if (!STARTUP_FILE) throw new Error('PC를 켤 때 자동 실행은 지금은 윈도우에서만 지원해요');
+  if (req.body?.on) {
+    // 창 없이 실행하는 VBScript (한글 경로도 되도록 UTF-16 LE + BOM으로 저장)
+    const root = fileURLToPath(new URL('..', import.meta.url));
+    const q = (x) => x.replace(/"/g, '""');
+    const vbs = [
+      "' 깨비의 AI 숏폼 메이커 - 윈도우를 켤 때 창 없이 자동 실행 (환경 설정에서 끌 수 있어요)",
+      'Set sh = CreateObject("WScript.Shell")',
+      `sh.CurrentDirectory = "${q(root)}"`,
+      'sh.Environment("Process")("GGAEBI_BACKGROUND") = "1"',
+      `sh.Run """${q(process.execPath)}"" ""${q(path.join(root, 'server', 'index.js'))}""", 0, False`,
+      '',
+    ].join('\r\n');
+    fs.mkdirSync(path.dirname(STARTUP_FILE), { recursive: true });
+    fs.writeFileSync(STARTUP_FILE, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(vbs, 'utf16le')]));
+  } else if (fs.existsSync(STARTUP_FILE)) {
+    fs.unlinkSync(STARTUP_FILE);
+  }
+  res.json({ autoLaunch: fs.existsSync(STARTUP_FILE) });
 }));
 
 // ---- 완성 영상 공유 링크 ----
@@ -956,7 +1000,7 @@ if (fs.existsSync(WEB_DIST)) {
 
 const PORT = Number(process.env.PORT) || getSettings().port || 5178;
 const HOST = process.env.HOST || '127.0.0.1';
-app.listen(PORT, HOST, () => {
+const server = app.listen(PORT, HOST, () => {
   const url = `http://localhost:${PORT}`;
   console.log('\n  🎬 깨비의 AI 숏폼 메이커가 실행 중이에요!');
   console.log(`  👉 브라우저에서 열기: ${url}\n`);
@@ -969,6 +1013,13 @@ app.listen(PORT, HOST, () => {
     const cmd = process.platform === 'win32' ? ['cmd', ['/c', 'start', '', url]] : process.platform === 'darwin' ? ['open', [url]] : ['xdg-open', [url]];
     try { spawn(cmd[0], cmd[1], { detached: true, stdio: 'ignore' }).unref(); } catch { /* */ }
   }
+});
+server.on('error', (e) => {
+  if (e.code === 'EADDRINUSE') {
+    console.error(`  이미 깨비 숏폼 메이커가 켜져 있거나 ${PORT}번 포트를 다른 프로그램이 쓰고 있어요. 브라우저에서 http://localhost:${PORT} 를 열어 보세요.`);
+    process.exit(1);
+  }
+  throw e;
 });
 
 export { app, buildTimeline, reflowTimeline, layoutScenes, categorySetFor, summary, saveProject };

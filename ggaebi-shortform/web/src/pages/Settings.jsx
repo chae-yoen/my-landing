@@ -37,6 +37,7 @@ export default function Settings() {
   return (
     <div className="page">
       <div className="hero"><h1>환경 설정</h1><p>API 키, AI 모델, 기본값, 개인정보 동의를 설정해요.</p></div>
+      <AppPower />
       <section className="card">
         <h2>API 키</h2>
         <p className="small muted">키는 이 PC에서 실행 중인 서버(data/secrets.json 또는 .env)에만 저장되고 화면(브라우저) 코드에는 전달되지 않아요. 저장 후에는 앞뒤 몇 글자만 보여요.</p>
@@ -118,5 +119,37 @@ export default function Settings() {
         <p className="small muted">데이터 폴더: {status.dataDir} · 프로젝트 용량 {fmtBytes(status.dataSize)}</p>
       </section>
     </div>
+  );
+}
+
+/** 🖥️ 프로그램 실행: 창 없이(백그라운드) 실행 중인지, 끄기, 윈도우 시작 시 자동 실행 */
+function AppPower() {
+  const { toast, me } = useApp();
+  const sys = useAsync(() => api.get('/api/system'), []);
+  const [busy, setBusy] = useState(false);
+  if (me?.remote || !sys.data) return null;
+  const local = (url, method, body) => fetch(url, { method, headers: { 'Content-Type': 'application/json', 'X-GG-Local': '1' }, body: body ? JSON.stringify(body) : undefined }).then(async (r) => { const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || '실패'); return j; });
+  const d = sys.data;
+  const shutdown = async () => {
+    if (!confirm('깨비 숏폼 메이커를 끌까요? 진행 중인 렌더링이 있으면 멈춰요. 다시 켜려면 start 파일을 실행하면 돼요.')) return;
+    try { await local('/api/system/shutdown', 'POST', {}); } catch (e) { return toast(e.message, 'err'); }
+    document.body.innerHTML = '<div style="font-family:sans-serif;padding:40px;text-align:center"><h2>👋 깨비 숏폼 메이커를 껐어요</h2><p>다시 켜려면 start 파일을 실행해 주세요. 이 탭은 닫아도 돼요.</p></div>';
+  };
+  const auto = async (on) => {
+    setBusy(true);
+    try { await local('/api/system/autolaunch', 'PUT', { on }); await sys.reload(); toast(on ? 'PC를 켜면 깨비 숏폼 메이커가 자동으로 켜져요' : '자동 실행을 껐어요'); } catch (e) { toast(e.message, 'err'); } finally { setBusy(false); }
+  };
+  return (
+    <section className="card">
+      <h2>🖥️ 프로그램 실행 {d.background ? <Badge kind="ok">창 없이 실행 중</Badge> : <Badge kind="neutral">창에서 실행 중</Badge>}</h2>
+      <p className="small muted">{d.background ? 'start 파일로 켜면 검은 창을 닫아도 계속 실행돼요. 다 쓴 뒤엔 여기서 끄거나 stop 파일을 실행해 주세요.' : '지금은 명령 창에서 직접 실행 중이라 그 창을 닫으면 꺼져요. start 파일로 켜면 창을 닫아도 계속 실행돼요.'}</p>
+      <div className="row gap-s wrap">
+        <button className="btn ghost danger" onClick={shutdown}>⏻ 프로그램 끄기</button>
+        {d.autoLaunch !== null && (
+          <label className="check small"><input type="checkbox" checked={!!d.autoLaunch} disabled={busy} onChange={(e) => auto(e.target.checked)} /> PC를 켤 때 자동으로 실행 (창 없이)</label>
+        )}
+      </div>
+      {d.background && <div className="small muted">기록 파일: <code>{d.logFile}</code></div>}
+    </section>
   );
 }

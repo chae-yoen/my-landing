@@ -114,9 +114,10 @@ export async function generateNarration(segments, { voice, rate = 1, dir, total,
   const sorted = segments.slice().sort((a, b) => a.start - b.start);
   const everyone = (all || segments).slice().sort((a, b) => a.start - b.start);
   const out = {};
-  for (let i = 0; i < sorted.length; i++) {
+  // 문장끼리는 서로 상관없으니 4문장씩 동시에 요청 (한 문장씩 기다리던 것보다 훨씬 빠름)
+  let nextIdx = 0, done = 0;
+  const one = async (i) => {
     const s = sorted[i];
-    onProgress?.(i / sorted.length, `음성 생성 ${i + 1}/${sorted.length}`);
     const next = everyone.find((x) => x.start > s.start + 0.01 && x.id !== s.id);
     const avail = Math.max(0.8, (next ? next.start : total - 0.3) - s.start - 0.1);
     const rel = `narration/${s.id}_${Date.now()}.mp3`;
@@ -149,7 +150,12 @@ export async function generateNarration(segments, { voice, rate = 1, dir, total,
       tooLong: r.duration > avail + 0.05,
       fitShort: target ? Math.abs(r.duration - target) > 0.1 : false, // 속도 한계(0.5~2배)로 길이를 다 못 맞춤
     };
-  }
+    done++;
+    onProgress?.(done / sorted.length, `음성 생성 ${done}/${sorted.length}`);
+  };
+  const worker = async () => { while (nextIdx < sorted.length) await one(nextIdx++); };
+  onProgress?.(0, `음성 생성 0/${sorted.length}`);
+  await Promise.all(Array.from({ length: Math.min(4, sorted.length) }, worker));
   return out;
 }
 
