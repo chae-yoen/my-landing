@@ -168,7 +168,7 @@ function SceneInspector({ project, tl, updateTl, selection, setSelection, toast,
               <div className="shot-list">
                 {m.shots.map((sh) => (
                   <button key={sh.id} type="button" className={`shot ${s.shotId === sh.id ? 'on' : ''}`} title={[sh.ai?.description, sh.ai?.action].filter(Boolean).join(' / ')}
-                    onClick={() => set((sc) => { sc.shotId = sh.id; sc.trimIn = trimForShot(sh, sc.duration, sc.speed || 1, m.duration); })}>
+                    onClick={() => set((sc) => { sc.shotId = sh.id; sc.speed = fitSpeedToShot(m, sh, sc.duration, sc.speed || 1); sc.trimIn = trimForShot(sh, sc.duration, sc.speed, shotLimit(m, sh.id)); })}>
                     <img src={fileUrl(project.id, sh.keyFile)} alt="" />
                     <span className="small"><b>{fmtTime(sh.start)}~{fmtTime(sh.end)}</b>{sh.ai?.action ? ` · ${sh.ai.action}` : sh.ai?.description ? ` · ${sh.ai.description}` : sh.cut ? ' · 화면 전환' : ''}</span>
                   </button>
@@ -396,4 +396,18 @@ function trimForShot(shot, dur, speed = 1, videoDuration = Infinity) {
   t = Math.max(t, shot.start);
   t = Math.min(t, Math.max(0, videoDuration - need));
   return +Math.max(0, t).toFixed(3);
+}
+
+/** 다음 실제 컷(다른 장면) 시작 시각 — 그 전까지만 써야 다른 장면이 안 섞임 (서버 videoShots.shotLimit과 같은 계산) */
+function shotLimit(m, shotId) {
+  const shots = m?.shots || [];
+  const i = shots.findIndex((x) => x.id === shotId);
+  if (i < 0) return m?.duration || Infinity;
+  for (let k = i + 1; k < shots.length; k++) if (shots[k].cut) return shots[k].start;
+  return m.duration || shots[shots.length - 1].end;
+}
+/** 장면이 컷까지 남은 길이보다 길면 살짝 느리게(최대 0.5배) */
+function fitSpeedToShot(m, shot, dur, speed = 1) {
+  const room = shotLimit(m, shot.id) - shot.start;
+  return dur * speed > room ? +Math.max(0.5, room / dur).toFixed(3) : speed;
 }

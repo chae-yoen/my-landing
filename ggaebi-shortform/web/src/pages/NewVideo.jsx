@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { api, upload } from '../api.js';
 import { useApp, go } from '../App.jsx';
-import MediaGrid, { ACCEPT_MEDIA, uploadMedia } from '../components/MediaGrid.jsx';
+import MediaGrid, { ACCEPT_MEDIA, uploadMedia, uploadText } from '../components/MediaGrid.jsx';
 import { Dropzone, JobProgress, useJob, Badge } from '../components/common.jsx';
 import VoicePicker from '../components/VoicePicker.jsx';
 
@@ -248,7 +248,7 @@ export default function NewVideo() {
         {!project?.media?.length ? (
           <Dropzone onFiles={onFiles} accept={ACCEPT_MEDIA}>
             <div className="dz-inner big">
-              {uploading != null ? `업로드·분석 중… ${Math.round(uploading * 100)}%` : <>📸 사진·동영상을 여기로 끌어다 놓거나 클릭해서 선택<br /><span className="small muted">사진 JPG·PNG·WEBP·HEIC / 동영상 MP4·MOV·M4V·WEBM · 여러 개 한 번에 가능</span></>}
+              {uploading != null ? uploadText(uploading, '업로드·분석 중…') : <>📸 사진·동영상을 여기로 끌어다 놓거나 클릭해서 선택<br /><span className="small muted">사진 JPG·PNG·WEBP·HEIC / 동영상 MP4·MOV·M4V·WEBM · 여러 개 한 번에 가능</span></>}
             </div>
           </Dropzone>
         ) : (

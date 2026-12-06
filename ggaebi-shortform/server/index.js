@@ -3,6 +3,7 @@ import { BACKGROUND, LOG_FILE } from './lib/bglog.js'; // 가장 먼저: 백그�
 import express from 'express';
 import multer from 'multer';
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
@@ -502,6 +503,77 @@ app.post('/api/projects/:id/media', upload.array('files', 300), wrap(async (req,
     if (p.steps.media) p.steps.media = null;
   });
   res.json({ project: p, added: results.map((m) => m.id), errors });
+}));
+
+// ---- 나눠 올리기 (휴대폰·인터넷 주소용): 큰 파일도 조각으로 여러 개 동시에, 실패한 조각만 다시 ----
+// 1) init → uploadId  2) 조각 PUT (순서 상관없음, 같은 조각 다시 보내도 됨)  3) finish → 합쳐서 처리(백그라운드 작업)
+const CHUNK_DIR = path.join(TMP, 'chunks');
+const CHUNK_SIZE = 8 * 1024 * 1024;
+const MAX_UPLOAD = 4 * 1024 * 1024 * 1024;
+fs.mkdirSync(CHUNK_DIR, { recursive: true });
+// 하루 넘게 끝나지 않은 조각은 정리
+for (const d of fs.readdirSync(CHUNK_DIR)) {
+  try { if (Date.now() - fs.statSync(path.join(CHUNK_DIR, d)).mtimeMs > 86400e3) fs.rmSync(path.join(CHUNK_DIR, d), { recursive: true, force: true }); } catch { /* */ }
+}
+// 동시에 처리(변환·분석)하는 파일 수 제한: PC가 버벅이지 않게
+let ingesting = 0;
+const ingestWait = [];
+async function withIngestSlot(fn) {
+  if (ingesting >= 2) await new Promise((r) => ingestWait.push(r));
+  ingesting++;
+  try { return await fn(); } finally { ingesting--; ingestWait.shift()?.(); }
+}
+
+app.post('/api/projects/:id/upload/init', wrap(async (req, res) => {
+  loadProject(req.params.id);
+  const size = Number(req.body?.size) || 0;
+  if (!size || size > MAX_UPLOAD) throw Object.assign(new Error('파일 크기를 확인해 주세요 (최대 4GB)'), { status: 400 });
+  const name = String(req.body?.name || 'file').replace(/[\\/:*?"<>|]/g, '_').slice(0, 120);
+  const uploadId = `up_${crypto.randomBytes(8).toString('hex')}`;
+  fs.mkdirSync(path.join(CHUNK_DIR, uploadId));
+  fs.writeFileSync(path.join(CHUNK_DIR, uploadId, 'meta.json'), JSON.stringify({ projectId: req.params.id, name, size, chunks: Math.ceil(size / CHUNK_SIZE) }));
+  res.json({ uploadId, chunkSize: CHUNK_SIZE, chunks: Math.ceil(size / CHUNK_SIZE) });
+}));
+app.put('/api/projects/:id/upload/:uid/:index', express.raw({ type: '*/*', limit: CHUNK_SIZE + 1024 }), wrap(async (req, res) => {
+  const dir = path.join(CHUNK_DIR, String(req.params.uid).replace(/[^\w]/g, ''));
+  const meta = JSON.parse(fs.readFileSync(path.join(dir, 'meta.json'), 'utf8'));
+  const i = Number(req.params.index);
+  if (meta.projectId !== req.params.id || !(i >= 0 && i < meta.chunks)) throw Object.assign(new Error('잘못된 조각'), { status: 400 });
+  const expect = i === meta.chunks - 1 ? meta.size - i * CHUNK_SIZE : CHUNK_SIZE;
+  if (!Buffer.isBuffer(req.body) || req.body.length !== expect) throw Object.assign(new Error(`조각 크기가 달라요 (${req.body?.length}/${expect})`), { status: 400 });
+  fs.writeFileSync(path.join(dir, `${i}.part`), req.body);
+  res.json({ ok: true });
+}));
+app.post('/api/projects/:id/upload/:uid/finish', wrap(async (req, res) => {
+  const uid = String(req.params.uid).replace(/[^\w]/g, '');
+  const dir = path.join(CHUNK_DIR, uid);
+  const meta = JSON.parse(fs.readFileSync(path.join(dir, 'meta.json'), 'utf8'));
+  const missing = [];
+  for (let i = 0; i < meta.chunks; i++) if (!fs.existsSync(path.join(dir, `${i}.part`))) missing.push(i);
+  if (missing.length) return res.status(409).json({ error: '아직 안 올라간 조각이 있어요', missing });
+  // 큰 동영상은 변환에 시간이 걸려서(인터넷 주소는 100초 넘게 기다리면 끊김) 백그라운드 작업으로
+  const job = runJob('upload', req.params.id, `파일 처리: ${meta.name}`, async (job) => {
+    const ext = path.extname(meta.name);
+    const whole = path.join(TMP, `${uid}${ext}`);
+    const out = fs.openSync(whole, 'w');
+    try {
+      for (let i = 0; i < meta.chunks; i++) fs.writeSync(out, fs.readFileSync(path.join(dir, `${i}.part`)));
+    } finally { fs.closeSync(out); }
+    fs.rmSync(dir, { recursive: true, force: true });
+    if (fs.statSync(whole).size !== meta.size) throw new Error('파일이 덜 올라왔어요. 다시 올려 주세요.');
+    updateJob(job, 0.2, '사진·동영상 변환 중');
+    try {
+      const m = await withIngestSlot(() => ingestFile(whole, meta.name, projectDir(req.params.id)));
+      const p = await withProject(req.params.id, (p) => {
+        m.order = p.media.length;
+        p.media.push(m);
+        computeQualityFlags(p.media);
+        if (p.steps.media) p.steps.media = null;
+      });
+      return { added: [m.id], mediaCount: p.media.length };
+    } finally { fs.rm(whole, { force: true }, () => {}); }
+  });
+  res.json(job);
 }));
 
 app.patch('/api/projects/:id/media/:mid', wrap(async (req, res) => {
@@ -1030,7 +1102,7 @@ const server = app.listen(PORT, HOST, () => {
   }
   if (process.env.OPEN_BROWSER === '1') {
     const cmd = process.platform === 'win32' ? ['cmd', ['/c', 'start', '', url]] : process.platform === 'darwin' ? ['open', [url]] : ['xdg-open', [url]];
-    try { spawn(cmd[0], cmd[1], { detached: true, stdio: 'ignore' }).unref(); } catch { /* */ }
+    try { spawn(cmd[0], cmd[1], { detached: true, stdio: 'ignore', windowsHide: true }).unref(); } catch { /* */ }
   }
 });
 server.on('error', (e) => {

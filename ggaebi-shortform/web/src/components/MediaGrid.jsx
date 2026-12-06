@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { api, upload, fileUrl, isRemoteView } from '../api.js';
+import { uploadChunked } from '../upload.js';
 import { Badge, Dropzone } from './common.jsx';
 import { useApp } from '../App.jsx';
 
@@ -19,30 +20,23 @@ export function flagBadges(m) {
 }
 
 export async function uploadMedia(projectId, files, setProgress) {
-  // 인터넷 주소(무료 터널)는 한 번에 100MB까지라, 원격일 땐 90MB 단위로 나눠서 올림
-  const LIMIT = 90 * 1024 * 1024;
+  // 이 PC에서는 한 번에 바로, 휴대폰·인터넷 주소에서는 사진 줄이기 + 조각 동시 업로드 + 재시도
   if (!isRemoteView()) return upload(`/api/projects/${projectId}/media`, files, {}, (p) => setProgress?.(p));
-  const tooBig = files.filter((f) => f.size > 98 * 1024 * 1024);
-  if (tooBig.length) throw new Error(`인터넷 주소로는 한 파일당 약 98MB까지 올릴 수 있어요: ${tooBig.map((f) => f.name).join(', ')} — 이 PC에서 직접 올리거나 영상을 짧게 줄여 주세요.`);
-  const batches = [];
-  let cur = [], size = 0;
-  for (const f of files) {
-    if (cur.length && size + f.size > LIMIT) { batches.push(cur); cur = []; size = 0; }
-    cur.push(f); size += f.size;
-  }
-  if (cur.length) batches.push(cur);
-  const total = files.reduce((a, f) => a + f.size, 0) || 1;
-  let done = 0;
-  const out = { project: null, added: [], errors: [] };
-  for (const b of batches) {
-    const bs = b.reduce((a, f) => a + f.size, 0);
-    const res = await upload(`/api/projects/${projectId}/media`, b, {}, (p) => setProgress?.((done + p * bs) / total));
-    done += bs;
-    out.project = res.project;
-    out.added.push(...(res.added || []));
-    out.errors.push(...(res.errors || []));
-  }
-  return out;
+  const mb = (b) => (b / 1024 / 1024).toFixed(1);
+  return uploadChunked(projectId, files, (s) => {
+    if (s.phase === 'shrink') setProgress?.({ pct: 0, text: `사진 크기 줄이는 중 ${s.done + 1}/${s.total} (화질은 그대로)` });
+    else if (s.phase === 'upload') {
+      const pct = s.done / s.total;
+      const eta = s.etaSec != null ? (s.etaSec > 90 ? ` · 약 ${Math.ceil(s.etaSec / 60)}분 남음` : ` · 약 ${Math.ceil(s.etaSec)}초 남음`) : '';
+      setProgress?.({ pct, text: `올리는 중 ${Math.round(pct * 100)}% (${mb(s.done)}/${mb(s.total)}MB${s.bytesPerSec ? ` · ${mb(s.bytesPerSec)}MB/s` : ''}${eta})${s.saved > 1e6 ? ` · 사진 줄여서 ${mb(s.saved)}MB 아낌` : ''}` });
+    } else if (s.phase === 'process') setProgress?.({ pct: 1, text: `PC에서 처리 중 ${s.done}/${s.total} (동영상은 변환에 시간이 조금 걸려요)` });
+  });
+}
+
+/** 업로드 진행 표시 문구 (숫자 또는 {pct, text}) */
+export function uploadText(u, prefix = '업로드 중') {
+  if (u == null) return '';
+  return typeof u === 'number' ? `${prefix} ${Math.round(u * 100)}%` : u.text;
 }
 
 export default function MediaGrid({ project, onProject, categories, showCategory, showUsage, selectable, onSelect, selectedId }) {
@@ -124,7 +118,7 @@ export default function MediaGrid({ project, onProject, categories, showCategory
         ))}
         {!selectable && (
           <Dropzone onFiles={onFiles} accept={ACCEPT_MEDIA}>
-            <div className="add-more">{uploading != null ? `업로드 중 ${Math.round(uploading * 100)}%` : '＋ 파일 추가'}</div>
+            <div className="add-more">{uploading != null ? uploadText(uploading) : '＋ 파일 추가'}</div>
           </Dropzone>
         )}
       </div>

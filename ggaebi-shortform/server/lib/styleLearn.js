@@ -12,7 +12,7 @@ import { userStyles, saveUserStyles, SUBTITLE_STYLES } from './styles.js';
 
 function runCapture(args) {
   return new Promise((resolve, reject) => {
-    const p = spawn(FFMPEG.path, ['-hide_banner', '-nostdin', ...args]);
+    const p = spawn(FFMPEG.path, ['-hide_banner', '-nostdin', ...args], { windowsHide: true });
     let err = '';
     p.stderr.on('data', (d) => { err += d; });
     p.on('error', reject);

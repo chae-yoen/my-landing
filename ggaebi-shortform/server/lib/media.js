@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import sharp from 'sharp';
-import { runFfmpeg, ffprobe } from './ffmpeg.js';
+import { runFfmpeg, ffprobe, hasFilter } from './ffmpeg.js';
 
 export const IMAGE_EXT = ['.jpg', '.jpeg', '.png', '.webp', '.heic', '.heif'];
 export const VIDEO_EXT = ['.mp4', '.mov', '.m4v', '.webm'];
@@ -86,7 +86,13 @@ export async function ingestFile(tmpPath, originalName, projectDir) {
   if (!info.hasVideo) throw Object.assign(new Error(`${originalName}: 영상 트랙을 찾을 수 없어요.`), { code: 'NO_VIDEO' });
   const proxyFile = path.join(dirs.work, `${id}_proxy.mp4`);
   // 브라우저 미리보기 + 렌더링 소스로 쓰는 H.264 변환본 (HEVC·WEBM도 재생 가능하도록)
-  await runFfmpeg(['-i', originalFile, '-map', '0:v:0', '-map', '0:a:0?', '-vf', "scale='if(gt(iw,ih),min(1920,iw),-2)':'if(gt(iw,ih),-2,min(1920,ih))',fps=30,format=yuv420p",
+  // 60fps로 찍은 영상은 60fps 그대로 (슬로모션 때 진짜 프레임을 써서 부드럽게), 그 외 30fps
+  const fpsOut = info.fps > 40 ? 60 : 30;
+  // HDR 영상은 일반(SDR) 색으로 톤매핑 — 안 하면 색이 바래 보임 (FFmpeg에 필터가 있을 때만)
+  const tonemap = info.hdr && hasFilter('zscale') && hasFilter('tonemap')
+    ? 'zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,'
+    : '';
+  await runFfmpeg(['-i', originalFile, '-map', '0:v:0', '-map', '0:a:0?', '-vf', `${tonemap}scale='if(gt(iw,ih),min(1920,iw),-2)':'if(gt(iw,ih),-2,min(1920,ih))',fps=${fpsOut},format=yuv420p`,
     '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-c:a', 'aac', '-b:a', '160k', '-ar', '48000', '-movflags', '+faststart', proxyFile]);
   const pinfo = ffprobe(proxyFile);
   const thumbFile = path.join(dirs.thumb, `${id}.jpg`);
@@ -104,6 +110,8 @@ export async function ingestFile(tmpPath, originalName, projectDir) {
     width: pinfo.width, height: pinfo.height,
     originalWidth: info.width, originalHeight: info.height,
     duration: +pinfo.duration.toFixed(2),
+    fps: fpsOut,
+    hdr: !!info.hdr,
     hasAudio: pinfo.hasAudio,
     originalCodec: info.videoCodec,
     orientation: orientationOf(pinfo.width, pinfo.height),

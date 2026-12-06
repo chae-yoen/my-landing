@@ -27,7 +27,7 @@ export function findCloudflared() {
   const local = path.join(BIN_DIR, EXE);
   if (fs.existsSync(local)) return local;
   try {
-    const out = execFileSync(process.platform === 'win32' ? 'where' : 'which', ['cloudflared'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    const out = execFileSync(process.platform === 'win32' ? 'where' : 'which', ['cloudflared'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
     const p = out.split(/\r?\n/).map((s) => s.trim()).find(Boolean);
     if (p && fs.existsSync(p)) return p;
   } catch { /* 없음 */ }
@@ -56,13 +56,13 @@ export function installCloudflared() {
     if (name.endsWith('.tgz')) {
       const tgz = path.join(BIN_DIR, name);
       fs.writeFileSync(tgz, buf);
-      execFileSync('tar', ['-xzf', tgz, '-C', BIN_DIR]);
+      execFileSync('tar', ['-xzf', tgz, '-C', BIN_DIR], { windowsHide: true });
       fs.unlinkSync(tgz);
     } else {
       fs.writeFileSync(target, buf);
     }
     if (process.platform !== 'win32') fs.chmodSync(target, 0o755);
-    execFileSync(target, ['--version'], { stdio: 'ignore', timeout: 20000 });
+    execFileSync(target, ['--version'], { stdio: 'ignore', timeout: 20000, windowsHide: true });
     return target;
   })().finally(() => { installing = null; });
   return installing;

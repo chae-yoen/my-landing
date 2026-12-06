@@ -8,7 +8,7 @@ const require = createRequire(import.meta.url);
 
 function hasLibass(bin) {
   try {
-    const r = spawnSync(bin, ['-hide_banner', '-filters'], { encoding: 'utf8', timeout: 15000 });
+    const r = spawnSync(bin, ['-hide_banner', '-filters'], { encoding: 'utf8', timeout: 15000, windowsHide: true });
     return r.status === 0 && / ass /.test(r.stdout) && / xfade /.test(r.stdout);
   } catch {
     return false;
@@ -31,7 +31,7 @@ function resolveBinary(kind) {
   candidates.push(kind);
   for (const c of candidates) {
     if (c !== kind && !fs.existsSync(c)) continue;
-    const r = spawnSync(c, ['-version'], { encoding: 'utf8', timeout: 15000 });
+    const r = spawnSync(c, ['-version'], { encoding: 'utf8', timeout: 15000, windowsHide: true });
     if (r.status === 0) {
       if (kind === 'ffmpeg' && !hasLibass(c)) continue;
       return { path: c, version: (r.stdout.split('\n')[0] || '').trim() };
@@ -54,12 +54,24 @@ export function ffmpegStatus() {
 /**
  * FFmpeg 실행. onProgress(seconds)로 진행률 보고, signal로 취소.
  */
-export function runFfmpeg(args, { cwd, onProgress, signal, input } = {}) {
+// 윈도우에서 FFmpeg가 강제로 꺼졌을 때(창 닫힘·Ctrl+C 신호)의 종료 코드
+const WIN_FORCE_CLOSED = new Set([3221225786, -1073741510, 3221225477]);
+
+export function runFfmpeg(args, opts = {}) {
   if (!FFMPEG) return Promise.reject(new Error('FFmpeg를 찾을 수 없습니다. README의 설치 안내를 확인해 주세요.'));
+  // 강제로 꺼진 경우는 한 번 더 자동으로 시도 (렌더링이 통째로 실패하지 않게)
+  return runOnce(args, opts).catch((e) => {
+    if (e.forceClosed && !opts.signal?.aborted) return runOnce(args, opts);
+    throw e;
+  });
+}
+
+function runOnce(args, { cwd, onProgress, signal, input } = {}) {
   return new Promise((resolve, reject) => {
     const full = ['-hide_banner', '-y', '-nostdin', ...(onProgress ? ['-progress', 'pipe:1', '-nostats'] : []), ...args];
     if (input) full.splice(full.indexOf('-nostdin'), 1);
-    const p = spawn(FFMPEG.path, full, { cwd, stdio: [input ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
+    // windowsHide: 창 없이 실행 (안 하면 백그라운드 실행 중 FFmpeg마다 검은 창이 뜨고, 그 창이 닫히면 FFmpeg가 강제 종료됨)
+    const p = spawn(FFMPEG.path, full, { cwd, stdio: [input ? 'pipe' : 'ignore', 'pipe', 'pipe'], windowsHide: true });
     let stderr = '';
     let buf = '';
     p.stdout.on('data', (d) => {
@@ -85,8 +97,12 @@ export function runFfmpeg(args, { cwd, onProgress, signal, input } = {}) {
     p.on('close', (code) => {
       if (signal) signal.removeEventListener('abort', abort);
       if (signal?.aborted) return reject(Object.assign(new Error('취소되었습니다'), { cancelled: true }));
-      if (code === 0) resolve({ stderr });
-      else reject(new Error(`FFmpeg 오류 (code ${code}): ${stderr.split('\n').filter(Boolean).slice(-6).join(' | ')}`));
+      if (code === 0) return resolve({ stderr });
+      const detail = stderr.split('\n').map((l) => l.trim()).filter((l) => l && !/^(frame=|size=|Stream #|Metadata:|encoder|Side data|cpb:)/.test(l)).slice(-4).join(' | ');
+      if (WIN_FORCE_CLOSED.has(code)) {
+        return reject(Object.assign(new Error('영상 변환 프로그램(FFmpeg)이 중간에 강제로 꺼졌어요. 자동으로 한 번 더 시도했는데도 안 되면, PC에서 깨비 숏폼 메이커를 다시 켠 뒤(바탕화면 아이콘) 다시 렌더링해 주세요.'), { forceClosed: true, detail }));
+      }
+      reject(Object.assign(new Error(`영상 변환 중 오류가 났어요 (FFmpeg 코드 ${code})${detail ? `: ${detail}` : ''}`), { detail }));
     });
     if (input) input(p.stdin, p);
   });
@@ -94,7 +110,7 @@ export function runFfmpeg(args, { cwd, onProgress, signal, input } = {}) {
 
 export function ffprobe(file) {
   if (!FFPROBE) throw new Error('FFprobe를 찾을 수 없습니다.');
-  const r = spawnSync(FFPROBE.path, ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', file], { encoding: 'utf8', maxBuffer: 20 * 1024 * 1024 });
+  const r = spawnSync(FFPROBE.path, ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', file], { encoding: 'utf8', windowsHide: true, maxBuffer: 20 * 1024 * 1024 });
   if (r.status !== 0) throw new Error(`파일을 읽을 수 없습니다: ${r.stderr?.slice(0, 300)}`);
   const j = JSON.parse(r.stdout);
   const v = j.streams.find((s) => s.codec_type === 'video');
@@ -110,6 +126,8 @@ export function ffprobe(file) {
   return {
     duration: Number(j.format?.duration || v?.duration || a?.duration || 0),
     width, height, fps,
+    // HDR(HLG·PQ) 영상: 휴대폰이 많이 찍음. 그대로 8비트로 바꾸면 색이 바래 보여서 톤매핑이 필요
+    hdr: /arib-std-b67|smpte2084/.test(v?.color_transfer || ''),
     videoCodec: v?.codec_name || null,
     audioCodec: a?.codec_name || null,
     hasAudio: !!a,
@@ -121,7 +139,7 @@ export function ffprobe(file) {
 export function decodeAudioMono(file, sampleRate = 22050, maxSeconds = 600) {
   return new Promise((resolve, reject) => {
     if (!FFMPEG) return reject(new Error('FFmpeg 없음'));
-    const p = spawn(FFMPEG.path, ['-hide_banner', '-v', 'error', '-i', file, '-t', String(maxSeconds), '-ac', '1', '-ar', String(sampleRate), '-f', 'f32le', 'pipe:1']);
+    const p = spawn(FFMPEG.path, ['-hide_banner', '-v', 'error', '-i', file, '-t', String(maxSeconds), '-ac', '1', '-ar', String(sampleRate), '-f', 'f32le', 'pipe:1'], { windowsHide: true });
     const chunks = [];
     let err = '';
     p.stdout.on('data', (d) => chunks.push(d));
@@ -134,4 +152,15 @@ export function decodeAudioMono(file, sampleRate = 22050, maxSeconds = 600) {
       resolve(Float32Array.from(arr));
     });
   });
+}
+
+const filterCache = {};
+/** 이 FFmpeg에 필터가 있는지 (톤매핑 등 선택 기능용) */
+export function hasFilter(name) {
+  if (!FFMPEG) return false;
+  if (!('list' in filterCache)) {
+    const r = spawnSync(FFMPEG.path, ['-hide_banner', '-filters'], { encoding: 'utf8', timeout: 15000, windowsHide: true });
+    filterCache.list = r.stdout || '';
+  }
+  return new RegExp(`\\s${name}\\s`).test(filterCache.list);
 }

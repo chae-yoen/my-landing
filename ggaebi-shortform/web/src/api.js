@@ -132,7 +132,7 @@ export async function copyText(t) {
 }
 
 /** 이 PC가 아닌 곳(인터넷 주소·다른 기기)에서 열었는지 */
-export const isRemoteView = () => !['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname);
+export const isRemoteView = () => { const h = window.location.hostname; return !(['localhost', '127.0.0.1', '[::1]'].includes(h) || h.endsWith('.localhost')); };
 
 /** 클립보드 복사 (휴대폰에선 공유 시트) */
 export async function shareOrCopy(url, title) {

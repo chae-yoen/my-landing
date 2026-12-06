@@ -17,7 +17,7 @@ function sampleFrames(file, duration, step) {
   return new Promise((resolve, reject) => {
     if (!FFMPEG) return reject(new Error('FFmpeg 없음'));
     const args = ['-hide_banner', '-nostdin', '-i', file, '-vf', `fps=1/${step.toFixed(4)},scale=${S}:${S},format=gray`, '-f', 'rawvideo', '-pix_fmt', 'gray', 'pipe:1'];
-    const p = spawn(FFMPEG.path, args, { stdio: ['ignore', 'pipe', 'ignore'] });
+    const p = spawn(FFMPEG.path, args, { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
     const chunks = [];
     p.stdout.on('data', (d) => chunks.push(d));
     p.on('error', reject);

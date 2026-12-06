@@ -126,6 +126,9 @@ function clipSpec(project, tl, scene, layoutItem, quality) {
     color: colorSettings(tl, scene),
     quality,
     ai: scene.aiVideo?.file || null,
+    // 동영상: 이 장면이 넘어가면 안 되는 범위(앞뒤 실제 컷) — 전환 구간에서 멈춘 화면 대신 진짜 움직임을 쓰되 다른 장면은 안 섞이게
+    window: m.kind === 'video' && !scene.aiVideo?.file ? shotWindow(m, scene) : null,
+    srcFps: m.kind === 'video' ? m.fps || null : null,
   };
 }
 
@@ -188,17 +191,26 @@ async function renderVideoClip(project, scene, spec, outFile, { signal, onProgre
   const m = project.media.find((x) => x.id === scene.mediaId);
   const dir = projectDir(project.id);
   const src = spec.ai || path.join(dir, m.proxyFile || m.workFile);
-  const srcDur = m.duration || ffprobe(src).duration;
+  const probe = !m.duration || !spec.srcFps ? ffprobe(src) : null;
+  const srcDur = m.duration || probe.duration;
+  const srcFps = spec.ai ? (probe?.fps || ffprobe(src).fps) : (spec.srcFps || probe?.fps || 30);
   const speed = Math.max(0.25, Math.min(2, spec.speed || 1));
   const need = spec.clipDuration * speed;
   let ss = (spec.trimIn || 0) - spec.leadIn * speed;
+  // 전환(앞 장면과 겹치는 구간) 때문에 영상 시작 전/끝 뒤가 필요하면, 멈춘 화면 대신 창을 살짝 옮겨 진짜 움직임을 씀
+  // (이 장면이 넘으면 안 되는 앞뒤 컷 범위 안에서만)
+  const lo = spec.window ? Math.max(0, spec.window[0]) : 0;
+  const hi = spec.window ? Math.min(srcDur, spec.window[1]) : srcDur;
+  if (ss < lo && hi - lo >= need) ss = lo;
+  if (ss + need > hi && hi - lo >= need) ss = hi - need;
   let padStart = 0;
   if (ss < 0) { padStart = -ss / speed; ss = 0; }
   const avail = Math.max(0, srcDur - ss);
   const take = Math.min(need - padStart * speed, avail);
   const padEnd = Math.max(0, spec.clipDuration - padStart - take / speed);
   const fx = Math.max(0, Math.min(1, spec.focus?.x ?? 0.5)), fy = Math.max(0, Math.min(1, spec.focus?.y ?? 0.5));
-  const chain = [`setpts=(PTS-STARTPTS)/${speed}`, `fps=${FPS}`];
+  // 느리게 재생할 때 원본 프레임이 30fps보다 모자라면, 같은 프레임을 불규칙하게 반복(버벅임)하지 않고 프레임을 섞어 부드럽게
+  const chain = [`setpts=(PTS-STARTPTS)/${speed}`, srcFps * speed < FPS - 0.5 ? `framerate=fps=${FPS}:interp_start=15:interp_end=240:scene=8.2` : `fps=${FPS}`];
   let filter;
   if (spec.fit === 'blurFill' || spec.fit === 'contain') {
     filter = `[0:v]${chain.join(',')},split[a][b];[a]scale=${OUT_W}:${OUT_H}:force_original_aspect_ratio=increase,crop=${OUT_W}:${OUT_H},boxblur=30:2,eq=brightness=-0.12[bg];[b]scale=${OUT_W}:${OUT_H}:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2`;
@@ -457,4 +469,18 @@ export function writeSubtitleFiles(tl, outDir) {
   fs.writeFileSync(srt, `\ufeff${buildSrt(tl)}`);
   fs.writeFileSync(ass, buildAss(tl));
   return { srt, ass };
+}
+
+/** 동영상 장면이 쓸 수 있는 원본 시간 범위: 장면 구간을 포함하는 '실제 컷' 사이 (구간 정보가 없으면 전체) */
+function shotWindow(m, scene) {
+  const shots = m.shots || [];
+  if (!shots.length) return null;
+  const t = scene.trimIn || 0;
+  let i = shots.findIndex((x) => x.id === scene.shotId);
+  if (i < 0) i = Math.max(0, shots.findIndex((x) => t >= x.start - 0.01 && t < x.end));
+  let a = i;
+  while (a > 0 && !shots[a].cut) a--;
+  let b = i + 1;
+  while (b < shots.length && !shots[b].cut) b++;
+  return [shots[a].start, b < shots.length ? shots[b].start : m.duration || shots[shots.length - 1].end];
 }
