@@ -401,3 +401,7 @@ pre.log { white-space: pre-wrap; word-break: break-all; font-size: 11px; max-hei
 .shot img { width: 100%; height: 84px; object-fit: cover; border-radius: 6px; }
 .shot span { line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .shot.on { border-color: var(--green-m, #4caf72); background: rgba(123, 201, 143, 0.18); }
+.mode-pick { display: grid; gap: 8px; margin: 8px 0 12px; }
+.mode { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-radius: 12px; border: 2px solid rgba(127,127,127,.2); cursor: pointer; }
+.mode.on { border-color: var(--green-m, #4caf72); background: rgba(123, 201, 143, 0.12); }
+.ts-steps ol { margin: 6px 0; padding-left: 20px; }

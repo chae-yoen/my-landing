@@ -11,6 +11,7 @@ import Settings from './pages/Settings.jsx';
 import RemoteAccess from './pages/RemoteAccess.jsx';
 import PhoneShare from './components/PhoneShare.jsx';
 import UpdateBanner from './components/UpdateBanner.jsx';
+import TunnelBanner from './components/TunnelBanner.jsx';
 
 export const AppCtx = createContext(null);
 export const useApp = () => useContext(AppCtx);
@@ -126,7 +127,7 @@ export default function App() {
           </div>
         </aside>
         {menuOpen && <div className="scrim" onClick={() => setMenuOpen(false)} />}
-        <main className="main"><UpdateBanner me={me} />{content}</main>
+        <main className="main"><UpdateBanner me={me} /><TunnelBanner me={me} onSend={() => setPhone(true)} />{content}</main>
         <PhoneShare open={phone} onClose={() => setPhone(false)} />
         <Toasts />
       </div>

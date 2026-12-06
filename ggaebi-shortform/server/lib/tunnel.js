@@ -37,7 +37,7 @@ export function findCloudflared() {
 }
 
 export function tunnelStatus() {
-  return { ...state, log: state.log.slice(-12), installed: !!findCloudflared(), asset: assetName() };
+  return { ...state, log: (state.log || []).slice(-12), installed: !!findCloudflared(), asset: assetName(), mode: tunnelMode(), tailscaleInstalled: !!findTailscale(), urlChanged: urlChangeInfo() };
 }
 
 let installing = null;
@@ -68,46 +68,183 @@ export function installCloudflared() {
   return installing;
 }
 
-/** 터널 켜기 → 주소가 나오면 resolve */
+// ───────────────── 연결 유지 ─────────────────
+// cloudflared를 프로그램과 따로(분리해서) 실행하고 주소를 data/tunnel.json에 기억해 둔다.
+// → 업데이트·다시 시작으로 깨비 서버가 껐다 켜져도 같은 주소가 그대로 유지된다.
+// (PC를 껐다 켜면 무료 주소는 새로 생겨요 — 바뀌면 화면에 알려 주고, 고정 주소(Tailscale)도 고를 수 있어요)
+const STATE_FILE = path.join(DATA_DIR, 'tunnel.json');
+const LOG_FILE = path.join(DATA_DIR, 'logs', 'cloudflared.log');
+let watchdog = null;
+
+function readSaved() { try { return JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')); } catch { return {}; } }
+function writeSaved(x) { try { fs.mkdirSync(path.dirname(STATE_FILE), { recursive: true }); fs.writeFileSync(STATE_FILE, JSON.stringify({ ...readSaved(), ...x }, null, 2)); } catch { /* */ } }
+
+function alive(pid) {
+  if (!pid) return false;
+  try { process.kill(pid, 0); } catch { return false; }
+  // 같은 번호의 다른 프로그램이 아닌지 확인
+  try {
+    const out = process.platform === 'win32'
+      ? execFileSync('tasklist', ['/FI', `PID eq ${pid}`, '/NH', '/FO', 'CSV'], { encoding: 'utf8', windowsHide: true, timeout: 5000 })
+      : execFileSync('ps', ['-p', String(pid), '-o', 'stat=,comm='], { encoding: 'utf8', timeout: 5000 });
+    if (/^\s*Z/.test(out)) return false; // 꺼지는 중(좀비)인 프로세스는 죽은 것으로
+    return /cloudflared|node/i.test(out);
+  } catch { return true; }
+}
+
+/** 주소가 바뀌었는지 기록 (화면에 '주소가 바뀌었어요' 안내) */
+function noteUrl(url) {
+  const saved = readSaved();
+  if (saved.url && saved.url !== url) writeSaved({ previousUrl: saved.url, changedAt: Date.now() });
+  writeSaved({ url });
+}
+
+export function tunnelMode() {
+  return readSaved().mode === 'tailscale' ? 'tailscale' : 'quick';
+}
+
+/** 서버가 켜질 때: 이미 돌고 있는 연결이 있으면 그대로 이어받기 */
+export function resumeTunnel(port) {
+  const saved = readSaved();
+  if (saved.mode === 'tailscale') return startTunnel(port).catch(() => null);
+  if (saved.pid && saved.port === port && saved.url && alive(saved.pid)) {
+    Object.assign(state, { status: 'running', url: saved.url, error: null, startedAt: saved.startedAt || Date.now(), pid: saved.pid, mode: 'quick' });
+    startWatchdog(port);
+    return Promise.resolve(tunnelStatus());
+  }
+  return null;
+}
+
+/** 인터넷 주소 켜기 → 주소가 나오면 resolve */
 export function startTunnel(port) {
-  if (child && state.status !== 'stopped' && state.status !== 'error') return Promise.resolve(tunnelStatus());
+  if (tunnelMode() === 'tailscale') return startTailscale(port);
+  if (state.status === 'running' && state.pid && alive(state.pid)) return Promise.resolve(tunnelStatus());
+  const resumed = resumeTunnel(port);
+  if (resumed) return resumed;
   const bin = findCloudflared();
   if (!bin) return Promise.reject(Object.assign(new Error('cloudflared가 아직 없어요. [자동 설치]를 누르거나 직접 설치해 주세요.'), { code: 'NO_CLOUDFLARED' }));
-  Object.assign(state, { status: 'starting', url: null, error: null, startedAt: Date.now(), log: [] });
-  child = spawn(bin, ['tunnel', '--no-autoupdate', '--url', `http://127.0.0.1:${port}`], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  Object.assign(state, { status: 'starting', url: null, error: null, startedAt: Date.now(), log: [], mode: 'quick' });
+  fs.mkdirSync(path.dirname(LOG_FILE), { recursive: true });
+  const fd = fs.openSync(LOG_FILE, 'w');
+  // 프로그램과 분리해서 실행 → 깨비 서버가 다시 시작해도 연결(주소)이 유지됨
+  const proc = spawn(bin, ['tunnel', '--no-autoupdate', '--url', `http://127.0.0.1:${port}`], { stdio: ['ignore', fd, fd], windowsHide: true, detached: true });
+  proc.unref();
+  fs.closeSync(fd);
+  state.pid = proc.pid;
+  writeSaved({ pid: proc.pid, port, startedAt: state.startedAt, mode: 'quick' });
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      if (state.status === 'starting') { state.status = 'error'; state.error = '30초 안에 주소를 받지 못했어요. 인터넷 연결이나 방화벽을 확인해 주세요.'; stopTunnel(true); reject(new Error(state.error)); }
-    }, 30000);
-    const onData = (d) => {
-      for (const line of String(d).split(/\r?\n/)) {
-        if (!line.trim()) continue;
-        state.log.push(line.replace(/\x1b\[[0-9;]*m/g, '').slice(0, 300));
-        if (state.log.length > 60) state.log.shift();
-        const m = line.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/);
-        if (m && !state.url) {
-          state.url = m[0];
-          state.status = 'running';
-          clearTimeout(timer);
-          resolve(tunnelStatus());
-        }
+    const t0 = Date.now();
+    const tick = () => {
+      let text = '';
+      try { text = fs.readFileSync(LOG_FILE, 'utf8'); } catch { /* 아직 */ }
+      state.log = text.split(/\r?\n/).filter(Boolean).map((l) => l.replace(/\x1b\[[0-9;]*m/g, '').slice(0, 300)).slice(-60);
+      const m = text.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/);
+      if (m) {
+        Object.assign(state, { status: 'running', url: m[0] });
+        noteUrl(m[0]);
+        startWatchdog(port);
+        return resolve(tunnelStatus());
       }
+      if (!alive(proc.pid)) { Object.assign(state, { status: 'error', error: 'cloudflared가 바로 꺼졌어요. 연결 기록을 확인해 주세요.' }); return reject(new Error(state.error)); }
+      if (Date.now() - t0 > 40000) { Object.assign(state, { status: 'error', error: '40초 안에 주소를 받지 못했어요. 인터넷 연결이나 방화벽을 확인해 주세요.' }); stopTunnel(); state.status = 'error'; return reject(new Error(state.error)); }
+      setTimeout(tick, 400);
     };
-    child.stdout.on('data', onData);
-    child.stderr.on('data', onData);
-    child.on('error', (e) => { clearTimeout(timer); state.status = 'error'; state.error = e.message; reject(e); });
-    child.on('exit', (code) => {
-      clearTimeout(timer);
-      if (state.status === 'starting') { state.status = 'error'; state.error = `cloudflared가 바로 꺼졌어요 (코드 ${code})`; reject(new Error(state.error)); }
-      else if (state.status === 'running') { state.status = 'error'; state.error = '터널이 끊겼어요. 다시 켜 주세요.'; state.url = null; }
-      child = null;
-    });
+    tick();
   });
 }
 
-export function stopTunnel(keepError = false) {
-  if (child) { try { child.kill(); } catch { /* */ } child = null; }
-  if (!keepError) Object.assign(state, { status: 'stopped', url: null, error: null });
+/** 1분마다 연결이 살아 있는지 확인하고, 끊겼으면 자동으로 다시 연결 (무료 주소는 이때 바뀜) */
+function startWatchdog(port) {
+  if (watchdog) return;
+  watchdog = setInterval(() => {
+    if (state.mode !== 'quick' || state.status !== 'running') return;
+    if (alive(state.pid)) return;
+    state.status = 'stopped';
+    startTunnel(port).catch(() => {});
+  }, 60000);
+  watchdog.unref?.();
 }
 
-process.on('exit', () => { if (child) try { child.kill(); } catch { /* */ } });
+/** 끄기. keepRunning: 업데이트·다시 시작 때는 연결을 유지해 주소가 바뀌지 않게 */
+export function stopTunnel({ keepRunning = false } = {}) {
+  if (keepRunning) return;
+  if (watchdog) { clearInterval(watchdog); watchdog = null; }
+  if (state.mode === 'tailscale') stopTailscale();
+  const pid = state.pid || readSaved().pid;
+  if (pid && alive(pid)) {
+    try {
+      if (process.platform === 'win32') execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+      else process.kill(pid);
+    } catch { /* */ }
+  }
+  writeSaved({ pid: null });
+  Object.assign(state, { status: 'stopped', url: null, error: null, pid: null });
+}
+
+/** 바뀐 주소 안내를 닫음 */
+export function ackUrlChange() { writeSaved({ previousUrl: null, changedAt: null }); }
+export function urlChangeInfo() { const s = readSaved(); return s.previousUrl ? { previousUrl: s.previousUrl, changedAt: s.changedAt } : null; }
+
+// ───────────────── 고정 주소: Tailscale Funnel (무료, 도메인 필요 없음) ─────────────────
+// https://<PC이름>.<tailnet>.ts.net 주소가 PC를 껐다 켜도 그대로. Tailscale 앱 설치·로그인 + Funnel 허용 한 번 필요.
+export function findTailscale() {
+  const cands = process.platform === 'win32'
+    ? ['C:\\Program Files\\Tailscale\\tailscale.exe', 'C:\\Program Files (x86)\\Tailscale\\tailscale.exe']
+    : ['/Applications/Tailscale.app/Contents/MacOS/Tailscale', '/usr/local/bin/tailscale', '/opt/homebrew/bin/tailscale', '/usr/bin/tailscale'];
+  if (process.env.GGAEBI_TAILSCALE) cands.unshift(process.env.GGAEBI_TAILSCALE);
+  for (const c of cands) if (fs.existsSync(c)) return c;
+  try {
+    const out = execFileSync(process.platform === 'win32' ? 'where' : 'which', ['tailscale'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
+    return out.split(/\r?\n/).map((s) => s.trim()).find(Boolean) || null;
+  } catch { return null; }
+}
+
+function ts(bin, args, timeout = 20000) {
+  try {
+    return { ok: true, out: execFileSync(bin, args, { encoding: 'utf8', windowsHide: true, timeout, stdio: ['ignore', 'pipe', 'pipe'] }) };
+  } catch (e) {
+    return { ok: false, out: `${e.stdout || ''}\n${e.stderr || ''}\n${e.message}` };
+  }
+}
+
+export async function startTailscale(port) {
+  const bin = findTailscale();
+  Object.assign(state, { mode: 'tailscale', status: 'starting', error: null, log: [] });
+  if (!bin) { Object.assign(state, { status: 'error', error: 'Tailscale이 설치되어 있지 않아요.' }); throw Object.assign(new Error(state.error), { code: 'TS_MISSING' }); }
+  const st = ts(bin, ['status', '--json']);
+  let j = null;
+  try { j = JSON.parse(st.out); } catch { /* */ }
+  if (!j || j.BackendState !== 'Running' || !j.Self?.DNSName) {
+    Object.assign(state, { status: 'error', error: 'Tailscale 앱에서 로그인해 주세요 (구글 계정으로 가입 가능).' });
+    throw Object.assign(new Error(state.error), { code: 'TS_LOGIN' });
+  }
+  const url = `https://${j.Self.DNSName.replace(/\.$/, '')}`;
+  const r = ts(bin, ['funnel', '--bg', String(port)], 25000);
+  state.log = r.out.split(/\r?\n/).filter(Boolean).slice(-20);
+  const enable = r.out.match(/https:\/\/login\.tailscale\.com\/[^\s"']+/);
+  if (enable) {
+    Object.assign(state, { status: 'error', error: 'Tailscale에서 Funnel(인터넷 공개)을 한 번 허용해야 해요. 아래 링크를 열어 허용한 뒤 다시 눌러 주세요.', enableUrl: enable[0] });
+    throw Object.assign(new Error(state.error), { code: 'TS_FUNNEL_DISABLED', enableUrl: enable[0] });
+  }
+  if (!r.ok && !/Available on the internet|funnel on|serving/i.test(r.out)) {
+    Object.assign(state, { status: 'error', error: `Tailscale Funnel을 켜지 못했어요: ${r.out.split('\n').filter(Boolean).slice(-2).join(' ')}` });
+    throw new Error(state.error);
+  }
+  Object.assign(state, { status: 'running', url, startedAt: Date.now(), enableUrl: null });
+  noteUrl(url);
+  writeSaved({ mode: 'tailscale', port });
+  return tunnelStatus();
+}
+
+function stopTailscale() {
+  const bin = findTailscale();
+  if (bin) ts(bin, ['funnel', 'reset'], 15000);
+}
+
+/** 연결 방식 바꾸기: quick(무료, 주소가 가끔 바뀜) | tailscale(무료 고정 주소) */
+export async function setTunnelMode(mode, port) {
+  const was = state.status === 'running';
+  stopTunnel();
+  writeSaved({ mode: mode === 'tailscale' ? 'tailscale' : 'quick', url: null, previousUrl: null });
+  return was || mode === 'tailscale' ? startTunnel(port) : tunnelStatus();
+}

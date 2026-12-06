@@ -47,9 +47,9 @@ async function waitUp(sec = 120) {
   for (let i = 0; i < sec * 2; i++) { if (await running()) return true; await sleep(500); }
   return false;
 }
-async function stop() {
+async function stop(keepTunnel = false) {
   if (!(await running())) return true;
-  await req('POST', '/api/system/shutdown', {});
+  await req('POST', '/api/system/shutdown', { keepTunnel });
   for (let i = 0; i < 40; i++) { await sleep(300); if (!(await running())) return true; }
   return false;
 }
@@ -83,7 +83,7 @@ async function launch({ open, setup }) {
       return 0;
     }
     say('  🔄 새 버전으로 업데이트됐네요! 켜져 있던 예전 버전을 끄고 새 버전으로 다시 켤게요...');
-    if (!(await stop())) { say('  예전 버전을 끄지 못했어요. 작업 관리자에서 node.exe를 끈 뒤 다시 실행해 주세요.'); return 1; }
+    if (!(await stop(true))) { say('  예전 버전을 끄지 못했어요. 작업 관리자에서 node.exe를 끈 뒤 다시 실행해 주세요.'); return 1; }
   }
   const missing = depsMissing();
   if (missing.length) {

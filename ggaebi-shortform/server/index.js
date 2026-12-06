@@ -41,7 +41,7 @@ import {
   accessMiddleware, isRemote, roleOf, passwordSet, checkPassword, setPassword, login, logout, listSessions, revokeSession,
   createInvite, listInvites, deleteInvite, acceptInvite, createShare, listShares, getShare, deleteShare, loginPage, sharePage, pageShell,
 } from './lib/access.js';
-import { tunnelStatus, startTunnel, stopTunnel, installCloudflared } from './lib/tunnel.js';
+import { tunnelStatus, startTunnel, stopTunnel, installCloudflared, resumeTunnel, setTunnelMode, ackUrlChange } from './lib/tunnel.js';
 import { launcherSupport, autoLaunchOn, setAutoLaunch, createShortcuts, shortcutExists } from './lib/launcher.js';
 import { createRequire } from 'node:module';
 const { codeFingerprint } = createRequire(import.meta.url)('../scripts/fingerprint.cjs');
@@ -147,20 +147,30 @@ app.post('/api/access/tunnel/install', wrap(async (req, res) => {
 }));
 // 비밀번호가 없어도 켤 수 있음: 그때는 완성 영상 공유 페이지만 열리고, 사이트(편집 화면)는 비밀번호를 정하기 전까지 잠겨 있음
 app.post('/api/access/tunnel/start', wrap(async (req, res) => {
-  res.json(await startTunnel(PORT));
+  const t = await startTunnel(PORT);
+  saveSettings({ remoteAutoStart: true }); // 한 번 켜면 PC·프로그램을 다시 켤 때도 자동으로 다시 연결
+  res.json(t);
 }));
+app.put('/api/access/tunnel/mode', wrap(async (req, res) => {
+  const t = await setTunnelMode(req.body?.mode, PORT);
+  if (t.status === 'running') saveSettings({ remoteAutoStart: true });
+  res.json(t);
+}));
+app.post('/api/access/tunnel/ack-change', (req, res) => { ackUrlChange(); res.json(tunnelStatus()); });
 /** 휴대폰으로 열기·공유: 인터넷 주소가 없으면 (cloudflared 설치 →) 켜서 주소를 돌려줌 */
 app.post('/api/access/public', wrap(async (req, res) => {
   let t = tunnelStatus();
   if (t.status !== 'running') {
-    if (!t.installed) await installCloudflared();
+    if (!t.installed && t.mode !== 'tailscale') await installCloudflared();
     t = await startTunnel(PORT);
+    saveSettings({ remoteAutoStart: true });
   }
   res.json({ url: t.url, passwordSet: passwordSet() });
 }));
 app.post('/api/access/tunnel/stop', (req, res) => {
   if (isRemote(req)) return res.status(400).json({ error: '원격으로 접속한 상태에서 끄면 다시 켤 수 없어서, 끄기는 이 PC에서만 할 수 있어요' });
   stopTunnel();
+  saveSettings({ remoteAutoStart: false });
   res.json(tunnelStatus());
 });
 app.put('/api/access/autostart', (req, res) => res.json(saveSettings({ remoteAutoStart: !!req.body?.on })));
@@ -192,8 +202,9 @@ app.get('/api/system', (req, res) => res.json({
 app.post('/api/system/shutdown', (req, res) => {
   if (!localOnly(req, res)) return;
   res.json({ ok: true });
-  console.log('사용자가 프로그램을 껐어요');
-  setTimeout(() => { try { stopTunnel(); } catch { /* */ } process.exit(0); }, 300);
+  const keep = !!req.body?.keepTunnel; // 새 버전으로 바꿀 때는 인터넷 주소 유지
+  console.log(keep ? '새 버전으로 바꾸려고 꺼요 (인터넷 주소는 유지)' : '사용자가 프로그램을 껐어요');
+  setTimeout(() => { try { stopTunnel({ keepRunning: keep }); } catch { /* */ } process.exit(0); }, 300);
 });
 app.put('/api/system/autolaunch', wrap(async (req, res) => {
   if (!localOnly(req, res)) return;
@@ -221,8 +232,8 @@ app.post('/api/system/restart', (req, res) => {
   });
   child.unref();
   res.json({ ok: true });
-  console.log('새 버전으로 다시 시작해요');
-  setTimeout(() => { try { stopTunnel(); } catch { /* */ } process.exit(0); }, 300);
+  console.log('새 버전으로 다시 시작해요 (인터넷 주소는 유지)');
+  setTimeout(() => { try { stopTunnel({ keepRunning: true }); } catch { /* */ } process.exit(0); }, 300);
 });
 
 // ---- 완성 영상 공유 링크 ----
@@ -1097,7 +1108,10 @@ const server = app.listen(PORT, HOST, () => {
   console.log(`  👉 브라우저에서 열기: ${url}\n`);
   if (!FFMPEG) console.log('  ⚠️  FFmpeg를 찾지 못했어요. 영상 렌더링이 불가능해요. README를 확인해 주세요.\n');
   ensureBuiltinLibrary().then(() => console.log('  🎵 내장 배경음악 준비 완료')).catch((e) => console.error('  음악 생성 실패:', e.message));
-  if (getSettings().remoteAutoStart) {
+  // 이미 돌고 있는 인터넷 연결(업데이트 전부터 켜져 있던 것)은 같은 주소로 이어받고, 없으면 자동으로 켜기
+  const resumed = resumeTunnel(PORT);
+  if (resumed) resumed.then((t) => t && console.log(`  🌍 인터넷 주소 그대로 유지: ${t.url}\n`));
+  else if (getSettings().remoteAutoStart) {
     startTunnel(PORT).then((t) => console.log(`  🌍 어디서나 접속 주소: ${t.url}\n`)).catch((e) => console.error('  🌍 원격 접속 켜기 실패:', e.message));
   }
   if (process.env.OPEN_BROWSER === '1') {

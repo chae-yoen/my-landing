@@ -62,7 +62,29 @@ export default function RemoteAccess() {
 
           <section className="card">
             <h2>② 인터넷 주소 켜기 {t.status === 'running' ? <Badge kind="ok">켜짐</Badge> : t.status === 'starting' ? <Badge kind="warn">켜는 중…</Badge> : <Badge kind="neutral">꺼짐</Badge>}</h2>
-            {!t.installed ? (
+            <div className="mode-pick">
+              <label className={`mode ${t.mode !== 'tailscale' ? 'on' : ''}`}>
+                <input type="radio" name="tmode" checked={t.mode !== 'tailscale'} disabled={!!busy || a.remote} onChange={() => run('mode', () => api.put('/api/access/tunnel/mode', { mode: 'quick' }), '무료 자동 주소로 바꿨어요')} />
+                <span><b>⚡ 무료 자동 주소</b> (설치만 하면 바로)<br /><span className="small muted">업데이트·프로그램 재시작 때는 주소가 그대로지만, <b>PC를 껐다 켜면 주소가 바뀌어요</b> — 그땐 새 주소를 다시 보내야 해요.</span></span>
+              </label>
+              <label className={`mode ${t.mode === 'tailscale' ? 'on' : ''}`}>
+                <input type="radio" name="tmode" checked={t.mode === 'tailscale'} disabled={!!busy || a.remote} onChange={() => run('mode', () => api.put('/api/access/tunnel/mode', { mode: 'tailscale' }), '고정 주소(Tailscale)로 바꿨어요 📌')} />
+                <span><b>📌 고정 주소</b> (Tailscale Funnel · 무료 · 도메인 필요 없음)<br /><span className="small muted"><b>PC를 껐다 켜도 주소가 절대 안 바뀌어서</b> 한 번 보낸 링크가 계속 열려요. 처음 한 번 Tailscale 설치·가입이 필요해요.</span></span>
+              </label>
+            </div>
+            {t.mode === 'tailscale' && t.status !== 'running' && (
+              <div className="alert small ts-steps">
+                <b>고정 주소 준비 (처음 한 번, 5분쯤)</b>
+                <ol>
+                  <li><a href="https://tailscale.com/download" target="_blank" rel="noreferrer">tailscale.com/download</a>에서 이 PC용 Tailscale을 설치해요 {t.tailscaleInstalled ? <Badge kind="ok">설치됨</Badge> : <Badge kind="warn">아직 없음</Badge>}</li>
+                  <li>Tailscale을 열고 구글 계정 등으로 가입·로그인해요 (무료).</li>
+                  <li>아래 <b>[🌍 인터넷 주소 켜기]</b>를 눌러요. 처음엔 'Funnel 허용' 링크가 나오면 그 링크를 열어 허용하고 다시 눌러요.</li>
+                </ol>
+                <span className="muted">휴대폰·친구는 Tailscale을 설치할 필요 없어요. 주소 예: https://내PC이름.tail1234.ts.net</span>
+              </div>
+            )}
+            {t.enableUrl && t.status === 'error' && <div className="hint warn">👉 <a href={t.enableUrl} target="_blank" rel="noreferrer">Funnel 허용하러 가기</a> (허용한 뒤 다시 켜기를 눌러 주세요)</div>}
+            {t.mode !== 'tailscale' && !t.installed ? (
               <>
                 <p className="small">먼저 Cloudflare의 무료 연결 프로그램(<b>cloudflared</b>)이 필요해요. 버튼을 누르면 Cloudflare 공식 GitHub에서 이 PC에 맞는 파일({t.asset})을 받아 깨비 폴더 안(data/bin)에 넣어요.</p>
                 <button className="btn primary" disabled={busy === 'install'} onClick={() => run('install', () => api.post('/api/access/tunnel/install'), 'cloudflared를 설치했어요')}>{busy === 'install' ? '받는 중…' : '⬇️ cloudflared 자동 설치'}</button>
@@ -74,7 +96,7 @@ export default function RemoteAccess() {
               </>
             ) : t.status === 'running' ? (
               <>
-                <p className="small">이 주소를 휴대폰이나 다른 컴퓨터에서 열고, ①의 비밀번호로 로그인하면 돼요.</p>
+                <p className="small">이 주소를 휴대폰이나 다른 컴퓨터에서 열고, ①의 비밀번호로 로그인하면 돼요. {t.mode === 'tailscale' ? '📌 고정 주소라 PC를 다시 켜도 그대로예요.' : '⚡ PC를 다시 켜면 주소가 바뀌어요.'}</p>
                 <LinkBox url={t.url} title="깨비의 AI 숏폼 메이커" />
                 {!a.remote && <button className="btn small ghost danger" onClick={() => run('stop', () => api.post('/api/access/tunnel/stop'), '인터넷 주소를 껐어요')}>인터넷 주소 끄기</button>}
               </>
@@ -87,7 +109,7 @@ export default function RemoteAccess() {
                 {!a.passwordSet && <div className="hint">비밀번호가 없으면 <b>완성 영상 공유 링크만</b> 열리고, 사이트(편집 화면)는 잠겨 있어요. 휴대폰에서 사이트를 쓰려면 ①에서 비밀번호를 정해 주세요.</div>}
               </>
             )}
-            <label className="check small"><input type="checkbox" checked={a.autoStart} onChange={(e) => run('auto', () => api.put('/api/access/autostart', { on: e.target.checked }))} /> 프로그램을 켤 때 인터넷 주소도 자동으로 켜기 (주소는 켤 때마다 바뀌어요)</label>
+            <label className="check small"><input type="checkbox" checked={a.autoStart} onChange={(e) => run('auto', () => api.put('/api/access/autostart', { on: e.target.checked }))} /> PC·프로그램을 켤 때 인터넷 주소도 자동으로 다시 연결 (한 번 켜면 자동으로 체크돼요)</label>
             {t.log?.length > 0 && <details className="small"><summary>연결 기록</summary><pre className="log">{t.log.join('\n')}</pre></details>}
           </section>
         </div>

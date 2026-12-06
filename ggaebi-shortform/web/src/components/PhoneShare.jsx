@@ -40,7 +40,7 @@ export default function PhoneShare({ open, onClose }) {
                 </div>
               </div>
             )}
-            {!isRemoteView() && <p className="small muted">⚠️ 이 PC와 깨비 숏폼 메이커가 켜져 있어야 열려요. 무료 주소라 프로그램을 다시 켜면 주소가 바뀌어요 — 그럴 땐 여기서 새 주소를 다시 보내 주세요.</p>}
+            {!isRemoteView() && <p className="small muted">⚠️ 이 PC와 깨비 숏폼 메이커가 켜져 있어야 열려요. ⚡ 무료 자동 주소는 PC를 껐다 켜면 바뀌어요(업데이트 땐 그대로) — 절대 안 바뀌게 하려면 🌍 화면에서 📌 고정 주소를 골라 주세요.</p>}
           </div>
         </div>
       )}
