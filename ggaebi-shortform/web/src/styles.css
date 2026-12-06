@@ -394,3 +394,5 @@ pre.log { white-space: pre-wrap; word-break: break-all; font-size: 11px; max-hei
 .phone-side { margin: 8px 12px 0; width: calc(100% - 24px); }
 .phone-btn { margin-left: auto; }
 .voice-tabs { align-items: center; margin-bottom: 6px; }
+.update-banner { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin: 12px 16px 0; padding: 12px 16px; border-radius: 14px; background: #fff4cc; color: #5a4300; border: 1px solid #f0d77a; font-size: 14px; }
+@media (prefers-color-scheme: dark) { .update-banner { background: #3a3215; color: #ffe9a6; border-color: #6b5a1f; } }

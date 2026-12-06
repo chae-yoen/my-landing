@@ -42,6 +42,9 @@ import {
 } from './lib/access.js';
 import { tunnelStatus, startTunnel, stopTunnel, installCloudflared } from './lib/tunnel.js';
 import { launcherSupport, autoLaunchOn, setAutoLaunch, createShortcuts, shortcutExists } from './lib/launcher.js';
+import { createRequire } from 'node:module';
+const { codeFingerprint } = createRequire(import.meta.url)('../scripts/fingerprint.cjs');
+const STARTED_FINGERPRINT = codeFingerprint(); // 켜질 때의 프로그램 버전
 
 const app = express();
 app.use(express.json({ limit: '20mb' }));
@@ -202,6 +205,24 @@ app.post('/api/system/shortcut', wrap(async (req, res) => {
   if (!localOnly(req, res)) return;
   res.json(createShortcuts());
 }));
+
+// ---- 버전 확인·다시 시작 (업데이트 파일을 덮어쓴 뒤 새 버전으로) ----
+app.get('/api/version', (req, res) => {
+  let onDisk = STARTED_FINGERPRINT;
+  try { onDisk = codeFingerprint(); } catch { /* */ }
+  res.json({ fingerprint: STARTED_FINGERPRINT, onDisk, updateAvailable: onDisk !== STARTED_FINGERPRINT, pid: process.pid });
+});
+app.post('/api/system/restart', (req, res) => {
+  if (!localOnly(req, res)) return;
+  // 새 실행 도우미를 따로 띄워 두고(이 서버가 꺼지길 기다렸다가 필요하면 화면을 다시 만들고 켬) 이 서버는 종료
+  const child = spawn(process.execPath, [path.join(fileURLToPath(new URL('..', import.meta.url)), 'scripts', 'server-ctl.cjs'), 'launch', `--after=${process.pid}`], {
+    cwd: fileURLToPath(new URL('..', import.meta.url)), detached: true, stdio: 'ignore', windowsHide: true, env: { ...process.env, GGAEBI_BACKGROUND: '1' },
+  });
+  child.unref();
+  res.json({ ok: true });
+  console.log('새 버전으로 다시 시작해요');
+  setTimeout(() => { try { stopTunnel(); } catch { /* */ } process.exit(0); }, 300);
+});
 
 // ---- 완성 영상 공유 링크 ----
 app.get('/api/projects/:id/shares', (req, res) => {

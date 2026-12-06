@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "setup": "npm install && npm run build",
-    "build": "vite build --config web/vite.config.js",
+    "build": "vite build --config web/vite.config.js && node -e \"require('./scripts/fingerprint.cjs').markBuilt()\"",
     "dev:web": "vite --config web/vite.config.js",
     "start": "node server/index.js",
     "test": "node --test test/core.test.mjs",
