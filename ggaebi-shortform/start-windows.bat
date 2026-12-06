@@ -14,6 +14,7 @@ node scripts\server-ctl.cjs status
 if not errorlevel 1 (
   echo 깨비 숏폼 메이커가 이미 켜져 있어요. 브라우저로 열게요.
   node scripts\server-ctl.cjs open
+  node scripts\setup-launch.mjs
   timeout /t 3 > nul
   exit /b
 )
@@ -38,9 +39,13 @@ if errorlevel 1 (
 node scripts\server-ctl.cjs open
 echo.
 echo  ✅ 켜졌어요! 이제 이 창을 닫아도 깨비 숏폼 메이커는 계속 실행돼요.
-echo     끄고 싶을 땐: stop-windows.bat 더블클릭, 또는 화면의 [⚙️ 환경 설정] - [프로그램 끄기]
-echo     기록 파일: data\logs\server.log
+node scripts\setup-launch.mjs
 echo.
-echo  (이 창은 10초 뒤에 저절로 닫혀요)
-timeout /t 10 > nul
+echo  다음부터는 이 파일 대신:
+echo     - 바탕화면의 [깨비 숏폼 메이커] 아이콘 더블클릭 (꺼져 있으면 알아서 켜고 열어요)
+echo     - 또는 브라우저 즐겨찾기: http://ggaebi.localhost:5178  (http://localhost:5178 도 같아요)
+echo     끄고 싶을 땐: stop-windows.bat, 또는 [⚙️ 환경 설정] - [프로그램 끄기]
+echo.
+echo  (이 창은 15초 뒤에 저절로 닫혀요)
+timeout /t 15 > nul
 exit /b

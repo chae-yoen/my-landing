@@ -65,7 +65,9 @@ export function isRemote(req) {
   const loopback = addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
   if (!loopback) return true;
   if (req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for'] || req.headers.forwarded || req.headers['x-forwarded-host']) return true;
-  return !LOCAL_HOSTS.has(hostName(req).toLowerCase());
+  const h = hostName(req).toLowerCase();
+  // ggaebi.localhost 처럼 .localhost로 끝나는 주소는 브라우저가 항상 이 PC로만 연결함 (외부로 나가지 않음)
+  return !(LOCAL_HOSTS.has(h) || h.endsWith('.localhost'));
 }
 export function clientIp(req) {
   return String(req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '').split(',')[0].trim();
@@ -190,7 +192,7 @@ export function deleteShare(token) {
 }
 
 // ---------------- 미들웨어 ----------------
-const PUBLIC = [/^\/login$/, /^\/api\/auth\/(login|me)$/, /^\/s\/[\w-]+(\/(video|cover|download))?$/, /^\/i\/[\w-]+$/, /^\/favicon/];
+const PUBLIC = [/^\/(icon[\w-]*\.(png|svg)|apple-touch-icon\.png|manifest\.webmanifest|ggaebi\.ico)$/, /^\/login$/, /^\/api\/auth\/(login|me)$/, /^\/s\/[\w-]+(\/(video|cover|download))?$/, /^\/i\/[\w-]+$/, /^\/favicon/];
 // 손님(초대 링크)이 못 하는 것: API 키·환경 설정·접속 설정 바꾸기, 프로젝트 데이터 전체 삭제
 const OWNER_ONLY = [/^\/api\/secrets/, /^\/api\/access/, /^\/api\/settings$/];
 

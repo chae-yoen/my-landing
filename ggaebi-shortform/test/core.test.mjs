@@ -256,3 +256,20 @@ test('내레이션: 문장이 겹치면 말을 빠르게 하지 않고 장면을
   // 이미 충분하면 그대로
   assert.equal(fitTimelineToNarration(tl).changed, false);
 });
+
+test('바로 열기: ggaebi.localhost는 이 PC, 바로가기·자동 실행 스크립트 내용', async () => {
+  const A = await import('../server/lib/access.js');
+  const L = await import('../server/lib/launcher.js');
+  const req = (host, addr = '127.0.0.1') => ({ headers: { host }, socket: { remoteAddress: addr } });
+  assert.equal(A.isRemote(req('ggaebi.localhost:5178')), false);
+  assert.equal(A.isRemote(req('ggaebi.localhost:5178', '10.0.0.3')), true); // 다른 기기에서 온 요청은 여전히 원격
+  assert.equal(A.isRemote(req('ggaebi.localhost.evil.com:5178')), true);
+  const root = 'C:\\Users\\me\\바탕 화면\\ggaebi "test"';
+  const vbs = L.startupVbs(root);
+  assert.match(vbs, /open-ggaebi\.vbs"" \/background", 0, False/);
+  assert.ok(vbs.includes('ggaebi ""test""')); // VBScript 안의 따옴표는 두 번
+  const ps = L.shortcutPowerShell("C:\\it's\\깨비");
+  assert.ok(ps.includes("'C:\\it''s\\깨비'")); // PowerShell 작은따옴표 이스케이프
+  assert.match(ps, /깨비 숏폼 메이커\.lnk/);
+  assert.match(L.macPlist('/Users/me/gg', '/usr/local/bin/node'), /<key>RunAtLoad<\/key><true\/>/);
+});

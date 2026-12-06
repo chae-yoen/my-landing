@@ -41,6 +41,7 @@ import {
   createInvite, listInvites, deleteInvite, acceptInvite, createShare, listShares, getShare, deleteShare, loginPage, sharePage, pageShell,
 } from './lib/access.js';
 import { tunnelStatus, startTunnel, stopTunnel, installCloudflared } from './lib/tunnel.js';
+import { launcherSupport, autoLaunchOn, setAutoLaunch, createShortcuts, shortcutExists } from './lib/launcher.js';
 
 const app = express();
 app.use(express.json({ limit: '20mb' }));
@@ -165,18 +166,15 @@ app.get('/api/qr', wrap(async (req, res) => {
   res.json({ dataUrl: await QRCode.toDataURL(text, { margin: 1, width: 360 }) });
 }));
 
-// ---- 프로그램 켜고 끄기 (이 PC에서만) ----
-const STARTUP_FILE = process.platform === 'win32' && process.env.APPDATA
-  ? path.join(process.env.APPDATA, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', 'ggaebi-shortform-maker.vbs')
-  : null;
+// ---- 프로그램 켜고 끄기·바로 열기 (이 PC에서만) ----
 const localOnly = (req, res) => {
   // 이 PC 브라우저·실행 파일에서 보낸 요청만 (다른 사이트가 몰래 보내는 요청은 이 머리글을 붙일 수 없음)
   if (isRemote(req) || req.headers['x-gg-local'] !== '1') { res.status(403).json({ error: '이 PC에서만 할 수 있어요' }); return false; }
   return true;
 };
 app.get('/api/system', (req, res) => res.json({
-  background: BACKGROUND, logFile: LOG_FILE, platform: process.platform, pid: process.pid,
-  autoLaunch: STARTUP_FILE ? fs.existsSync(STARTUP_FILE) : null, uptimeSec: Math.round(process.uptime()),
+  background: BACKGROUND, logFile: LOG_FILE, platform: process.platform, pid: process.pid, port: PORT,
+  support: launcherSupport(), autoLaunch: autoLaunchOn(), shortcut: shortcutExists(), uptimeSec: Math.round(process.uptime()),
 }));
 app.post('/api/system/shutdown', (req, res) => {
   if (!localOnly(req, res)) return;
@@ -186,25 +184,14 @@ app.post('/api/system/shutdown', (req, res) => {
 });
 app.put('/api/system/autolaunch', wrap(async (req, res) => {
   if (!localOnly(req, res)) return;
-  if (!STARTUP_FILE) throw new Error('PC를 켤 때 자동 실행은 지금은 윈도우에서만 지원해요');
-  if (req.body?.on) {
-    // 창 없이 실행하는 VBScript (한글 경로도 되도록 UTF-16 LE + BOM으로 저장)
-    const root = fileURLToPath(new URL('..', import.meta.url));
-    const q = (x) => x.replace(/"/g, '""');
-    const vbs = [
-      "' 깨비의 AI 숏폼 메이커 - 윈도우를 켤 때 창 없이 자동 실행 (환경 설정에서 끌 수 있어요)",
-      'Set sh = CreateObject("WScript.Shell")',
-      `sh.CurrentDirectory = "${q(root)}"`,
-      'sh.Environment("Process")("GGAEBI_BACKGROUND") = "1"',
-      `sh.Run """${q(process.execPath)}"" ""${q(path.join(root, 'server', 'index.js'))}""", 0, False`,
-      '',
-    ].join('\r\n');
-    fs.mkdirSync(path.dirname(STARTUP_FILE), { recursive: true });
-    fs.writeFileSync(STARTUP_FILE, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(vbs, 'utf16le')]));
-  } else if (fs.existsSync(STARTUP_FILE)) {
-    fs.unlinkSync(STARTUP_FILE);
-  }
-  res.json({ autoLaunch: fs.existsSync(STARTUP_FILE) });
+  const on = !!req.body?.on;
+  const state = setAutoLaunch(on);
+  saveSettings({ autoLaunchOptOut: !on }); // 끄면 start 파일이 다시 켜지 않게 기억
+  res.json({ autoLaunch: state });
+}));
+app.post('/api/system/shortcut', wrap(async (req, res) => {
+  if (!localOnly(req, res)) return;
+  res.json(createShortcuts());
 }));
 
 // ---- 완성 영상 공유 링크 ----

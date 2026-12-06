@@ -122,7 +122,7 @@ export default function Settings() {
   );
 }
 
-/** 🖥️ 프로그램 실행: 창 없이(백그라운드) 실행 중인지, 끄기, 윈도우 시작 시 자동 실행 */
+/** 🖥️ 프로그램 실행·바로 열기: 주소, 바탕화면 아이콘, PC 켤 때 자동 실행, 끄기 */
 function AppPower() {
   const { toast, me } = useApp();
   const sys = useAsync(() => api.get('/api/system'), []);
@@ -130,26 +130,37 @@ function AppPower() {
   if (me?.remote || !sys.data) return null;
   const local = (url, method, body) => fetch(url, { method, headers: { 'Content-Type': 'application/json', 'X-GG-Local': '1' }, body: body ? JSON.stringify(body) : undefined }).then(async (r) => { const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || '실패'); return j; });
   const d = sys.data;
+  const addrs = [`http://ggaebi.localhost:${d.port}`, `http://localhost:${d.port}`];
+  const copy = async (u) => { try { await navigator.clipboard.writeText(u); toast('주소를 복사했어요 📋 브라우저 즐겨찾기에 추가해 두세요'); } catch { window.prompt('이 주소를 복사해 주세요', u); } };
   const shutdown = async () => {
-    if (!confirm('깨비 숏폼 메이커를 끌까요? 진행 중인 렌더링이 있으면 멈춰요. 다시 켜려면 start 파일을 실행하면 돼요.')) return;
+    if (!confirm('깨비 숏폼 메이커를 끌까요? 진행 중인 렌더링이 있으면 멈춰요. 다시 켜려면 바탕화면 아이콘이나 start 파일을 실행하면 돼요.')) return;
     try { await local('/api/system/shutdown', 'POST', {}); } catch (e) { return toast(e.message, 'err'); }
-    document.body.innerHTML = '<div style="font-family:sans-serif;padding:40px;text-align:center"><h2>👋 깨비 숏폼 메이커를 껐어요</h2><p>다시 켜려면 start 파일을 실행해 주세요. 이 탭은 닫아도 돼요.</p></div>';
+    document.body.innerHTML = '<div style="font-family:sans-serif;padding:40px;text-align:center"><h2>👋 깨비 숏폼 메이커를 껐어요</h2><p>다시 켜려면 바탕화면의 깨비 숏폼 메이커 아이콘이나 start 파일을 실행해 주세요. 이 탭은 닫아도 돼요.</p></div>';
   };
-  const auto = async (on) => {
-    setBusy(true);
-    try { await local('/api/system/autolaunch', 'PUT', { on }); await sys.reload(); toast(on ? 'PC를 켜면 깨비 숏폼 메이커가 자동으로 켜져요' : '자동 실행을 껐어요'); } catch (e) { toast(e.message, 'err'); } finally { setBusy(false); }
-  };
+  const run = async (fn, ok) => { setBusy(true); try { await fn(); await sys.reload(); if (ok) toast(ok); } catch (e) { toast(e.message, 'err'); } finally { setBusy(false); } };
   return (
     <section className="card">
-      <h2>🖥️ 프로그램 실행 {d.background ? <Badge kind="ok">창 없이 실행 중</Badge> : <Badge kind="neutral">창에서 실행 중</Badge>}</h2>
-      <p className="small muted">{d.background ? 'start 파일로 켜면 검은 창을 닫아도 계속 실행돼요. 다 쓴 뒤엔 여기서 끄거나 stop 파일을 실행해 주세요.' : '지금은 명령 창에서 직접 실행 중이라 그 창을 닫으면 꺼져요. start 파일로 켜면 창을 닫아도 계속 실행돼요.'}</p>
-      <div className="row gap-s wrap">
-        <button className="btn ghost danger" onClick={shutdown}>⏻ 프로그램 끄기</button>
-        {d.autoLaunch !== null && (
-          <label className="check small"><input type="checkbox" checked={!!d.autoLaunch} disabled={busy} onChange={(e) => auto(e.target.checked)} /> PC를 켤 때 자동으로 실행 (창 없이)</label>
+      <h2>🖥️ 바로 열기·프로그램 실행 {d.background ? <Badge kind="ok">창 없이 실행 중</Badge> : <Badge kind="neutral">창에서 실행 중</Badge>}</h2>
+      <p className="small">이 주소를 <b>브라우저 즐겨찾기</b>에 추가해 두면 폴더를 열 필요 없이 바로 들어올 수 있어요. 두 주소는 같은 곳이에요(이 PC에서만 열려요).</p>
+      {addrs.map((u) => (
+        <div key={u} className="row gap-xs wrap" style={{ marginBottom: 6 }}>
+          <input className="grow mono" readOnly value={u} onFocus={(e) => e.target.select()} />
+          <button className="btn small" onClick={() => copy(u)}>📋 복사</button>
+        </div>
+      ))}
+      <div className="stack" style={{ marginTop: 8 }}>
+        {d.support?.autoLaunch && (
+          <label className="check small"><input type="checkbox" checked={!!d.autoLaunch} disabled={busy} onChange={(e) => run(() => local('/api/system/autolaunch', 'PUT', { on: e.target.checked }), e.target.checked ? 'PC를 켜면 깨비 숏폼 메이커가 창 없이 자동으로 켜져요' : '자동 실행을 껐어요')} /> <b>PC를 켤 때 자동으로 실행</b> (창 없이) — 켜 두면 즐겨찾기 주소가 언제나 바로 열려요</label>
         )}
+        {d.support?.shortcut && (
+          <div className="row gap-s wrap small">
+            <span>{d.shortcut ? '✅ 바탕화면·시작 메뉴에 [깨비 숏폼 메이커] 아이콘이 있어요. 더블클릭하면 꺼져 있어도 켜고 열어요.' : '바탕화면·시작 메뉴 아이콘이 아직 없어요.'}</span>
+            <button className="btn small" disabled={busy} onClick={() => run(() => local('/api/system/shortcut', 'POST', {}), '바탕화면·시작 메뉴에 아이콘을 만들었어요 🖱️')}>{d.shortcut ? '아이콘 다시 만들기' : '🖱️ 바탕화면 아이콘 만들기'}</button>
+          </div>
+        )}
+        <p className="small muted">{d.background ? '지금은 창 없이 실행 중이라 검은 창을 닫아도 계속 실행돼요.' : '지금은 명령 창에서 직접 실행 중이라 그 창을 닫으면 꺼져요. start 파일이나 바탕화면 아이콘으로 켜면 창 없이 실행돼요.'}{d.background ? ` 기록 파일: ${d.logFile}` : ''}</p>
+        <div><button className="btn ghost danger" onClick={shutdown}>⏻ 프로그램 끄기</button></div>
       </div>
-      {d.background && <div className="small muted">기록 파일: <code>{d.logFile}</code></div>}
     </section>
   );
 }

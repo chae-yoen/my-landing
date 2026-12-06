@@ -28,6 +28,8 @@ if ! node scripts/server-ctl.cjs wait; then
   exit 1
 fi
 node scripts/server-ctl.cjs open
+node scripts/setup-launch.mjs
+echo "    다음부터는 브라우저 즐겨찾기 http://ggaebi.localhost:5178 로 바로 열 수 있어요 (PC를 켜면 자동으로 켜져 있어요)"
 echo ""
 echo " ✅ 켜졌어요! 이제 이 창을 닫아도 깨비 숏폼 메이커는 계속 실행돼요."
 echo "    끄고 싶을 땐: stop-mac.command 실행, 또는 화면의 [⚙️ 환경 설정] - [프로그램 끄기]"
