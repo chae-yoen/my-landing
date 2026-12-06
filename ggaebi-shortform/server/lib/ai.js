@@ -421,7 +421,7 @@ export async function aiNarrationScript({ blog, items, toneSamples }) {
     system: TRUTH_RULES,
     effort: 'low',
     schema: obj({ lines: arr(obj({ id: S, text: S })) }),
-    content: `숏폼 영상에 들어갈 여성 내레이션 대본을 써 주세요. 각 구간마다 한 문장씩.
+    content: `숏폼 영상에 들어갈 내레이션 대본을 써 주세요. 각 구간마다 한 문장씩.
 블로그 정보: ${JSON.stringify({ placeName: blog.placeName, region: blog.region, menus: blog.menus, tasteImpressions: blog.tasteImpressions, pros: blog.pros, recommendedFor: blog.recommendedFor, conclusion: blog.conclusion }).slice(0, 5000)}
 
 [구간 목록] (id / 화면 자막 / 구간 길이)

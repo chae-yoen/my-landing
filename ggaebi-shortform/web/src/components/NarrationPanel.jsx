@@ -25,7 +25,7 @@ export function SegSpeed({ s, i, updateTl }) {
   );
 }
 
-/** AI 내레이션: 켜기 → AI가 대본 작성 → 여성 목소리 선택 → 음성 생성 (렌더링할 때 안 만든 문장은 자동 생성) */
+/** AI 내레이션: 켜기 → AI가 대본 작성 → 목소리(여성·남성) 선택 → 음성 생성 (렌더링할 때 안 만든 문장은 자동 생성) */
 export default function NarrationPanel({ project, tl, updateTl, catalog, toast, seek }) {
   const { status } = useApp();
   const [job, setJob] = useState(null);
@@ -67,7 +67,7 @@ export default function NarrationPanel({ project, tl, updateTl, catalog, toast, 
         <h2>🎙️ AI 내레이션 {n.enabled && n.scriptBy && <Badge kind={n.scriptBy === 'claude' ? 'ai' : 'rule'}>{n.scriptBy === 'claude' ? 'AI 대본' : '자막 문장'}</Badge>}</h2>
         <label className="switch"><input type="checkbox" checked={!!n.enabled} disabled={busy} onChange={(e) => toggle(e.target.checked)} /><span>{n.enabled ? '켜짐' : '꺼짐'}</span></label>
       </div>
-      <p className="small muted">켜면 AI가 장면마다 말하듯 자연스러운 대본을 쓰고, 고른 여성 목소리로 읽어 영상에 넣어요. 내레이션이 나오는 동안 배경음악은 자동으로 작아져요.</p>
+      <p className="small muted">켜면 AI가 장면마다 말하듯 자연스러운 대본을 쓰고, 고른 목소리로 읽어 영상에 넣어요. 내레이션이 나오는 동안 배경음악은 자동으로 작아져요.</p>
       {!configured && (
         <div className="alert small">음성을 만들려면 <b>Google Cloud Text-to-Speech API 키</b>가 필요해요 → <a href="#/settings">⚙️ 환경 설정</a>에서 입력. 대본은 키 없이도 미리 써 둘 수 있어요.</div>
       )}
@@ -75,7 +75,7 @@ export default function NarrationPanel({ project, tl, updateTl, catalog, toast, 
       {n.enabled && (
         <>
           <div className="field">
-            <span className="field-label">목소리 (여성)</span>
+            <span className="field-label">목소리</span>
             <VoicePicker value={n.voice} onChange={(v) => updateTl((x) => { x.narration.voice = v; })} catalog={catalog} />
           </div>
           <div className="grid2">

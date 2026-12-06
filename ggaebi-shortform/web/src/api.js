@@ -143,3 +143,9 @@ export async function shareOrCopy(url, title) {
   window.prompt('이 주소를 복사해 주세요', url);
   return 'prompt';
 }
+
+/** 다른 기기(휴대폰)에서 열 수 있는 인터넷 주소 준비: 꺼져 있으면 켜고(처음엔 연결 프로그램 설치) 주소를 돌려줌 */
+export async function ensurePublic() {
+  if (isRemoteView()) return { url: window.location.origin, passwordSet: true };
+  return api.post('/api/access/public', {});
+}

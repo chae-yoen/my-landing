@@ -9,6 +9,7 @@ import MusicLibrary from './pages/MusicLibrary.jsx';
 import CapcutPage from './pages/CapcutPage.jsx';
 import Settings from './pages/Settings.jsx';
 import RemoteAccess from './pages/RemoteAccess.jsx';
+import PhoneShare from './components/PhoneShare.jsx';
 
 export const AppCtx = createContext(null);
 export const useApp = () => useContext(AppCtx);
@@ -53,6 +54,7 @@ export default function App() {
   const [toasts, setToasts] = useState([]);
   const [menuOpen, setMenuOpen] = useState(false);
   const [me, setMe] = useState({ role: null, remote: false });
+  const [phone, setPhone] = useState(false);
 
   const toast = (text, kind = 'ok') => {
     const id = Math.random();
@@ -98,6 +100,7 @@ export default function App() {
         <header className="topbar">
           <button className="btn icon menu-btn" onClick={() => setMenuOpen(!menuOpen)} aria-label="메뉴">☰</button>
           <a className="brand" href="#/new">🎬 깨비의 AI 숏폼 메이커</a>
+          {me.role === 'owner' && <button className="btn icon phone-btn" onClick={() => setPhone(true)} aria-label="휴대폰으로 열기·공유">📱</button>}
         </header>
         <aside className={`sidebar ${menuOpen ? 'open' : ''}`}>
           <a className="brand side-brand" href="#/new"><span className="logo">🎬</span><span>깨비의<br /><b>AI 숏폼 메이커</b></span></a>
@@ -108,6 +111,7 @@ export default function App() {
               </a>
             ))}
           </nav>
+          {me.role === 'owner' && <button className="btn phone-side" onClick={() => setPhone(true)}>📱 휴대폰으로 열기·공유</button>}
           <div className="side-status">
             <StatusDot ok={status?.ffmpeg?.ok} label="영상 렌더러(FFmpeg)" />
             <StatusDot ok={status?.ai?.claude} label="Claude AI" warn />
@@ -122,6 +126,7 @@ export default function App() {
         </aside>
         {menuOpen && <div className="scrim" onClick={() => setMenuOpen(false)} />}
         <main className="main">{content}</main>
+        <PhoneShare open={phone} onClose={() => setPhone(false)} />
         <Toasts />
       </div>
     </AppCtx.Provider>

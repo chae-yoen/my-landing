@@ -389,3 +389,8 @@ pre.log { white-space: pre-wrap; word-break: break-all; font-size: 11px; max-hei
 .duration-slider { display: flex; align-items: center; gap: 12px; margin: 10px 0 6px; }
 .duration-slider input[type=range] { flex: 1; }
 .duration-slider b { min-width: 52px; text-align: right; font-size: 18px; }
+.phone-share { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; }
+.phone-share .stack { flex: 1; min-width: 220px; }
+.phone-side { margin: 8px 12px 0; width: calc(100% - 24px); }
+.phone-btn { margin-left: auto; }
+.voice-tabs { align-items: center; margin-bottom: 6px; }

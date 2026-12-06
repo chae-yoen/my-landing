@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { api, shareOrCopy, fmtDate } from '../api.js';
+import { api, shareOrCopy, fmtDate, ensurePublic } from '../api.js';
 import { useApp } from '../App.jsx';
 
 /** QR 코드 (휴대폰으로 찍어서 바로 열기) */
@@ -39,8 +39,16 @@ export default function ShareRender({ project, render }) {
   const mine = (info?.shares || []).filter((s) => s.renderId === render.id);
   const local = info && info.tunnel !== 'running' && /localhost|127\.0\.0\.1/.test(info.publicBase);
 
+  const [preparing, setPreparing] = useState(false);
+  // 휴대폰·친구가 열 수 있게: 인터넷 주소가 꺼져 있으면 먼저 켬
+  const goPublic = async () => {
+    if (info?.tunnel === 'running' || !/localhost|127\.0\.0\.1/.test(info?.publicBase || '')) return;
+    setPreparing(true);
+    try { await ensurePublic(); } finally { setPreparing(false); }
+  };
   const create = async () => {
     try {
+      await goPublic();
       const s = await api.post(`/api/projects/${project.id}/shares`, { renderId: render.id, days: 30 });
       await load();
       const r = await shareOrCopy(s.link, s.title);
@@ -54,13 +62,13 @@ export default function ShareRender({ project, render }) {
   };
   return (
     <div className="share-render">
-      {!mine.length && <button className="btn tiny" onClick={create}>🔗 공유 링크 만들기</button>}
+      {!mine.length && <button className="btn tiny" disabled={preparing} onClick={create}>{preparing ? '인터넷 주소 준비 중…' : '🔗 공유 링크 만들기'}</button>}
       {mine.map((s) => (
         <LinkBox key={s.token} url={s.link} title={s.title} onRevoke={() => revoke(s)}
           note={`로그인 없이 보기·저장만 돼요 · 조회 ${s.views}회 · ${s.expiresAt ? `${fmtDate(s.expiresAt)}까지` : '기한 없음'}`} />
       ))}
       {mine.length > 0 && local && (
-        <div className="hint warn">지금은 이 PC 주소라 다른 사람은 못 열어요. <a href="#/remote">🌍 어디서나 접속</a>을 켜면 인터넷 주소로 바뀌어요.</div>
+        <div className="hint warn">지금은 이 PC 주소라 휴대폰·다른 사람은 못 열어요. <button className="btn tiny" disabled={preparing} onClick={async () => { try { await goPublic(); await load(); toast('인터넷 주소로 바꿨어요. 이제 휴대폰에서도 열려요 📱'); } catch (e) { toast(e.message, 'err'); } }}>{preparing ? '준비 중…' : '🌍 인터넷 주소로 바꾸기'}</button></div>
       )}
     </div>
   );

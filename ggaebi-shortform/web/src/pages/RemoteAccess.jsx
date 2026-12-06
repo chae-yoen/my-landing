@@ -81,13 +81,13 @@ export default function RemoteAccess() {
             ) : (
               <>
                 {t.status === 'error' && <div className="hint warn">{t.error}</div>}
-                <button className="btn primary big" disabled={!a.passwordSet || busy === 'start' || t.status === 'starting'} onClick={() => run('start', () => api.post('/api/access/tunnel/start'), '인터넷 주소를 켰어요 🌍')}>
+                <button className="btn primary big" disabled={busy === 'start' || t.status === 'starting'} onClick={() => run('start', () => api.post('/api/access/tunnel/start'), '인터넷 주소를 켰어요 🌍')}>
                   {t.status === 'starting' || busy === 'start' ? '주소 만드는 중… (10초쯤)' : '🌍 인터넷 주소 켜기'}
                 </button>
-                {!a.passwordSet && <div className="hint">①에서 비밀번호를 먼저 정해 주세요.</div>}
+                {!a.passwordSet && <div className="hint">비밀번호가 없으면 <b>완성 영상 공유 링크만</b> 열리고, 사이트(편집 화면)는 잠겨 있어요. 휴대폰에서 사이트를 쓰려면 ①에서 비밀번호를 정해 주세요.</div>}
               </>
             )}
-            <label className="check small"><input type="checkbox" checked={a.autoStart} disabled={!a.passwordSet} onChange={(e) => run('auto', () => api.put('/api/access/autostart', { on: e.target.checked }))} /> 프로그램을 켤 때 인터넷 주소도 자동으로 켜기 (주소는 켤 때마다 바뀌어요)</label>
+            <label className="check small"><input type="checkbox" checked={a.autoStart} onChange={(e) => run('auto', () => api.put('/api/access/autostart', { on: e.target.checked }))} /> 프로그램을 켤 때 인터넷 주소도 자동으로 켜기 (주소는 켤 때마다 바뀌어요)</label>
             {t.log?.length > 0 && <details className="small"><summary>연결 기록</summary><pre className="log">{t.log.join('\n')}</pre></details>}
           </section>
         </div>

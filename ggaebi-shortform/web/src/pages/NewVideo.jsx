@@ -159,7 +159,7 @@ export function OptionsPanel({ settings, onChange, catalog, status, hideDuration
       </div>
       <div className="narration-box">
         <div className="row space-between wrap gap-s">
-          <div className="opt-label">🎙️ AI 내레이션 (여성 목소리)</div>
+          <div className="opt-label">🎙️ AI 내레이션 (여성·남성 목소리)</div>
           <label className="switch"><input type="checkbox" checked={!!settings.narration} onChange={(e) => set('narration', e.target.checked)} /><span>{settings.narration ? '켜짐' : '꺼짐'}</span></label>
         </div>
         <p className="small muted">켜면 AI가 장면마다 말하듯 자연스러운 내레이션 대본을 쓰고, 고른 목소리로 읽어서 영상에 넣어요. 내레이션이 나올 때 배경음악은 자동으로 작아져요.</p>

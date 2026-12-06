@@ -1,12 +1,12 @@
-// 선택형 AI 내레이션 — Google Cloud Text-to-Speech (한국어 여성 음성만 제공)
-// 키가 있으면 Google의 실제 음성 목록을 조회해, 계정에서 쓸 수 있는 한국어 여성 음성만 보여준다 (가짜 음성 선택지 없음).
+// 선택형 AI 내레이션 — Google Cloud Text-to-Speech (한국어 여성·남성 음성)
+// 키가 있으면 Google의 실제 음성 목록을 조회해, 계정에서 쓸 수 있는 한국어 음성만 고를 수 있게 한다 (가짜 음성 선택지 없음).
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { getSecret, DATA_DIR } from './config.js';
 import { ffprobe, runFfmpeg } from './ffmpeg.js';
 
-// 분위기 프리셋 (모두 여성 음성) — 같은 음성이라도 속도·높낮이로 느낌을 바꾼다
+// 분위기 프리셋 — 같은 음성이라도 속도·높낮이로 느낌을 바꾼다 (Chirp HD 음성은 높낮이 조절이 안 돼서 원래 목소리 그대로)
 export const VOICE_STYLES = [
   { id: 'natural-female', label: '자연스러운 20대 여성 (기본)', voice: 'ko-KR-Neural2-A', gender: 'FEMALE', rate: 1.05, pitch: 1.0 },
   { id: 'bright-female', label: '밝고 발랄한 여성', voice: 'ko-KR-Neural2-A', gender: 'FEMALE', rate: 1.1, pitch: 2.5 },
@@ -14,6 +14,17 @@ export const VOICE_STYLES = [
   { id: 'vlog', label: '감성 브이로그 여성', voice: 'ko-KR-Wavenet-B', gender: 'FEMALE', rate: 0.96, pitch: 0.5 },
   { id: 'info', label: '또박또박 정보 전달 여성', voice: 'ko-KR-Wavenet-A', gender: 'FEMALE', rate: 1.06, pitch: 0 },
   { id: 'soft-female', label: '부드럽고 잔잔한 여성', voice: 'ko-KR-Wavenet-B', gender: 'FEMALE', rate: 0.92, pitch: -1.5 },
+  // ---- 남성 목소리 10가지 ----
+  { id: 'natural-male', label: '자연스러운 20대 남성', voice: 'ko-KR-Neural2-C', gender: 'MALE', rate: 1.05, pitch: 0 },
+  { id: 'bright-male', label: '밝고 친근한 남성', voice: 'ko-KR-Neural2-C', gender: 'MALE', rate: 1.1, pitch: 2 },
+  { id: 'calm-male', label: '차분하고 듬직한 남성', voice: 'ko-KR-Wavenet-D', gender: 'MALE', rate: 0.96, pitch: -1.5 },
+  { id: 'info-male', label: '또박또박 정보 전달 남성', voice: 'ko-KR-Wavenet-C', gender: 'MALE', rate: 1.05, pitch: 0 },
+  { id: 'vlog-male', label: '감성 브이로그 남성', voice: 'ko-KR-Wavenet-C', gender: 'MALE', rate: 0.96, pitch: -0.5 },
+  { id: 'deep-male', label: '낮고 깊은 내레이터 남성', voice: 'ko-KR-Neural2-C', gender: 'MALE', rate: 0.92, pitch: -4 },
+  { id: 'hype-male', label: '신나는 리뷰어 남성', voice: 'ko-KR-Wavenet-D', gender: 'MALE', rate: 1.15, pitch: 1.5 },
+  { id: 'hd-charon', label: '생생한 실제 사람 같은 남성 (Chirp HD)', voice: 'ko-KR-Chirp3-HD-Charon', gender: 'MALE', rate: 1, pitch: null },
+  { id: 'hd-puck', label: '발랄한 청년 남성 (Chirp HD)', voice: 'ko-KR-Chirp3-HD-Puck', gender: 'MALE', rate: 1, pitch: null },
+  { id: 'hd-orus', label: '묵직하고 신뢰감 있는 남성 (Chirp HD)', voice: 'ko-KR-Chirp3-HD-Orus', gender: 'MALE', rate: 1, pitch: null },
 ];
 export const DEFAULT_VOICE = 'natural-female';
 export const SAMPLE_TEXT = '여기 진짜 분위기 좋더라고요. 다음에 데이트할 때 또 오려고요!';
@@ -44,25 +55,25 @@ async function fetchVoices() {
   return voiceCache;
 }
 
-/** 선택지: 분위기 프리셋 + 계정에서 쓸 수 있는 모든 한국어 '여성' 음성 (남성 음성은 제외) */
+/** 선택지: 분위기 프리셋 + 계정에서 쓸 수 있는 모든 한국어 음성 (여성·남성) */
 export async function listAvailableVoices() {
   const key = getSecret('GOOGLE_TTS_API_KEY');
   if (!key) return { configured: false, styles: VOICE_STYLES.map((v) => ({ ...v, available: false, group: 'preset' })) };
   const voices = await fetchVoices();
   const names = new Set(voices.map((v) => v.name));
-  const female = voices.filter((v) => v.ssmlGender === 'FEMALE').sort((a, b) => typeLabel(a.name).localeCompare(typeLabel(b.name)) || a.name.localeCompare(b.name));
+  const all = voices.filter((v) => v.ssmlGender === 'FEMALE' || v.ssmlGender === 'MALE').sort((a, b) => typeLabel(a.name).localeCompare(typeLabel(b.name)) || a.name.localeCompare(b.name));
   return {
     configured: true,
     styles: [
       ...VOICE_STYLES.map((v) => ({ ...v, available: names.has(v.voice), group: 'preset' })),
-      ...female.map((v) => ({ id: `g:${v.name}`, label: `${v.name.replace('ko-KR-', '')} · ${typeLabel(v.name)}`, voice: v.name, gender: 'FEMALE', rate: 1, pitch: 0, available: true, group: 'google' })),
+      ...all.map((v) => ({ id: `g:${v.name}`, label: `${v.name.replace('ko-KR-', '')} · ${typeLabel(v.name)}`, voice: v.name, gender: v.ssmlGender, rate: 1, pitch: 0, available: true, group: 'google' })),
     ],
   };
 }
 
 function resolveStyle(styleId) {
   if (String(styleId || '').startsWith('g:')) return { id: styleId, voice: styleId.slice(2), rate: 1, pitch: null };
-  return VOICE_STYLES.find((v) => v.id === styleId) || VOICE_STYLES[0]; // 예전 남성 음성 설정은 기본 여성 음성으로
+  return VOICE_STYLES.find((v) => v.id === styleId) || VOICE_STYLES[0]; // 모르는 설정은 기본 목소리로
 }
 
 async function callSynthesize(text, st, rate) {
