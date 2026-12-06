@@ -9,6 +9,7 @@ import { COVER_DESIGNS, coverDesignForStyle, applyCover, removeCover, applyOutro
 import { captionScenes, layoutScenes, remapTimedItems, estimateSpeechSec, narrShownDuration } from '../../shared/timeline.js';
 import { getTrack, recommendTracks } from './music/library.js';
 import { recentMusicIds } from './store.js';
+import { expandVideoShots, trimForShot, parseShotRef, shotLimit, fitSpeedToShot } from './videoShots.js';
 import { ruleHooks, shortenForCaption, wrapCaption, containsBanned } from './ruleAnalysis.js';
 import { qualityScore, categorySetFor } from './media.js';
 
@@ -58,7 +59,15 @@ export function resolveDuration(setting, media, styleId, narration = false) {
 export function rulePlan(project, styleId, totalSec) {
   const blog = project.blog;
   const st = paceStyle(VIDEO_STYLES[styleId] || VIDEO_STYLES.emotional, !!project.settings.narration);
-  const usable = project.media.filter((m) => !m.excluded && !m.flags?.exactDuplicateOf && !(m.flags?.similarGroup && !m.flags?.bestInGroup));
+  const usable0 = project.media.filter((m) => !m.excluded && !m.flags?.exactDuplicateOf && !(m.flags?.similarGroup && !m.flags?.bestInGroup));
+  // 동영상은 AI 없이도 이 PC에서 나눈 구간(선명하고 덜 흔들린 순간)을 후보로, 한 동영상에서 최대 3구간
+  const usable = [];
+  for (const m of usable0) {
+    const parts = expandVideoShots([m]);
+    if (!parts[0]?.shot) { usable.push(m); continue; }
+    const best3 = new Set(parts.slice().sort((a, b) => (b.ai?.appeal ?? b.shot.score) - (a.ai?.appeal ?? a.shot.score)).slice(0, 3));
+    usable.push(...parts.filter((x) => best3.has(x)));
+  }
   const ranked = usable.slice().sort((a, b) => qualityScore(b) - qualityScore(a));
   const want = Math.max(3, Math.min(ranked.length, Math.round((totalSec / st.avgScene) * 1.4)));
   // 흐린 사진은 쓸 수 있는 선명한 사진이 3장 미만일 때만 사용
@@ -240,10 +249,17 @@ export function chooseCover(project, plan, styleId) {
   const hookText = plan.hooks?.[plan.chosenHook || 0]?.text || project.blog?.placeName || '';
   const regionShort = project.blog?.region ? String(project.blog.region).split(' ').slice(-1)[0] : null;
   const sub = [project.blog?.placeName, regionShort].filter(Boolean).join(' · ') || null;
-  const ai = plan.cover;
+  const ai = plan.cover ? { ...plan.cover } : null;
+  if (ai?.mediaId?.includes('#')) {
+    // 동영상 구간을 커버로 고른 경우: 원본 동영상 + 그 구간의 가장 선명한 순간부터
+    const ref = parseShotRef(ai.mediaId);
+    const shot = mediaById[ref.mediaId]?.shots?.find((x) => x.id === ref.shotId);
+    ai.mediaId = ref.mediaId;
+    if (shot) ai.trimIn = trimForShot(shot, 1.3, 1, shotLimit(mediaById[ref.mediaId], shot.id));
+  }
   const okMedia = (m) => m && !m.excluded && !m.flags?.blurry && !m.flags?.exactDuplicateOf;
   if (ai && okMedia(mediaById[ai.mediaId]) && ai.title && !containsBanned(ai.title)) {
-    return { mediaId: ai.mediaId, title: ai.title, sub: ai.sub ?? sub, design: COVER_DESIGNS[ai.design] ? ai.design : coverDesignForStyle(styleId), reason: ai.reason || 'AI 추천', by: 'claude' };
+    return { mediaId: ai.mediaId, trimIn: ai.trimIn || 0, title: ai.title, sub: ai.sub ?? sub, design: COVER_DESIGNS[ai.design] ? ai.design : coverDesignForStyle(styleId), reason: ai.reason || 'AI 추천', by: 'claude' };
   }
   const score = (m) => (m.ai?.hookScore ?? m.metrics?.hookScore ?? 0.5) * 0.7 + (m.ai?.appeal ?? m.metrics?.appeal ?? 0.5) * 0.3
     + (m.orientation === 'portrait' ? 0.05 : 0) - (m.kind === 'video' ? 0.08 : 0) - (m.flags?.lowRes ? 0.2 : 0) - (m.flags?.motionBlur ? 0.15 : 0) - (m.flags?.similarGroup && !m.flags?.bestInGroup ? 0.1 : 0);
@@ -380,7 +396,8 @@ function buildTimelineCore(project, plan, opts = {}) {
   const st = paceStyle(applyLearnedRules(learned?.rules, VIDEO_STYLES[styleId] || VIDEO_STYLES.emotional, {}).vs, !!project.settings.narration);
   const platform = project.settings.platform || 'all';
   const total = opts.total || resolveDuration(project.settings.duration, project.media, styleId, !!project.settings.narration);
-  const mediaById = Object.fromEntries(project.media.map((m) => [m.id, m]));
+  // 동영상 구간 참조('m_abc#s2')도 찾을 수 있게: 구간마다 그 구간의 분석·길이를 가진 항목
+  const mediaById = Object.fromEntries([...project.media, ...expandVideoShots(project.media).filter((x) => x.shot)].map((m) => [m.id, m]));
   let planScenes = expandGroups(plan.scenes, mediaById, st, total);
   if (!planScenes.length) throw new Error('영상에 사용할 수 있는 사진이 없어요. 사진을 추가해 주세요.');
 
@@ -416,6 +433,9 @@ function buildTimelineCore(project, plan, opts = {}) {
   let lastMotion = null;
   const scenes = planScenes.map((ps, i) => {
     const m = mediaById[ps.mediaId];
+    const baseMedia = m.baseId ? mediaById[m.baseId] : m;
+    // 동영상 구간: 다음 컷을 넘어가지 않게 속도·시작 지점 정하기
+    const vSpeed = m.shot ? fitSpeedToShot(baseMedia, m.shot, durs[i], videoSpeed(m, durs[i], styleId)) : videoSpeed(m, durs[i], styleId);
     const landscape = m.orientation === 'landscape';
     let motion = ps.motion || st.motions[i % st.motions.length];
     if (motion === lastMotion) motion = st.motions[(st.motions.indexOf(motion) + 1) % st.motions.length];
@@ -429,7 +449,8 @@ function buildTimelineCore(project, plan, opts = {}) {
     const ttype = i === planScenes.length - 1 ? 'cut' : inGroup ? (styleId === 'trendy' ? 'cut' : 'fade') : st.transitions[tIdx];
     return {
       id: uid('sc'),
-      mediaId: m.id,
+      mediaId: baseMedia.id,
+      shotId: m.shot?.id || null,
       kind: m.kind,
       label: (ps.label || `장면${i + 1}`).replace(/[\\/:*?"<>|\s]/g, '').slice(0, 12) || `장면${i + 1}`,
       purpose: ps.purpose || '',
@@ -437,8 +458,11 @@ function buildTimelineCore(project, plan, opts = {}) {
       motion: { type: motion, intensity: styleId === 'premium' || styleId === 'cinematic' ? 0.8 : 1 },
       fit,
       focus,
-      trimIn: m.kind === 'video' ? Math.max(0, Math.min((m.duration || 0) - durs[i], (m.duration || 0) * 0.15)) : 0,
-      speed: m.kind === 'video' && (styleId === 'cinematic' || styleId === 'premium') && (m.duration || 0) >= durs[i] * 2 ? 0.5 : 1,
+      // 동영상: AI가 고른 구간의 가장 선명한 순간이 장면 가운데 오게 (구간 정보가 없으면 앞 15% 지점)
+      trimIn: m.kind === 'video'
+        ? (m.shot ? trimForShot(m.shot, durs[i], vSpeed, shotLimit(baseMedia, m.shot.id)) : Math.max(0, Math.min((m.duration || 0) - durs[i], (m.duration || 0) * 0.15)))
+        : 0,
+      speed: vSpeed,
       keepAudio: false,
       transitionOut: { type: ttype, duration: ttype === 'cut' ? 0 : inGroup ? 0.35 : st.transitionDur },
       groupId: ps.groupId, groupIndex: ps.groupIndex, groupSize: ps.groupSize,
@@ -470,7 +494,7 @@ function buildTimelineCore(project, plan, opts = {}) {
       const group = members.length ? members : [s];
       const groupDur = group.reduce((a, x) => a + x.duration, 0);
       const lastIdx = scenes.indexOf(group[group.length - 1]);
-      const m = mediaById[s.mediaId];
+      const m = mediaById[s.shotId ? `${s.mediaId}#${s.shotId}` : s.mediaId] || mediaById[s.mediaId];
       const space = m.ai?.captionSpace || m.metrics?.copySpace?.best || 'bottom';
       const pos = i === 0 ? (space === 'top' ? 'top' : 'middle') : space === 'middle' ? 'middle' : space === 'top' ? 'top' : 'bottom';
       captions.push({
@@ -736,7 +760,7 @@ export function fitTimelineToNarration(tl, project = null) {
       s.duration = +(s.duration + add[i] + 0.02).toFixed(3);
       const m = mediaById[s.mediaId];
       if (m?.kind === 'video' && m.duration) {
-        const avail = Math.max(0.3, m.duration - (s.trimIn || 0));
+        const avail = Math.max(0.3, (s.shotId ? shotLimit(m, s.shotId) : m.duration) - (s.trimIn || 0));
         const sp = s.speed || 1;
         if (avail / sp < s.duration) s.speed = +Math.max(0.5, avail / s.duration).toFixed(3); // 원본이 모자라면 슬로모션으로
         if (avail / s.speed < s.duration) s.duration = +(avail / s.speed).toFixed(3);
@@ -748,4 +772,9 @@ export function fitTimelineToNarration(tl, project = null) {
   const after = +tl.scenes.reduce((a, s) => a + s.duration, 0).toFixed(3);
   tl.total = after;
   return { changed, before, after };
+}
+
+/** 동영상 장면 속도: 시네마틱·프리미엄은 구간이 넉넉하면 0.5배 슬로모션 */
+function videoSpeed(m, dur, styleId) {
+  return m.kind === 'video' && (styleId === 'cinematic' || styleId === 'premium') && (m.duration || 0) >= dur * 2 ? 0.5 : 1;
 }

@@ -31,11 +31,12 @@ function respondFor(body) {
     }) };
   }
   if (props.includes('results')) {
-    const ids = [...text.matchAll(/사진 ID: (m_[a-f0-9]+)/g)].map((m) => m[1]);
-    return { results: ids.map((id, i) => ({ id, category: ['음식 클로즈업', '메인 메뉴', '인테리어', '매장 외관', '메뉴판'][i % 5], subject: '접시 위 음식', description: '테스트 이미지', relevance: 0.8, appeal: 0.9 - i * 0.05, hookScore: 0.95 - i * 0.07, verticalScore: 0.8, sharpnessNote: null, composition: '중앙 구도', brightness: 'normal', colorTone: '따뜻한 톤', captionSpace: i % 2 ? 'top' : 'bottom', focusX: 0.5, focusY: 0.5, matchedBlogPoint: null })) };
+    const ids = [...text.matchAll(/사진 ID: (m_[a-f0-9]+(?:#s\d+)?)/g)].map((m) => m[1]);
+    return { results: ids.map((id, i) => ({ id, action: id.includes('#') ? `테스트 동작 ${id.split('#')[1]}` : null, category: ['음식 클로즈업', '메인 메뉴', '인테리어', '매장 외관', '메뉴판'][i % 5], subject: '접시 위 음식', description: id.includes('#') ? `동영상 구간 ${id.split('#')[1]}` : '테스트 이미지', relevance: 0.8, appeal: 0.9 - i * 0.05, hookScore: 0.95 - i * 0.07, verticalScore: 0.8, sharpnessNote: null, composition: '중앙 구도', brightness: 'normal', colorTone: '따뜻한 톤', captionSpace: i % 2 ? 'top' : 'bottom', focusX: 0.5, focusY: 0.5, matchedBlogPoint: null })) };
   }
   if (props.includes('scenes') && props.includes('hooks')) {
-    const ids = [...new Set([...text.matchAll(/\\"id\\":\\"(m_[a-f0-9]+)\\"/g)].map((m) => m[1]))];
+    const ids = [...new Set([...text.matchAll(/\\"id\\":\\"(m_[a-f0-9]+(?:#s\d+)?)\\"/g)].map((m) => m[1]))];
+    ids.sort((a, b) => b.includes('#') - a.includes('#')); // 테스트: 동영상 구간을 먼저 써서 구간 편집 경로를 확인
     return {
       styleId: 'premium', styleReason: '기념일 코스 레스토랑이라 프리미엄 스타일', concept: '기념일 저녁의 차분한 분위기',
       hooks: [{ text: '기념일 저녁, 어디 갈지 고민이라면', reason: '방문 목적 기반', basis: '결혼기념일' }, { text: '성수에서 조용히 식사하고 싶다면', reason: '프라이빗 룸', basis: '프라이빗 룸' }, { text: '트러플 향 가득한 파스타', reason: '메뉴', basis: '트러플 크림 파스타' }, { text: '역대급 맛집 발견', reason: 'x', basis: 'x' }, { text: '음식만큼 공간도 좋았던 곳', reason: '인테리어', basis: '인테리어' }],

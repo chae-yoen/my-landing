@@ -273,3 +273,27 @@ test('바로 열기: ggaebi.localhost는 이 PC, 바로가기·자동 실행 스
   assert.match(ps, /깨비 숏폼 메이커\.lnk/);
   assert.match(L.macPlist('/Users/me/gg', '/usr/local/bin/node'), /<key>RunAtLoad<\/key><true\/>/);
 });
+
+test('동영상 장면 나누기: 컷 찾기·긴 구간 나누기·베스트 순간·컷 안 넘기', async () => {
+  const V = await import('../server/lib/videoShots.js');
+  // 0~4초 비슷한 화면 → 4초에 확 바뀜 → 4~12초 (길어서 둘로 나뉨)
+  const samples = [];
+  for (let t = 0.25; t < 12; t += 0.5) samples.push({ t, diff: Math.abs(t - 4.25) < 0.01 ? 90 : 3, sharpness: t === 2.25 ? 100 : t === 9.25 ? 120 : 40, brightness: 0.5 });
+  const shots = V.segmentShots(samples, 12);
+  assert.equal(shots[0].start, 0);
+  assert.ok(Math.abs(shots[1].start - 4) < 0.01 && shots[1].cut, '4초 컷');
+  assert.ok(shots.every((s) => s.end - s.start <= 5.01), '한 구간 5초 이하');
+  assert.equal(shots[0].bestT, 2.25); // 가장 선명한 순간
+  const m = { duration: 12, shots: shots.map((s, i) => ({ ...s, id: `s${i + 1}` })) };
+  assert.equal(V.shotLimit(m, 's1'), 4); // 다음 실제 컷
+  assert.equal(V.shotLimit(m, 's2'), 12); // 이어지는 구간(컷 아님)은 영상 끝까지
+  // 베스트 순간이 가운데, 구간·컷 안에서
+  const t = V.trimForShot(m.shots[0], 2, 1, 4);
+  assert.ok(t >= 0 && t + 2 <= 4 && Math.abs(t + 1 - 2.25) < 0.01);
+  // 컷까지 남은 길이보다 긴 장면은 살짝 느리게
+  assert.equal(V.fitSpeedToShot(m, m.shots[0], 5, 1), 0.8);
+  assert.equal(V.fitSpeedToShot(m, m.shots[0], 3, 1), 1);
+  assert.deepEqual(V.parseShotRef('m_ab#s2'), { mediaId: 'm_ab', shotId: 's2' });
+  const exp = V.expandVideoShots([{ id: 'm_v', kind: 'video', duration: 12, shots: m.shots }, { id: 'm_p', kind: 'image' }]);
+  assert.deepEqual(exp.map((x) => x.id), [...m.shots.map((s) => `m_v#${s.id}`), 'm_p']);
+});

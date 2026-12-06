@@ -86,8 +86,12 @@ function SceneInspector({ project, tl, updateTl, selection, setSelection, toast,
         sc.fit = mm.orientation === 'landscape' ? 'blurFill' : 'cover';
         sc.focus = mm.ai?.focusX != null ? { x: mm.ai.focusX, y: mm.ai.focusY } : mm.metrics?.focus || { x: 0.5, y: 0.5 };
         sc.trimIn = 0;
+        sc.shotId = null;
         sc.aiVideo = null;
         if (mm.kind === 'video') sc.duration = Math.min(sc.duration, mm.duration || sc.duration);
+        // 동영상으로 바꾸면 AI가 고른 가장 좋은 구간부터
+        const best = mm.kind === 'video' && (mm.shots || []).find((x) => x.id === mm.ai?.bestShot);
+        if (best) { sc.shotId = best.id; sc.trimIn = trimForShot(best, sc.duration, sc.speed || 1, mm.duration); }
       });
     } else {
       updateTl((x) => {
@@ -158,6 +162,20 @@ function SceneInspector({ project, tl, updateTl, selection, setSelection, toast,
       </label>
       {m?.kind === 'video' && (
         <>
+          {m.shots?.length > 0 && (
+            <div className="field">
+              <span className="field-label">🎞️ 이 동영상에서 찾은 장면 ({m.shots.length}개) — 누르면 그 구간으로</span>
+              <div className="shot-list">
+                {m.shots.map((sh) => (
+                  <button key={sh.id} type="button" className={`shot ${s.shotId === sh.id ? 'on' : ''}`} title={[sh.ai?.description, sh.ai?.action].filter(Boolean).join(' / ')}
+                    onClick={() => set((sc) => { sc.shotId = sh.id; sc.trimIn = trimForShot(sh, sc.duration, sc.speed || 1, m.duration); })}>
+                    <img src={fileUrl(project.id, sh.keyFile)} alt="" />
+                    <span className="small"><b>{fmtTime(sh.start)}~{fmtTime(sh.end)}</b>{sh.ai?.action ? ` · ${sh.ai.action}` : sh.ai?.description ? ` · ${sh.ai.description}` : sh.cut ? ' · 화면 전환' : ''}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
           <Slider label="동영상 시작 지점 (자르기)" value={s.trimIn || 0} min={0} max={Math.max(0, (m.duration || 1) - 0.5)} step={0.05} fmt={fmtTime} onChange={(v) => set((sc) => { sc.trimIn = v; sc.duration = Math.min(sc.duration, Math.max(0.5, ((m.duration || 10) - v) / (sc.speed || 1))); })} />
           <label className="field">
             <span className="field-label">재생 속도</span>
@@ -368,4 +386,14 @@ function NarrInspector({ tl, updateTl, selection, setSelection }) {
       <p className="hint">타임라인에서 내레이션 오른쪽 끝을 끌어도 길이에 맞춰 속도가 바뀌어요.</p>
     </div>
   );
+}
+
+/** 장면 길이만큼 쓸 시작 지점: 구간의 가장 선명한 순간이 가운데 오게 (서버 videoShots.trimForShot과 같은 계산) */
+function trimForShot(shot, dur, speed = 1, videoDuration = Infinity) {
+  const need = dur * speed;
+  let t = shot.bestT - need / 2;
+  t = Math.min(t, shot.end - need);
+  t = Math.max(t, shot.start);
+  t = Math.min(t, Math.max(0, videoDuration - need));
+  return +Math.max(0, t).toFixed(3);
 }

@@ -9,6 +9,7 @@ import { rulePlan, buildTimeline, resolveDuration, fitTimelineToNarration } from
 import { ruleRecommendStyle, VIDEO_STYLES, PLATFORMS, activeLearnedStyle } from './styles.js';
 import { getSettings } from './config.js';
 import { projectDir, addLog, recentMusicIds } from './store.js';
+import { analyzeVideoShots, expandVideoShots, SHOTS_VERSION } from './videoShots.js';
 import { generateTrack, recommendTracks, getTrack } from './music/library.js';
 import { prepareClips, composeFinal, VARIANTS } from './render.js';
 import { generatePostsRules } from './posts.js';
@@ -38,6 +39,19 @@ export async function analyzeBlogStep(p) {
 
 export async function analyzeMediaStep(p, { signal } = {}) {
   computeQualityFlags(p.media);
+  // 동영상: 내용이 바뀌는 곳마다 구간으로 나누고 구간별 베스트 순간 찾기 (이 PC에서 계산)
+  const dir0 = projectDir(p.id);
+  for (const m of p.media) {
+    if (m.kind !== 'video' || m.excluded || (m.shots?.length && m.shotsVersion === SHOTS_VERSION)) continue;
+    if (signal?.aborted) throw new Error('취소됨');
+    try {
+      m.shots = await analyzeVideoShots(dir0, m);
+      m.shotsVersion = SHOTS_VERSION;
+      addLog(p, `동영상 ${m.originalName}: 장면 ${m.shots.length}개로 나눔 (${m.shots.map((s) => `${s.start}~${s.end}초`).join(', ')})`);
+    } catch (e) {
+      addLog(p, `동영상 장면 나누기 실패(${m.originalName}): ${e.message}`, 'warn');
+    }
+  }
   const cats = categorySetFor(p.blog?.category);
   for (const m of p.media) {
     const rc = ruleClassify(m, p.blog?.category);
@@ -48,10 +62,35 @@ export async function analyzeMediaStep(p, { signal } = {}) {
   if (aiAvailable() && settings.allowPhotoUpload) {
     try {
       const dir = projectDir(p.id);
-      const items = p.media.map((m) => ({ id: m.id, kind: m.kind, orientation: m.orientation, file: path.join(dir, m.kind === 'video' ? m.frameFile : m.workFile) }));
+      // 사진은 한 장씩, 동영상은 구간마다 (시작·베스트·끝 프레임 3장)
+      const items = [];
+      for (const m of p.media) {
+        if (m.kind === 'video' && m.shots?.length) {
+          for (const s of m.shots) items.push({ id: `${m.id}#${s.id}`, kind: 'video', orientation: m.orientation, file: path.join(dir, s.keyFile), files: s.frames.map((f) => path.join(dir, f)), label: `동영상 ${m.originalName || ''}의 ${s.start}~${s.end}초 구간` });
+        } else {
+          items.push({ id: m.id, kind: m.kind, orientation: m.orientation, file: path.join(dir, m.kind === 'video' ? m.frameFile : m.workFile) });
+        }
+      }
       if (signal?.aborted) throw new Error('취소됨');
       const res = await aiAnalyzeImages(items, p.blog || {}, cats);
+      const toAi = (r, fallbackCat) => ({
+        category: cats.includes(r.category) ? r.category : fallbackCat,
+        subject: r.subject, description: r.description,
+        relevance: clamp01(r.relevance), appeal: clamp01(r.appeal), hookScore: clamp01(r.hookScore), verticalScore: clamp01(r.verticalScore),
+        composition: r.composition, brightness: r.brightness, colorTone: r.colorTone, sharpnessNote: r.sharpnessNote,
+        captionSpace: r.captionSpace, focusX: clamp01(r.focusX), focusY: clamp01(r.focusY), matchedBlogPoint: r.matchedBlogPoint,
+        visibleItems: r.visibleItems || [], menuMatch: r.menuMatch || null, captionIdeas: r.captionIdeas || [], action: r.action || null,
+        by: 'claude',
+      });
       for (const r of res) {
+        // 동영상 구간 결과는 구간에 저장
+        if (String(r.id).includes('#')) {
+          const [mid, sid] = String(r.id).split('#');
+          const m = p.media.find((x) => x.id === mid);
+          const s = m?.shots?.find((x) => x.id === sid);
+          if (s) s.ai = toAi(r, m.ruleCategory);
+          continue;
+        }
         const m = p.media.find((x) => x.id === r.id);
         if (!m) continue;
         m.ai = {
@@ -63,6 +102,11 @@ export async function analyzeMediaStep(p, { signal } = {}) {
           visibleItems: r.visibleItems || [], menuMatch: r.menuMatch || null, captionIdeas: r.captionIdeas || [],
           by: 'claude',
         };
+      }
+      // 동영상 전체의 대표 분석 = 가장 매력적인 구간 (썸네일·커버 후보 등에 사용)
+      for (const m of p.media) {
+        const best = (m.shots || []).filter((s) => s.ai).sort((a, b) => (b.ai.appeal + b.ai.hookScore) - (a.ai.appeal + a.ai.hookScore))[0];
+        if (best) m.ai = { ...best.ai, bestShot: best.id, shotCount: m.shots.length };
       }
       computeQualityFlags(p.media);
       aiDone = true;
@@ -92,7 +136,7 @@ export async function planStep(p, opts = {}) {
       // 사진 외부 전송에 동의했다면, 기획할 때 사진을 직접 보여줘서 사진에 맞는 자막을 쓰게 함
       const dir = projectDir(p.id);
       const images = getSettings().allowPhotoUpload
-        ? p.media.filter((m) => !m.excluded && !m.flags?.exactDuplicateOf).slice(0, 24).map((m) => ({ id: m.id, file: path.join(dir, m.kind === 'video' ? m.frameFile : m.workFile) }))
+        ? expandVideoShots(p.media.filter((m) => !m.excluded && !m.flags?.exactDuplicateOf)).slice(0, 30).map((m) => ({ id: m.id, file: path.join(dir, m.shot ? m.shot.keyFile : m.kind === 'video' ? m.frameFile : m.workFile) }))
         : null;
       plan = await aiPlanVideo({
         images,
@@ -197,9 +241,23 @@ export async function ensureOutroBackground(p, tl) {
 }
 
 /** 장면 사진과 자막이 맞는지 AI가 사진을 보며 검사 (apply=true면 안 맞는 자막을 바로 고침) */
+/** 장면에 실제로 나오는 화면: 사진은 그 사진, 동영상은 장면에서 쓰는 구간의 가운데 프레임 (자막 점검·대본용) */
+export async function sceneFrameFile(p, scene, m) {
+  const dir = projectDir(p.id);
+  if (m.kind !== 'video') return path.join(dir, m.workFile);
+  const t = Math.max(0, (scene.trimIn || 0) + (scene.duration * (scene.speed || 1)) / 2);
+  const shot = m.shots?.find((x) => x.id === scene.shotId);
+  if (shot && Math.abs(shot.bestT - t) < 0.4) return path.join(dir, shot.keyFile);
+  const out = path.join(dir, 'cache', 'frames', `${m.id}_${t.toFixed(2)}.jpg`);
+  if (!fs.existsSync(out)) {
+    fs.mkdirSync(path.dirname(out), { recursive: true });
+    await runFfmpeg(['-ss', t.toFixed(2), '-i', path.join(dir, m.proxyFile || m.workFile), '-frames:v', '1', '-vf', 'scale=1024:1024:force_original_aspect_ratio=decrease', '-q:v', '3', out]);
+  }
+  return out;
+}
+
 export async function verifyCaptionsStep(p, tl, { apply = false, sceneIds = null } = {}) {
   const dir = projectDir(p.id);
-  const fileOf = (m) => path.join(dir, m.kind === 'video' ? m.frameFile : m.workFile);
   const items = [];
   for (const cap of tl.captions) {
     if (cap.isCover || cap.isOutro) continue;
@@ -209,7 +267,9 @@ export async function verifyCaptionsStep(p, tl, { apply = false, sceneIds = null
     const medias = scenes.map((s) => p.media.find((m) => m.id === s.mediaId));
     if (!scenes.length || medias.some((m) => !m)) continue;
     // AI에게는 자막 ID를 '장면 ID'로 전달
-    items.push({ sceneId: cap.id, captionId: cap.id, sceneIds: scenes.map((s) => s.id), files: medias.map(fileOf), lines: cap.lines, purpose: scenes[0].purpose, isHook: !!cap.isHook });
+    const files = [];
+    for (let k = 0; k < scenes.length; k++) files.push(await sceneFrameFile(p, scenes[k], medias[k]));
+    items.push({ sceneId: cap.id, captionId: cap.id, sceneIds: scenes.map((s) => s.id), files, lines: cap.lines, purpose: scenes[0].purpose, isHook: !!cap.isHook });
   }
   if (!items.length) return { results: [], applied: 0 };
   const raw = await aiVerifyCaptions({ blog: p.blog || {}, items, toneSamples: toneSamples(p.blogRaw) });
@@ -255,13 +315,26 @@ export function detachScenesFromCaption(tl, cap, offIds) {
 }
 
 /** 내레이션 대본 만들기: 자막(묶음)마다 1문장 + 엔딩 한마디. AI가 있으면 말하듯 다시 쓰고, 없으면 자막 문장 사용 */
+/** 장면들에 실제로 보이는 것 (AI 사진·동영상 분석 결과) — 대본이 화면과 맞도록 */
+function seenOn(p, tl, sceneIds) {
+  const parts = [];
+  for (const id of sceneIds) {
+    const sc = tl.scenes.find((x) => x.id === id);
+    const m = sc && p.media.find((x) => x.id === sc.mediaId);
+    if (!m) continue;
+    const a = (sc.shotId && m.shots?.find((x) => x.id === sc.shotId)?.ai) || m.ai;
+    if (a) parts.push([a.description, a.action].filter(Boolean).join(' / '));
+  }
+  return parts.join(' → ') || null;
+}
+
 export async function buildNarrationScript(p, tl) {
   const layout = layoutScenes(tl.scenes);
   const items = [];
   for (const c of tl.captions) {
     if (c.isCover || c.isOutro || !c.lines?.length) continue;
     const span = captionSpan(layout, tl.scenes, c);
-    if (span) items.push({ id: c.id, sceneId: captionScenes(c)[0], lines: c.lines, start: span.start, duration: span.end - span.start });
+    if (span) items.push({ id: c.id, sceneId: captionScenes(c)[0], lines: c.lines, start: span.start, duration: span.end - span.start, seen: seenOn(p, tl, captionScenes(c)) });
   }
   const oi = tl.scenes.findIndex((s) => s.isOutro);
   if (oi >= 0 && tl.outro?.title) items.push({ id: 'outro', sceneId: tl.scenes[oi].id, lines: [tl.outro.title], start: layout.items[oi].start, duration: layout.items[oi].duration });

@@ -1,6 +1,7 @@
 // Claude API 연동: 블로그 분석, 사진 분석, 스크린샷 글자 인식, 영상 기획(스토리보드·후킹·자막), 장면 재생성, 게시글 생성, 참고 영상 스타일 분석
 // API 키는 서버에만 저장되며 프론트엔드로 전달되지 않는다.
 import Anthropic from '@anthropic-ai/sdk';
+import { expandVideoShots } from './videoShots.js';
 import fs from 'node:fs';
 import { getSecret, getSettings } from './config.js';
 import { analysisJpeg } from './media.js';
@@ -218,6 +219,7 @@ const IMAGE_SCHEMA = obj({
     visibleItems: arr(S),
     menuMatch: SN,
     captionIdeas: arr(S),
+    action: SN,
   })),
 });
 
@@ -228,15 +230,24 @@ export async function aiAnalyzeImages(items, blog, categories) {
     const batch = items.slice(i, i + 10);
     const content = [];
     for (const it of batch) {
-      const buf = await analysisJpeg(it.file, 1024);
-      content.push({ type: 'text', text: `사진 ID: ${it.id} (${it.kind === 'video' ? '동영상의 대표 프레임' : '사진'}, ${it.orientation})` });
-      content.push({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: buf.toString('base64') } });
+      if (it.files?.length > 1) {
+        // 동영상 구간: 같은 구간의 시작·가장 선명한 순간·끝 프레임을 순서대로 보여줘서 무슨 일이 일어나는지 알 수 있게
+        content.push({ type: 'text', text: `사진 ID: ${it.id} (${it.label || '동영상 구간'} — 아래 ${it.files.length}장은 같은 구간의 시작→가운데→끝 순서, ${it.orientation})` });
+        for (const f of it.files) {
+          const buf = await analysisJpeg(f, 640);
+          content.push({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: buf.toString('base64') } });
+        }
+      } else {
+        const buf = await analysisJpeg(it.file, 1024);
+        content.push({ type: 'text', text: `사진 ID: ${it.id} (${it.kind === 'video' ? '동영상의 대표 프레임' : '사진'}, ${it.orientation})` });
+        content.push({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: buf.toString('base64') } });
+      }
     }
     content.push({
       type: 'text',
       text: `블로그 요약: ${blog.placeName || ''} / ${blog.categoryLabel || ''} / 주요 메뉴: ${(blog.menus || []).map((m) => m.name).join(', ')} / 강조점: ${(blog.highlights || []).join(' · ')}
 
-각 사진을 분석해 주세요.
+각 사진(또는 동영상 구간)을 분석해 주세요. 동영상 구간은 여러 장이 한 ID예요 — 결과도 그 ID 하나로, 가운데(가장 선명한) 프레임 기준으로 써 주세요.
 - category: 다음 중 하나 → ${categories.join(', ')}
 - subject: 주요 피사체 (짧게)
 - description: 사진에 실제로 보이는 것만 한 문장
@@ -250,6 +261,7 @@ export async function aiAnalyzeImages(items, blog, categories) {
 - matchedBlogPoint: 이 사진과 연결되는 블로그 내용 (없으면 null)
 - visibleItems: 사진에 실제로 보이는 대상 3~6개 (예: '파스타 접시', '원목 테이블', '간판', '창가 좌석')
 - menuMatch: 블로그 메뉴 목록 중 이 사진에 '확실히' 보이는 메뉴 이름 (애매하면 null, 음식 사진이 아니면 null)
+- action: 동영상 구간이면 이 구간에서 실제로 일어나는 움직임·동작 한 문장 (예: '치즈를 길게 늘리는 장면', '카메라가 매장 안을 천천히 둘러봄', '소스를 붓는 장면'). 프레임에서 확실히 알 수 있는 것만, 사진이면 null
 - captionIdeas: 이 사진 위에 올리기 좋은 자막 후보 2개 (각 8~16자). 블로거가 말하듯 자연스러운 구어체(예: '소스가 꾸덕해요', '창가 자리 분위기 좋더라고요'), 명사로 끝나는 광고 카피 금지. 사진에 보이는 것 + 블로그에 있는 사실만 사용. 사진에 없는 메뉴·장소·맛 이야기 금지`,
     });
     const { data } = await callJson({ purpose: 'image-analysis', system: TRUTH_RULES, schema: IMAGE_SCHEMA, content, effort: 'low' });
@@ -287,7 +299,8 @@ const PLAN_SCHEMA = obj({
 });
 
 export async function aiPlanVideo({ blog, media, settings, styleHint, learnedStyle, narration, images, toneSamples }) {
-  const mediaList = media.map((m) => ({
+  // 동영상은 AI가 나눈 구간(id 예: m_abc#s2)을 따로따로 고를 수 있게 펼침
+  const mediaList = expandVideoShots(media).map((m) => ({
     id: m.id,
     kind: m.kind,
     category: m.manualCategory || m.ai?.category || m.ruleCategory,
@@ -296,6 +309,8 @@ export async function aiPlanVideo({ blog, media, settings, styleHint, learnedSty
     visibleItems: m.ai?.visibleItems || null,
     menuMatch: m.ai?.menuMatch || null,
     captionIdeas: m.ai?.captionIdeas || null,
+    action: m.ai?.action || null,
+    segment: m.shot ? `동영상 ${m.baseId}의 ${m.shot.start}~${m.shot.end}초 구간` : null,
     appeal: +(m.ai?.appeal ?? m.metrics?.appeal ?? 0.5).toFixed(2),
     hookScore: +(m.ai?.hookScore ?? m.metrics?.hookScore ?? 0.5).toFixed(2),
     orientation: m.orientation,
@@ -329,6 +344,7 @@ ${JSON.stringify(mediaList)}
 - 영상 스타일: ${styleHint === 'auto' ? 'AI 자동 추천 (블로그 카테고리와 사진 분위기로 결정)' : styleHint}
 - 영상 분위기: ${settings.mood || '자동'}
 - 자막(장면 묶음) 수: 약 ${Math.max(3, Math.round(sceneCount * 0.75))}개. 각 자막 아래에 사진 1~3장 (같은 사진은 영상 전체에서 최대 1번만 사용)
+- 동영상은 AI가 내용이 바뀌는 곳마다 구간으로 나눠 두었어요(id에 '#'이 붙은 항목, segment에 몇 초 구간인지). 구간 하나가 장면 하나예요. 같은 동영상이라도 다른 구간은 따로 써도 되고, 동영상 구간의 자막·내레이션은 그 구간의 description·action(실제 움직임)과 꼭 맞아야 해요. 움직임이 좋은 구간(action이 있는 구간)은 시선을 끄니 후킹·하이라이트에 쓰기 좋아요.
 ${learnedStyle ? `- 사용자가 승인한 편집 스타일 규칙: ${JSON.stringify(learnedStyle)}` : ''}
 ${narration ? `- AI 내레이션 사용: 자막 묶음마다 내레이션 1문장 — 묶음의 첫 장면 narration에만 쓰고 같은 묶음의 나머지 장면은 null. 친구에게 말하듯 자연스러운 구어체로, 자막을 그대로 읽지 말고 같은 내용을 말로 풀어서. 한국어 말하기는 1초에 약 6글자라서, 문장 길이(글자 수)는 그 묶음 길이(초) × 5 이하로. 전체 내레이션을 다 읽어도 ${targetSec}초 안에 끝나야 해요. 블로그 내용 기반.` : '- 내레이션 미사용: narration은 모두 null'}
 ${toneBlock(toneSamples)}
@@ -376,7 +392,7 @@ ${CAPTION_VOICE}
     content,
   });
   // 안전장치: 존재하지 않는 미디어 ID 제거, 과장 표현 필터
-  const ids = new Set(media.map((m) => m.id));
+  const ids = new Set(expandVideoShots(media).map((m) => m.id).concat(media.map((m) => m.id))); // 동영상 구간 id('m_abc#s2')도 허용
   data.scenes = data.scenes.map((s) => {
     const list = [...new Set([s.mediaId, ...(s.mediaIds || [])].filter((id) => ids.has(id)))].slice(0, 3);
     return { ...s, mediaId: list[0], mediaIds: list };
@@ -424,11 +440,12 @@ export async function aiNarrationScript({ blog, items, toneSamples }) {
     content: `숏폼 영상에 들어갈 내레이션 대본을 써 주세요. 각 구간마다 한 문장씩.
 블로그 정보: ${JSON.stringify({ placeName: blog.placeName, region: blog.region, menus: blog.menus, tasteImpressions: blog.tasteImpressions, pros: blog.pros, recommendedFor: blog.recommendedFor, conclusion: blog.conclusion }).slice(0, 5000)}
 
-[구간 목록] (id / 화면 자막 / 구간 길이)
-${items.map((it) => `- ${it.id} / "${it.lines.join(' ')}" / ${it.duration.toFixed(1)}초 → 최대 ${Math.max(6, Math.floor(it.duration * 6))}자`).join('\n')}
+[구간 목록] (id / 화면 자막 / 구간 길이 / 화면에 실제로 보이는 것·움직임)
+${items.map((it) => `- ${it.id} / "${it.lines.join(' ')}" / ${it.duration.toFixed(1)}초 → 최대 ${Math.max(6, Math.floor(it.duration * 6))}자${it.seen ? ` / 화면: ${it.seen}` : ''}`).join('\n')}
 
 규칙:
 - 친구에게 말하듯 자연스러운 구어체. 화면 자막을 그대로 읽지 말고 같은 내용을 말로 풀어서.
+- '화면'에 적힌, 그 순간 실제로 보이는 것·움직임(동영상)과 어긋나는 말은 하지 마세요. 움직임이 있으면 그걸 살려서 말해도 좋아요(예: 치즈 늘어나는 장면 → '이 치즈 늘어나는 것 좀 보세요').
 - 각 문장은 표시된 최대 글자 수 이하 (말하는 시간이 구간보다 길면 안 돼요).
 - 앞뒤 문장이 자연스럽게 이어지게, 같은 어미 반복 금지.
 - 블로그에 있는 사실·감상만. 과장 금지.

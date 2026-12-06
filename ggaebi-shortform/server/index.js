@@ -15,7 +15,7 @@ import {
 } from './lib/store.js';
 import { fetchNaverPost, fromPastedText, fromDocumentFile, BlogFetchError } from './lib/blog.js';
 import { ingestFile, computeQualityFlags, categorySetFor, kindOf } from './lib/media.js';
-import { analyzeBlogStep, analyzeMediaStep, planStep, renderStep, postsStep, verifyCaptionsStep, toneSamples, ensureNarrationAudio, buildNarrationScript, chooseMusicForProject } from './lib/pipeline.js';
+import { analyzeBlogStep, analyzeMediaStep, planStep, renderStep, postsStep, verifyCaptionsStep, toneSamples, ensureNarrationAudio, buildNarrationScript, chooseMusicForProject, sceneFrameFile } from './lib/pipeline.js';
 import { runJob, getJob, cancelJob, jobsForProject, updateJob } from './lib/jobs.js';
 import { aiAvailable, aiOcrScreenshots, aiRegenerateScene, estimateCost, recentUsage, MODEL_PRICES } from './lib/ai.js';
 import {
@@ -644,8 +644,10 @@ app.post('/api/projects/:id/scenes/:sid/regenerate', wrap(async (req, res) => {
   let options;
   let by = 'rules';
   if (aiAvailable()) {
-    const imageFile = getSettings().allowPhotoUpload && media ? path.join(projectDir(p.id), media.kind === 'video' ? media.frameFile : media.workFile) : null;
-    options = await aiRegenerateScene({ blog: p.blog || {}, scene: { ...scene, captionLines: cap?.lines || [] }, media, neighbors, instruction: req.body?.instruction, imageFile, toneSamples: toneSamples(p.blogRaw) });
+    // 동영상이면 이 장면에서 실제로 쓰는 구간의 프레임과 구간 분석(움직임)을 보여줌
+    const imageFile = getSettings().allowPhotoUpload && media ? await sceneFrameFile(p, scene, media) : null;
+    const shotAi = scene.shotId ? media?.shots?.find((x) => x.id === scene.shotId)?.ai : null;
+    options = await aiRegenerateScene({ blog: p.blog || {}, scene: { ...scene, captionLines: cap?.lines || [] }, media: shotAi ? { ...media, ai: { ...media.ai, ...shotAi } } : media, neighbors, instruction: req.body?.instruction, imageFile, toneSamples: toneSamples(p.blogRaw) });
     by = 'claude';
   } else {
     // 규칙 기반: 블로그에서 아직 쓰지 않은 문장들로 대안 생성
