@@ -200,8 +200,12 @@ export function accessMiddleware(req, res, next) {
   if (PUBLIC.some((r) => r.test(req.path))) return next();
   if (isRemote(req) && !passwordSet()) {
     // 비밀번호 없이 원격으로 열린 경우: 아무것도 보여주지 않음
-    if (req.path.startsWith('/api/')) return res.status(403).json({ error: '원격 접속 비밀번호가 아직 없어요. 이 PC에서 [🌍 어디서나 접속·공유] 화면에서 먼저 정해 주세요.', code: 'REMOTE_DISABLED' });
-    return res.status(403).type('html').send(pageShell('원격 접속이 꺼져 있어요', '<p>이 PC에서 깨비 숏폼 메이커를 열고 <b>🌍 어디서나 접속·공유</b>에서 원격 접속 비밀번호를 먼저 정해 주세요.</p>'));
+    const cloud = process.env.GGAEBI_CLOUD === '1';
+    const how = cloud
+      ? '서버(Railway) 설정의 Variables에 <b>GGAEBI_ADMIN_PASSWORD</b>(8자 이상)를 넣고 다시 배포해 주세요.'
+      : '이 PC에서 깨비 숏폼 메이커를 열고 <b>🌍 어디서나 접속·공유</b>에서 원격 접속 비밀번호를 먼저 정해 주세요.';
+    if (req.path.startsWith('/api/')) return res.status(403).json({ error: `로그인 비밀번호가 아직 없어요. ${how.replace(/<[^>]+>/g, '')}`, code: 'REMOTE_DISABLED' });
+    return res.status(403).type('html').send(pageShell('비밀번호가 아직 없어요', `<div class="card"><div class="logo">🔒</div><h1>비밀번호가 아직 없어요</h1><p>${how}</p></div>`));
   }
   const role = roleOf(req);
   if (!role) {
@@ -243,7 +247,7 @@ export function loginPage(next) {
 <div class="logo">🎬</div><h1>깨비의 AI 숏폼 메이커</h1><p>원격 접속 비밀번호를 입력해 주세요.</p>
 <input type="password" name="password" id="pw" autocomplete="current-password" placeholder="비밀번호" autofocus required>
 <div class="err" id="err"></div><button type="submit">들어가기</button>
-<p class="small">비밀번호는 이 영상 메이커를 실행 중인 PC의 🌍 어디서나 접속·공유 화면에서 정해요.</p></form>
+<p class="small">${process.env.GGAEBI_CLOUD === '1' ? '처음 비밀번호는 서버 설정의 GGAEBI_ADMIN_PASSWORD예요. 로그인한 뒤 🌍 화면에서 바꿀 수 있어요.' : '비밀번호는 이 영상 메이커를 실행 중인 PC의 🌍 어디서나 접속·공유 화면에서 정해요.'}</p></form>
 <script>
 document.getElementById('f').addEventListener('submit', async (e) => {
   e.preventDefault();

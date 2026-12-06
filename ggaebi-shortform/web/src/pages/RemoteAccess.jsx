@@ -6,7 +6,8 @@ import { LinkBox } from '../components/ShareRender.jsx';
 
 /** 🌍 어디서나 접속·공유: 비밀번호 → Cloudflare 무료 터널 켜기 → 주소·QR, 초대 링크, 공유 중인 영상 */
 export default function RemoteAccess() {
-  const { toast } = useApp();
+  const { toast, me } = useApp();
+  const cloud = !!me?.cloud;
   const [a, setA] = useState(null);
   const [pw, setPw] = useState('');
   const [pw2, setPw2] = useState('');
@@ -41,11 +42,11 @@ export default function RemoteAccess() {
         <h1>🌍 어디서나 접속·공유</h1>
         <p>휴대폰·회사 PC·친구 폰 어디서든 인터넷 주소로 깨비 숏폼 메이커를 열 수 있게 해요. 만든 영상은 링크 하나로 공유할 수 있어요.</p>
       </div>
-      <div className="alert small">
+      {!cloud && <div className="alert small">
         <b>어떻게 동작하나요?</b> 이 PC에서 돌아가는 깨비 숏폼 메이커에 Cloudflare의 <b>무료 터널</b>로 https 인터넷 주소를 붙여요. 계정·카드 없이 무료예요.
         사진·영상·API 키는 계속 <b>이 PC에만</b> 있고, 렌더링도 이 PC가 해요. 그래서 <b>이 PC와 프로그램이 켜져 있어야</b> 다른 곳에서 열려요.
         무료 터널 주소는 <b>켤 때마다 바뀌어요</b>(고정 주소는 Cloudflare 계정으로 따로 설정해야 해요).
-      </div>
+      </div>}
 
       <div className="grid-side">
         <div className="stack">
@@ -60,6 +61,13 @@ export default function RemoteAccess() {
             </div>
           </section>
 
+          {cloud ? (
+            <section className="card">
+              <h2>② 인터넷 주소 <Badge kind="ok">클라우드 · 항상 켜짐</Badge></h2>
+              <p className="small">클라우드 서버에서 실행 중이라 PC를 꺼도 이 주소가 <b>24시간 그대로</b> 열려요. 휴대폰·친구에게 이 주소를 보내면 돼요.</p>
+              <LinkBox url={window.location.origin} title="깨비의 AI 숏폼 메이커" />
+            </section>
+          ) : (
           <section className="card">
             <h2>② 인터넷 주소 켜기 {t.status === 'running' ? <Badge kind="ok">켜짐</Badge> : t.status === 'starting' ? <Badge kind="warn">켜는 중…</Badge> : <Badge kind="neutral">꺼짐</Badge>}</h2>
             <div className="mode-pick">
@@ -112,6 +120,7 @@ export default function RemoteAccess() {
             <label className="check small"><input type="checkbox" checked={a.autoStart} onChange={(e) => run('auto', () => api.put('/api/access/autostart', { on: e.target.checked }))} /> PC·프로그램을 켤 때 인터넷 주소도 자동으로 다시 연결 (한 번 켜면 자동으로 체크돼요)</label>
             {t.log?.length > 0 && <details className="small"><summary>연결 기록</summary><pre className="log">{t.log.join('\n')}</pre></details>}
           </section>
+          )}
         </div>
 
         <div className="stack">

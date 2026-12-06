@@ -50,6 +50,10 @@ const STARTED_FINGERPRINT = codeFingerprint(); // 켜질 때의 프로그램 버
 const app = express();
 app.use(express.json({ limit: '20mb' }));
 app.disable('x-powered-by');
+// 클라우드 서버는 'PC에서 직접 열기'가 없으니, 처음 비밀번호는 서버 설정의 GGAEBI_ADMIN_PASSWORD로 정함 (이미 있으면 건드리지 않음)
+if (process.env.GGAEBI_ADMIN_PASSWORD && !passwordSet()) {
+  try { setPassword(process.env.GGAEBI_ADMIN_PASSWORD); console.log('  🔒 서버 설정의 비밀번호로 로그인 비밀번호를 정했어요'); } catch (e) { console.error('  비밀번호 설정 실패:', e.message); }
+}
 const wrap = (fn) => (req, res) => {
   Promise.resolve(fn(req, res)).catch((e) => {
     const status = e.status || (e instanceof BlogFetchError ? 422 : 400);
@@ -72,7 +76,8 @@ app.post('/api/auth/login', wrap(async (req, res) => {
   res.json({ ok: true });
 }));
 app.post('/api/auth/logout', (req, res) => { logout(req, res); res.json({ ok: true }); });
-app.get('/api/auth/me', (req, res) => res.json({ role: roleOf(req), remote: isRemote(req), passwordSet: passwordSet() }));
+const CLOUD = process.env.GGAEBI_CLOUD === '1'; // 클라우드 서버에서 실행 중 (PC 전용 기능 숨김)
+app.get('/api/auth/me', (req, res) => res.json({ role: roleOf(req), remote: isRemote(req), passwordSet: passwordSet(), cloud: CLOUD }));
 app.get('/i/:token', (req, res) => {
   if (!passwordSet()) return res.status(403).type('html').send(pageShell('초대 링크', '<div class="card"><h1>원격 접속이 꺼져 있어요</h1></div>'));
   if (acceptInvite(req, res, req.params.token)) return res.redirect(302, '/');
@@ -1109,9 +1114,9 @@ const server = app.listen(PORT, HOST, () => {
   if (!FFMPEG) console.log('  ⚠️  FFmpeg를 찾지 못했어요. 영상 렌더링이 불가능해요. README를 확인해 주세요.\n');
   ensureBuiltinLibrary().then(() => console.log('  🎵 내장 배경음악 준비 완료')).catch((e) => console.error('  음악 생성 실패:', e.message));
   // 이미 돌고 있는 인터넷 연결(업데이트 전부터 켜져 있던 것)은 같은 주소로 이어받고, 없으면 자동으로 켜기
-  const resumed = resumeTunnel(PORT);
+  const resumed = process.env.GGAEBI_CLOUD === '1' ? null : resumeTunnel(PORT);
   if (resumed) resumed.then((t) => t && console.log(`  🌍 인터넷 주소 그대로 유지: ${t.url}\n`));
-  else if (getSettings().remoteAutoStart) {
+  else if (getSettings().remoteAutoStart && process.env.GGAEBI_CLOUD !== '1') {
     startTunnel(PORT).then((t) => console.log(`  🌍 어디서나 접속 주소: ${t.url}\n`)).catch((e) => console.error('  🌍 원격 접속 켜기 실패:', e.message));
   }
   if (process.env.OPEN_BROWSER === '1') {

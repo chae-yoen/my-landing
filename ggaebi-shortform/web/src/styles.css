@@ -405,3 +405,20 @@ pre.log { white-space: pre-wrap; word-break: break-all; font-size: 11px; max-hei
 .mode { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-radius: 12px; border: 2px solid rgba(127,127,127,.2); cursor: pointer; }
 .mode.on { border-color: var(--green-m, #4caf72); background: rgba(123, 201, 143, 0.12); }
 .ts-steps ol { margin: 6px 0; padding-left: 20px; }
+/* 휴대폰 화면에서 가로로 넘치지 않게: 격자 안 칸은 내용보다 좁아질 수 있게, 미리보기는 화면 폭에 맞춤 */
+.pick-layout > *, .grid-side > *, .grid2 > *, .cover-pick-row > * { min-width: 0; }
+.player { width: 100%; }
+@media (max-width: 600px) {
+  .cover-pick-row { grid-template-columns: 1fr; }
+  .cover-pick-row .cover-thumb { width: 120px; }
+  .pick-player { padding: 10px; }
+}
+@media (max-width: 700px) {
+  /* 표는 표 안에서만 옆으로 밀어 보기, 긴 글자는 줄바꿈 */
+  .mini-table { display: block; max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .mini-table td, .mini-table th { word-break: break-word; }
+  .mini-table td input { min-width: 90px; width: 100%; }
+  /* 버튼 줄은 화면이 좁으면 다음 줄로 */
+  .row { flex-wrap: wrap; }
+  .main img, .main video, .main canvas { max-width: 100%; }
+}

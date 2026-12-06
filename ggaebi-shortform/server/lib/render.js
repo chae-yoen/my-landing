@@ -15,7 +15,8 @@ import { getTrack, listSfx } from './music/library.js';
 import { COLOR_PRESETS } from './styles.js';
 import { overlaySvg } from '../../shared/cover.js';
 
-sharp.concurrency(Math.max(2, Math.min(8, (await import('node:os')).cpus().length)));
+const CPUS = Number(process.env.GGAEBI_CPUS) || (await import('node:os')).cpus().length; // 클라우드에선 쓸 수 있는 CPU만큼
+sharp.concurrency(Math.max(2, Math.min(8, CPUS)));
 sharp.cache({ memory: 512, items: 50 });
 
 // ---------- 캔버스 준비 (미리보기와 공유) ----------
@@ -137,7 +138,7 @@ function specHash(spec) {
 }
 
 // 장면 클립을 동시에 몇 개 만들지: CPU 코어 수에 맞춰 (4코어 3개 · 8코어 4개 · 12코어 이상 6개)
-const CLIP_WORKERS = Math.max(2, Math.min(6, Math.round((await import('node:os')).cpus().length / 2) + 1));
+const CLIP_WORKERS = Math.max(2, Math.min(6, Math.round(CPUS / 2) + 1));
 
 /**
  * x264 설정 (실측: 22초 영상, 4코어 — 예전 30.0초 → 23.6초, 화질 SSIM 0.9983 → 0.9985로 오히려 조금 좋아짐)
