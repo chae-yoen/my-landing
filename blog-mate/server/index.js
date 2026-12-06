@@ -188,5 +188,14 @@ async function start() {
   });
   // 본문 생성·네이버 업로드는 5분 넘게 걸릴 수 있어서 요청 시간 제한 해제
   server.requestTimeout = 0;
+  // 이미 켜져 있으면(자동 실행 + 아이콘 더블클릭 등) 조용히 종료
+  server.on('error', (e) => {
+    if (e.code === 'EADDRINUSE') {
+      console.log(`이미 ${PORT}번 포트에서 서버가 실행 중이에요. 브라우저에서 http://127.0.0.1:${PORT} 을 열어 주세요`);
+      process.exit(0);
+    }
+    console.error('[서버 시작 오류]', e);
+    process.exit(1);
+  });
 }
 start();
