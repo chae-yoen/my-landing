@@ -18,7 +18,23 @@ export function BlogInput({ project, onProject, compact }) {
   const [text, setText] = useState('');
   const [title, setTitle] = useState('');
   const [src, setSrc] = useState(project?.source?.type === 'place' ? 'place' : 'url');
-  const [place, setPlace] = useState({ name: project?.source?.name || '', location: project?.source?.location || '', notes: project?.blogRaw?.userNotes || '' });
+  const [place, setPlace] = useState({ name: project?.source?.name || '', location: project?.source?.location || '', notes: project?.blogRaw?.userNotes || '', voiceMode: project?.blogRaw?.voiceMode || 'first' });
+  const setVoiceMode = async (voiceMode) => {
+    setPlace({ ...place, voiceMode });
+    if (project?.blogRaw?.kind === 'place') {
+      try {
+        onProject(await api.put(`/api/projects/${project.id}/place-voice`, { voiceMode }));
+        toast(project.timeline ? '말투를 바꿨어요. 이미 만든 기획은 기획 다시 만들기를 해야 바뀌어요' : '말투를 바꿨어요');
+      } catch (e) { toast(e.message, 'err'); }
+    }
+  };
+  const VoiceModePick = () => (
+    <div className="chips voice-mode">
+      <span className="small muted">자막·나레이션 말투</span>
+      <button className={`btn chip ${place.voiceMode !== 'relay' ? 'on' : ''}`} onClick={() => setVoiceMode('first')}>🙋 내가 직접 다녀온 말투</button>
+      <button className={`btn chip ${place.voiceMode === 'relay' ? 'on' : ''}`} onClick={() => setVoiceMode('relay')}>💬 후기 전하는 말투</button>
+    </div>
+  );
   const { job: placeJob, run: runPlaceJob, clear: clearPlaceJob } = useJob();
 
   const ensure = async () => project || onProject(await api.post('/api/projects', {}), true);
@@ -100,8 +116,9 @@ export function BlogInput({ project, onProject, compact }) {
             <label className="field">위치 <input placeholder="예: 서울 성수동 / 부산 해운대구 우동" value={place.location} onChange={(e) => setPlace({ ...place, location: e.target.value })} /></label>
           </div>
           <label className="field">내 메모 <span className="muted small">(선택)</span>
-            <textarea rows={3} placeholder="내가 먹은 메뉴, 좋았던 점, 협찬 여부 등. 적으면 '내 경험'으로 자막·나레이션에 들어가요" value={place.notes} onChange={(e) => setPlace({ ...place, notes: e.target.value })} />
+            <textarea rows={3} placeholder="내가 먹은 메뉴, 좋았던 점, 협찬 여부 등. 적은 내용이 자막·나레이션에 제일 먼저 들어가요" value={place.notes} onChange={(e) => setPlace({ ...place, notes: e.target.value })} />
           </label>
+          {!research && <VoiceModePick />}
           {!status?.ai?.claude && <div className="alert small">가게 찾기는 <b>Claude API 키</b>가 필요해요. <a href="#/settings">⚙️ 환경 설정</a>에서 넣어 주세요.</div>}
           <div className="row gap-s wrap">
             <button className="btn primary" disabled={place.name.trim().length < 2 || busy || !status?.ai?.claude} onClick={findPlace}>{busy ? '찾는 중…' : '🔎 인터넷에서 찾기'}</button>
@@ -126,7 +143,8 @@ export function BlogInput({ project, onProject, compact }) {
           {research.found?.address && <div>📍 {research.found.address}</div>}
           {research.found?.confidenceNote && <div className="small muted">{research.found.confidenceNote}</div>}
           {research.found?.confidence === 'low' && <div className="small"><b>다른 가게일 수도 있어요.</b> 위치를 더 자세히(동·도로명) 넣고 다시 찾거나, 아래 '본문 직접 붙여넣기'로 고쳐 주세요.</div>}
-          <div className="small">인터넷 정보라 <b>가격·영업시간이 바뀌었을 수 있어요.</b> 남의 후기는 '~래요'처럼 전하는 말투로, 내 메모만 내 경험으로 써요.</div>
+          <div className="small">인터넷 정보라 <b>가격·영업시간이 바뀌었을 수 있어요.</b> {raw.voiceMode === 'relay' ? "남의 후기는 '~래요'처럼 전하는 말투로, 내 메모만 내 경험으로 써요." : '내가 직접 다녀온 말투로 쓰니까, 내 경험이랑 다른 내용은 자막 편집에서 고쳐 주세요.'}</div>
+          <VoiceModePick />
           <details><summary className="small">찾은 내용 보기</summary><pre className="pre small">{raw.text?.slice(0, 4000)}</pre></details>
           {research.sources?.length > 0 && (
             <details><summary className="small">출처 {research.sources.length}곳</summary>

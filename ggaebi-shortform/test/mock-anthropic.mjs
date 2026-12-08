@@ -106,7 +106,9 @@ http.createServer((req, res) => {
       return res.end(JSON.stringify({ type: 'model', id: req.url.split('/').pop(), display_name: 'Mock Model', created_at: '2026-01-01T00:00:00Z' }));
     }
     const body = JSON.parse(data || '{}');
-    fs.appendFileSync(LOG, `${JSON.stringify({ url: req.url, headers: { 'anthropic-beta': req.headers['anthropic-beta'], 'x-api-key': req.headers['x-api-key'] ? 'set' : null }, model: body.model, stream: body.stream, fallbacks: body.fallbacks, output_config: { effort: body.output_config?.effort, formatType: body.output_config?.format?.type }, contentTypes: (body.messages?.[0]?.content || []).map?.((c) => c.type) })}\n`);
+    const ptxt = JSON.stringify(body.messages?.[0]?.content || '');
+    const voiceRule = ptxt.includes('직접 다녀와서 경험한 것처럼') ? 'first' : ptxt.includes('전하는 말투로.') ? 'relay' : null;
+    fs.appendFileSync(LOG, `${JSON.stringify({ voiceRule, url: req.url, headers: { 'anthropic-beta': req.headers['anthropic-beta'], 'x-api-key': req.headers['x-api-key'] ? 'set' : null }, model: body.model, stream: body.stream, fallbacks: body.fallbacks, output_config: { effort: body.output_config?.effort, formatType: body.output_config?.format?.type }, contentTypes: (body.messages?.[0]?.content || []).map?.((c) => c.type) })}\n`);
     // ---- 웹 검색 조사 흉내: 첫 요청은 검색 후 pause_turn, 이어서 보내면 최종 보고서 (+인용) ----
     if (body.tools?.some((t) => String(t.type).startsWith('web_search'))) {
       const first = body.messages.length === 1;

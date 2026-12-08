@@ -163,7 +163,7 @@ export function fromPastedText(text, title) {
 }
 
 /** 가게 이름으로 인터넷 조사한 결과 → 블로그 본문과 같은 모양 (이후 분석·기획 단계를 그대로 씀) */
-export function fromPlaceResearch({ name, location, notes, research }) {
+export function fromPlaceResearch({ name, location, notes, research, voiceMode }) {
   const memo = cleanText(notes || '');
   const body = research.report + (memo ? `\n\n## 내 메모 (내가 직접 쓴 경험)\n${memo}` : '');
   const lines = body.split(/\n+/).map((s) => s.trim()).filter(Boolean);
@@ -180,6 +180,7 @@ export function fromPlaceResearch({ name, location, notes, research }) {
     places: [{ name: placeName, address: research.found?.address || location || '' }],
     tags: [],
     userNotes: memo || null,
+    voiceMode: voiceMode === 'relay' ? 'relay' : 'first',
     research: { query: { name, location: location || null }, found: research.found, sources: research.sources, costUsd: research.cost, at: new Date().toISOString() },
   };
 }

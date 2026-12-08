@@ -18,7 +18,7 @@ import { fetchNaverPost, fromPastedText, fromDocumentFile, fromPlaceResearch, Bl
 import { ingestFile, computeQualityFlags, categorySetFor, kindOf } from './lib/media.js';
 import { analyzeBlogStep, analyzeMediaStep, planStep, renderStep, postsStep, verifyCaptionsStep, toneSamples, ensureNarrationAudio, buildNarrationScript, chooseMusicForProject, sceneFrameFile } from './lib/pipeline.js';
 import { runJob, getJob, cancelJob, jobsForProject, updateJob } from './lib/jobs.js';
-import { aiAvailable, aiOcrScreenshots, aiResearchPlace, aiRegenerateScene, estimateCost, recentUsage, MODEL_PRICES } from './lib/ai.js';
+import { aiAvailable, aiOcrScreenshots, aiResearchPlace, placeSourceNote, aiRegenerateScene, estimateCost, recentUsage, MODEL_PRICES } from './lib/ai.js';
 import {
   ensureBuiltinLibrary, libraryStatus, allTracks, getTrack, addUserTrack, updateUserTrack, deleteUserTrack, deleteGeneratedTrack, listSfx, recommendTracks,
 } from './lib/music/library.js';
@@ -471,7 +471,7 @@ app.post('/api/projects/:id/blog/place', wrap(async (req, res) => {
       clearInterval(tick);
     }
     updateJob(job, 0.92, '찾은 내용 정리하는 중');
-    const raw = fromPlaceResearch({ name, location, notes, research });
+    const raw = fromPlaceResearch({ name, location, notes, research, voiceMode: req.body?.voiceMode });
     await withProject(req.params.id, (p) => {
       setBlogRaw(p, raw, { type: 'place', name, location: location || null, at: new Date().toISOString() });
       p.title = raw.title;
@@ -480,6 +480,21 @@ app.post('/api/projects/:id/blog/place', wrap(async (req, res) => {
     return { found: research.found, sources: research.sources.length };
   });
   res.json(job);
+}));
+
+// 가게 이름으로 찾은 정보의 자막·내레이션 말투: first(내가 직접 다녀온 말투) / relay(후기 전하는 말투)
+app.put('/api/projects/:id/place-voice', wrap(async (req, res) => {
+  const mode = req.body?.voiceMode === 'relay' ? 'relay' : 'first';
+  const p = await withProject(req.params.id, (p) => {
+    if (p.blogRaw?.kind !== 'place') throw Object.assign(new Error('가게 이름으로 찾은 정보에서만 바꿀 수 있어요.'), { status: 400 });
+    p.blogRaw.voiceMode = mode;
+    if (p.blog?.sourceKind === 'web') {
+      p.blog.voiceMode = mode;
+      p.blog.sourceNote = placeSourceNote(mode);
+    }
+    addLog(p, `자막·내레이션 말투: ${mode === 'relay' ? '후기 전하는 말투' : '내가 직접 다녀온 말투'}`);
+  });
+  res.json(p);
 }));
 
 app.post('/api/projects/:id/blog/file', upload.single('file'), wrap(async (req, res) => {

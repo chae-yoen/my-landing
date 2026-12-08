@@ -62,18 +62,32 @@ export const CAPTION_VOICE = `[자막 말투 — 아주 중요]
 - '진짜·완전·너무' 같은 강조어는 영상 전체에서 2번 이하. 이모지·해시태그 금지(영상에 안 보여요).
 - 말투만 자연스럽게 바꾸고, 내용은 블로그에 있는 사실·감상만 쓰세요.`;
 
-// 가게 이름으로 인터넷에서 찾은 정보일 때: 남의 후기를 내 경험처럼 말하지 않게
-export const WEB_SOURCE_RULE = `[정보 출처 — 아주 중요]
+// 가게 이름으로 인터넷에서 찾은 정보일 때의 말투 규칙
+// first(기본): 사용자가 직접 다녀온 것처럼 1인칭 / relay: 남의 후기는 전하는 말투
+export function webSourceRule(mode = 'first') {
+  const common = `- '확인 못 한 것'이나 확신이 낮은 정보는 쓰지 마세요. 가격·영업시간은 바뀌었을 수 있으니 꼭 필요할 때만.
+- 조사 내용·사용자 메모·사진에 없는 맛·서비스 평가를 새로 지어내지 마세요. 사용자 메모가 조사 내용과 다르면 메모가 맞아요.
+- '블로그에서 확인하세요' 같은 블로그 언급은 하지 마세요.`;
+  if (mode === 'relay') {
+    return `[정보 출처와 말투 — 아주 중요]
 이 가게 정보는 블로거가 직접 쓴 글이 아니라, AI가 인터넷(지도·공식 정보·방문자 후기 등)에서 찾아 정리한 거예요.
 - 메뉴·가격·위치·매장 특징처럼 확인된 사실은 소개하듯 말해도 돼요.
-- 다른 방문자 후기에서 나온 평가(맛, 친절, 분위기 평)를 내가 직접 겪은 것처럼 쓰지 마세요. 쓰려면 '~래요', '~로 유명해요', '후기가 많아요'처럼 전하는 말투로.
+- 다른 방문자 후기에서 나온 평가(맛, 친절, 분위기 평)는 '~래요', '~로 유명해요', '후기가 많아요'처럼 전하는 말투로.
 - 사진·영상에 실제로 보이는 것은 직접 보여주듯 말해도 돼요 (예: '이 비주얼 보이세요?').
-- userNotes(사용자 메모)에 적힌 경험·감상만 '내가 해봤다'는 1인칭으로 쓸 수 있어요.
-- '확인 못 한 것'이나 확신이 낮은 정보는 쓰지 마세요. 가격·영업시간은 바뀌었을 수 있으니 꼭 필요할 때만.
-- '블로그에서 확인하세요' 같은 블로그 언급은 하지 마세요.`;
+- userNotes(사용자 메모)에 적힌 경험·감상만 '내가 해봤다'는 1인칭으로 써요.
+${common}`;
+  }
+  return `[정보 출처와 말투 — 아주 중요]
+이 가게 정보는 AI가 인터넷(지도·공식 정보·방문자 후기 등)에서 찾아 정리했고, 사용자는 이 가게에 직접 다녀와서 사진·영상을 찍었어요.
+- 자막·내레이션은 사용자가 직접 다녀와서 경험한 것처럼 1인칭 구어체로 써요 (예: '소스가 진짜 꾸덕하더라고요', '창가 자리가 제일 좋았어요', '여기 주차도 돼요').
+- '~래요', '~로 유명해요', '후기가 많아요' 같은 남의 말 전하는 말투는 쓰지 마세요.
+- userNotes(사용자 메모)의 경험·감상을 가장 먼저, 가장 비중 있게 써요.
+${common}`;
+}
+export const WEB_SOURCE_RULE = webSourceRule('first');
 
 function toneBlock(toneSamples, blog) {
-  const web = blog?.sourceKind === 'web' ? `\n${WEB_SOURCE_RULE}\n` : '';
+  const web = blog?.sourceKind === 'web' ? `\n${webSourceRule(blog.voiceMode)}\n` : '';
   const label = blog?.sourceKind === 'web' ? '사용자 메모' : '블로그 원문';
   return web + (toneSamples?.length ? `\n[블로거 말투 참고 문장 — ${label}]\n${toneSamples.map((t) => `- ${t}`).join('\n')}\n` : '');
 }
@@ -187,7 +201,7 @@ export async function aiAnalyzeBlog(raw) {
     ? `아래는 AI가 인터넷에서 조사해 정리한 가게 정보예요(블로그 글이 아님). '## 내 메모'가 있으면 그 부분만 사용자 본인의 경험이에요. 숏폼 영상 제작에 필요한 정보를 추출해 주세요.
 - category: 맛집=restaurant, 카페=cafe, 호텔/숙소=hotel, 여행=travel, 제품 리뷰=product
 - menus: 조사 내용에 나온 메뉴와 가격만 (가격이 없으면 null)
-- tasteImpressions/pros/cons: '내 메모'의 감상을 먼저, 그다음 '방문자 후기에서 많이 나온 말'을 짧게 요약. 후기에서 온 건 '후기: '로 시작
+- tasteImpressions/pros/cons: '내 메모'의 감상을 먼저, 그다음 '방문자 후기에서 많이 나온 말'을 짧게 요약${raw.voiceMode === 'relay' ? ". 후기에서 온 건 '후기: '로 시작" : " (영상에서 사용자 본인 경험처럼 말할 거라 '후기:' 같은 표시 없이 감상 문장으로)"}
 - '확인 못 한 것'에 있는 내용이나 확신도가 낮은 정보는 넣지 마세요
 - sponsorship: 내 메모에 협찬·제공 언급이 있으면 sponsored, '내돈내산' 등 직접 결제 언급이 있으면 self_paid, 아니면 unknown`
     : `아래 네이버 블로그 포스팅을 분석해 숏폼 영상 제작에 필요한 정보를 추출해 주세요.
@@ -211,12 +225,19 @@ ${body}`,
   return web ? withWebSource(out, raw) : out;
 }
 
+export function placeSourceNote(mode) {
+  return mode === 'relay'
+    ? '이 정보는 AI가 인터넷에서 찾은 가게 정보예요. 후기에서 온 평가는 전하는 말투로, userNotes만 1인칭 경험으로 쓰세요.'
+    : '이 정보는 AI가 인터넷에서 찾은 가게 정보이고, 사용자가 직접 다녀왔어요. 사용자가 직접 경험한 것처럼 1인칭으로 쓰세요(userNotes 우선).';
+}
+
 /** 인터넷 조사로 만든 정보에 출처 표시를 붙임 (기획·자막·내레이션 프롬프트가 이걸 보고 말투를 정함) */
 export function withWebSource(blog, raw) {
   return {
     ...blog,
     sourceKind: 'web',
-    sourceNote: '이 정보는 블로그 글이 아니라 AI가 인터넷에서 찾은 가게 정보예요. 후기에서 온 평가는 전하는 말투로, userNotes만 1인칭 경험으로 쓰세요.',
+    voiceMode: raw.voiceMode === 'relay' ? 'relay' : 'first',
+    sourceNote: placeSourceNote(raw.voiceMode),
     userNotes: raw.userNotes || null,
     placeName: blog.placeName || raw.research?.found?.name || null,
     address: blog.address || raw.research?.found?.address || null,

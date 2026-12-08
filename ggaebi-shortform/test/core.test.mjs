@@ -298,9 +298,9 @@ test('동영상 장면 나누기: 컷 찾기·긴 구간 나누기·베스트 �
   assert.deepEqual(exp.map((x) => x.id), [...m.shots.map((s) => `m_v#${s.id}`), 'm_p']);
 });
 
-test('가게 이름으로 찾기: 조사 결과를 본문으로, 남의 후기는 내 경험처럼 쓰지 않게 표시', async () => {
+test('가게 이름으로 찾기: 조사 결과를 본문으로, 말투는 기본 내가 다녀온 말투 + 전하는 말투 선택', async () => {
   const { fromPlaceResearch } = await import('../server/lib/blog.js');
-  const { withWebSource, WEB_SOURCE_RULE } = await import('../server/lib/ai.js');
+  const { withWebSource, webSourceRule } = await import('../server/lib/ai.js');
   const { toneSamples } = await import('../server/lib/pipeline.js');
   const research = {
     report: '## 확인한 가게\n이름: 깨비네 파스타\n주소: 서울 성동구 1\n## 방문자 후기에서 많이 나온 말\n- 좋았던 점: 소스가 진하다는 후기가 많아요',
@@ -320,5 +320,10 @@ test('가게 이름으로 찾기: 조사 결과를 본문으로, 남의 후기�
   const blog = withWebSource(ruleAnalyzeBlog(raw), raw);
   assert.equal(blog.sourceKind, 'web');
   assert.equal(blog.placeName || blog.address, blog.placeName ? blog.placeName : '서울 성동구 1');
-  assert.match(WEB_SOURCE_RULE, /전하는 말투/);
+  assert.equal(raw.voiceMode, 'first');
+  assert.equal(blog.voiceMode, 'first');
+  assert.match(webSourceRule('first'), /직접 다녀와서 경험한 것처럼 1인칭/);
+  assert.match(webSourceRule('relay'), /'~래요'.*전하는 말투로/);
+  const relay = fromPlaceResearch({ name: '깨비네', notes: '', research, voiceMode: 'relay' });
+  assert.equal(withWebSource({}, relay).voiceMode, 'relay');
 });
