@@ -107,6 +107,46 @@ http.createServer((req, res) => {
     }
     const body = JSON.parse(data || '{}');
     fs.appendFileSync(LOG, `${JSON.stringify({ url: req.url, headers: { 'anthropic-beta': req.headers['anthropic-beta'], 'x-api-key': req.headers['x-api-key'] ? 'set' : null }, model: body.model, stream: body.stream, fallbacks: body.fallbacks, output_config: { effort: body.output_config?.effort, formatType: body.output_config?.format?.type }, contentTypes: (body.messages?.[0]?.content || []).map?.((c) => c.type) })}\n`);
+    // ---- 웹 검색 조사 흉내: 첫 요청은 검색 후 pause_turn, 이어서 보내면 최종 보고서 (+인용) ----
+    if (body.tools?.some((t) => String(t.type).startsWith('web_search'))) {
+      const first = body.messages.length === 1;
+      const q = String(body.messages[0].content).match(/가게 이름: (.+)/)?.[1] || '가게';
+      fs.appendFileSync(LOG, `${JSON.stringify({ research: true, tools: body.tools.map((t) => t.type), round: body.messages.length, fallbacks: body.fallbacks })}\n`);
+      const blocks = first ? [
+        { type: 'text', text: '찾아볼게요.' },
+        { type: 'server_tool_use', id: 'srvtoolu_1', name: 'web_search', input: { query: `${q} 성수 메뉴` } },
+        { type: 'web_search_tool_result', tool_use_id: 'srvtoolu_1', content: [
+          { type: 'web_search_result', url: 'https://map.example.com/place/123', title: `${q} - 지도`, page_age: '2026-10-02', encrypted_content: 'x' },
+          { type: 'web_search_result', url: 'https://blog.example.com/review/9', title: `${q} 다녀온 후기`, page_age: '2026-09-11', encrypted_content: 'y' },
+        ] },
+      ] : [
+        { type: 'server_tool_use', id: 'srvtoolu_2', name: 'web_search', input: { query: `${q} 후기` } },
+        { type: 'web_search_tool_result', tool_use_id: 'srvtoolu_2', content: [{ type: 'web_search_result', url: 'https://insta.example.com/p/1', title: `${q} 공식 계정`, page_age: null, encrypted_content: 'z' }] },
+        { type: 'text', text: `## 확인한 가게\n이름: ${q} 성수점\n주소: 서울 성동구 성수이로 00길 12\n업종: 맛집\n확신도: 높음 — 지도 주소와 위치가 일치해요\n## 메뉴와 가격\n- 트러플 크림 파스타: 24,000원 (2026년 10월)\n- 한우 채끝 스테이크: 49,000원 (2026년 10월)\n## 특징과 분위기\n` },
+        { type: 'text', text: '- 따뜻한 조명과 원목 테이블, 프라이빗 룸이 있어요', citations: [{ type: 'web_search_result_location', url: 'https://map.example.com/place/123', title: `${q} - 지도`, cited_text: '프라이빗 룸', encrypted_index: 'a' }] },
+        { type: 'text', text: '\n## 방문자 후기에서 많이 나온 말\n- 좋았던 점: 파스타 트러플 향이 진하다는 후기가 많아요\n- 아쉬운 점: 주말 저녁엔 음식이 늦게 나온다는 말이 있어요\n## 알아두면 좋은 점\n- 주차 2대 가능\n## 가게 이야기\n- 확인 못 함\n## 확인 못 한 것\n- 영업시간', citations: [{ type: 'web_search_result_location', url: 'https://blog.example.com/review/9', title: `${q} 다녀온 후기`, cited_text: '트러플 향', encrypted_index: 'b' }] },
+      ];
+      const msg = { id: 'msg_mock', type: 'message', role: 'assistant', model: body.model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 5000, output_tokens: 0 } };
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      const ev = (type, obj) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...obj })}\n\n`);
+      ev('message_start', { message: msg });
+      blocks.forEach((b, i) => {
+        if (b.type === 'text') {
+          ev('content_block_start', { index: i, content_block: { type: 'text', text: '', ...(b.citations ? { citations: [] } : {}) } });
+          for (const c of b.citations || []) ev('content_block_delta', { index: i, delta: { type: 'citations_delta', citation: c } });
+          ev('content_block_delta', { index: i, delta: { type: 'text_delta', text: b.text } });
+        } else if (b.type === 'server_tool_use') {
+          ev('content_block_start', { index: i, content_block: { ...b, input: {} } });
+          ev('content_block_delta', { index: i, delta: { type: 'input_json_delta', partial_json: JSON.stringify(b.input) } });
+        } else {
+          ev('content_block_start', { index: i, content_block: b });
+        }
+        ev('content_block_stop', { index: i });
+      });
+      ev('message_delta', { delta: { stop_reason: first ? 'pause_turn' : 'end_turn', stop_sequence: null }, usage: { output_tokens: 800, server_tool_use: { web_search_requests: first ? 1 : 1 } } });
+      ev('message_stop', {});
+      return res.end();
+    }
     const out = JSON.stringify(respondFor(body));
     const msg = { id: 'msg_mock', type: 'message', role: 'assistant', model: body.model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1234, output_tokens: 0 } };
     if (!body.stream) {

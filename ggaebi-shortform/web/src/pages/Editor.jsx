@@ -226,7 +226,7 @@ export default function Editor({ id, tab }) {
           <p>아직 영상 기획이 없어요. 블로그 분석과 사진 분석 결과로 콘셉트·후킹 문구·스토리보드·자막을 만들어요.</p>
           <OptionsPanel settings={project.settings} onChange={async (s) => setProject(await api.patch(`/api/projects/${id}`, { settings: s }))} catalog={catalog} status={null} />
           <button className="btn primary big" disabled={!project.blogRaw || !project.media.length} onClick={() => runPlan()}>🧠 영상 기획 만들기</button>
-          {(!project.blogRaw || !project.media.length) && <p className="hint">블로그 본문과 사진이 필요해요.</p>}
+          {(!project.blogRaw || !project.media.length) && <p className="hint">가게 정보(블로그 URL 또는 가게 이름으로 찾기)와 사진이 필요해요.</p>}
         </div>
       )}
       {tl && current === 'concept' && <ConceptPanel {...editorProps} runPlan={runPlan} />}

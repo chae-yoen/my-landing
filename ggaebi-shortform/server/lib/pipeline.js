@@ -1,7 +1,7 @@
 // 제작 파이프라인: 블로그 분석 → 사진 분석 → 기획(콘셉트·후킹·스토리보드·자막) → 타임라인 → 렌더링
 import fs from 'node:fs';
 import path from 'node:path';
-import { aiAvailable, aiAnalyzeBlog, aiAnalyzeImages, aiPlanVideo, aiGeneratePosts, aiVerifyCaptions, aiNarrationScript } from './ai.js';
+import { aiAvailable, aiAnalyzeBlog, withWebSource, aiAnalyzeImages, aiPlanVideo, aiGeneratePosts, aiVerifyCaptions, aiNarrationScript } from './ai.js';
 import { ttsAvailable, generateNarration } from './tts.js';
 import { ruleAnalyzeBlog, ruleHooks } from './ruleAnalysis.js';
 import { computeQualityFlags, ruleClassify, categorySetFor } from './media.js';
@@ -19,7 +19,7 @@ import { applyOutro } from '../../shared/cover.js';
 import { captionScenes, captionSpan, layoutScenes, narrNeedsAudio } from '../../shared/timeline.js';
 
 export async function analyzeBlogStep(p) {
-  if (!p.blogRaw) throw new Error('블로그 본문이 아직 없어요. URL을 분석하거나 본문을 붙여넣어 주세요.');
+  if (!p.blogRaw) throw new Error('가게 정보가 아직 없어요. 블로그 URL을 넣거나 가게 이름으로 찾아 주세요.');
   if (aiAvailable()) {
     try {
       p.blog = await aiAnalyzeBlog(p.blogRaw);
@@ -33,6 +33,7 @@ export async function analyzeBlogStep(p) {
     p.blog = ruleAnalyzeBlog(p.blogRaw);
     addLog(p, '규칙 기반 블로그 분석 (Claude API 미연결)');
   }
+  if (p.blogRaw.kind === 'place' && p.blog.sourceKind !== 'web') p.blog = withWebSource(p.blog, p.blogRaw);
   if (!p.title) p.title = p.blog.placeName || p.blog.title || p.blogRaw.title || '';
   p.steps.blog = { done: true, by: p.blog.analyzedBy, at: new Date().toISOString() };
 }
@@ -398,7 +399,9 @@ export async function chooseMusicForProject(p, plan, { forceNew = false } = {}) 
 
 /** 블로그 원문에서 블로거 말투가 드러나는 문장 몇 개 (자막을 사람 말투로 쓰게 하는 참고용) */
 export function toneSamples(raw) {
-  const sents = String(raw?.text || '').split(/(?<=[.!?~ㅎㅋ])\s+|\n+/).map((x) => x.trim())
+  // 인터넷에서 찾은 가게 정보는 블로거 말투가 아니니, 사용자가 직접 쓴 메모에서만 말투를 따옴
+  const src = raw?.kind === 'place' ? raw.userNotes : raw?.text;
+  const sents = String(src || '').split(/(?<=[.!?~ㅎㅋ])\s+|\n+/).map((x) => x.trim())
     .filter((x) => x.length >= 8 && x.length <= 45 && /[요다죠네음함ㅎㅋ!~]$|[요다죠네]\W*$/.test(x) && !/^\[/.test(x));
   if (sents.length <= 8) return sents;
   const step = sents.length / 8;

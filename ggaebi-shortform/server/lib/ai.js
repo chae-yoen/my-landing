@@ -62,21 +62,26 @@ export const CAPTION_VOICE = `[자막 말투 — 아주 중요]
 - '진짜·완전·너무' 같은 강조어는 영상 전체에서 2번 이하. 이모지·해시태그 금지(영상에 안 보여요).
 - 말투만 자연스럽게 바꾸고, 내용은 블로그에 있는 사실·감상만 쓰세요.`;
 
-function toneBlock(toneSamples) {
-  return toneSamples?.length ? `\n[블로거 말투 참고 문장 — 블로그 원문]\n${toneSamples.map((t) => `- ${t}`).join('\n')}\n` : '';
+// 가게 이름으로 인터넷에서 찾은 정보일 때: 남의 후기를 내 경험처럼 말하지 않게
+export const WEB_SOURCE_RULE = `[정보 출처 — 아주 중요]
+이 가게 정보는 블로거가 직접 쓴 글이 아니라, AI가 인터넷(지도·공식 정보·방문자 후기 등)에서 찾아 정리한 거예요.
+- 메뉴·가격·위치·매장 특징처럼 확인된 사실은 소개하듯 말해도 돼요.
+- 다른 방문자 후기에서 나온 평가(맛, 친절, 분위기 평)를 내가 직접 겪은 것처럼 쓰지 마세요. 쓰려면 '~래요', '~로 유명해요', '후기가 많아요'처럼 전하는 말투로.
+- 사진·영상에 실제로 보이는 것은 직접 보여주듯 말해도 돼요 (예: '이 비주얼 보이세요?').
+- userNotes(사용자 메모)에 적힌 경험·감상만 '내가 해봤다'는 1인칭으로 쓸 수 있어요.
+- '확인 못 한 것'이나 확신이 낮은 정보는 쓰지 마세요. 가격·영업시간은 바뀌었을 수 있으니 꼭 필요할 때만.
+- '블로그에서 확인하세요' 같은 블로그 언급은 하지 마세요.`;
+
+function toneBlock(toneSamples, blog) {
+  const web = blog?.sourceKind === 'web' ? `\n${WEB_SOURCE_RULE}\n` : '';
+  const label = blog?.sourceKind === 'web' ? '사용자 메모' : '블로그 원문';
+  return web + (toneSamples?.length ? `\n[블로거 말투 참고 문장 — ${label}]\n${toneSamples.map((t) => `- ${t}`).join('\n')}\n` : '');
 }
 
-async function callJson({ system, content, schema, maxTokens = 16000, effort, purpose }) {
-  const settings = getSettings();
-  const model = settings.claudeModel || 'claude-opus-5-5';
+// 스트리밍 호출 + (Opus/Sonnet 5.5) 서버 측 대체 모델 + 비용 기록
+async function sendMessage(params, purpose) {
   const c = client();
-  const params = {
-    model,
-    max_tokens: maxTokens,
-    system,
-    messages: [{ role: 'user', content }],
-    output_config: { format: { type: 'json_schema', schema }, effort: effort || settings.claudeEffort || 'medium' },
-  };
+  const model = params.model;
   const started = Date.now();
   let res;
   // Opus 5.5 / Sonnet 5.5: 안전 분류기가 요청을 거절하면 서버 측에서 다른 모델로 자동 재시도 (server-side fallback)
@@ -89,16 +94,32 @@ async function callJson({ system, content, schema, maxTokens = 16000, effort, pu
     }
   } catch (e) {
     if (useFallback && e instanceof Anthropic.BadRequestError && /fallback/i.test(e.message)) {
-      res = await c.messages.stream(params).finalMessage();
+      try { res = await c.messages.stream(params).finalMessage(); } catch (e2) { throw translateError(e2); }
     } else {
       throw translateError(e);
     }
   }
   const price = MODEL_PRICES[model] || MODEL_PRICES['claude-opus-5-5'];
   const u = res.usage || {};
-  const cost = ((u.input_tokens || 0) * price.in + (u.output_tokens || 0) * price.out + (u.cache_read_input_tokens || 0) * price.in * 0.1 + (u.cache_creation_input_tokens || 0) * price.in * 1.25) / 1e6;
-  usageLog.push({ at: new Date().toISOString(), purpose, model: res.model || model, inputTokens: u.input_tokens, outputTokens: u.output_tokens, costUsd: +cost.toFixed(4), ms: Date.now() - started });
+  // 웹 검색은 1,000회당 $10 (검색 1번 = $0.01)
+  const searches = u.server_tool_use?.web_search_requests || 0;
+  const cost = ((u.input_tokens || 0) * price.in + (u.output_tokens || 0) * price.out + (u.cache_read_input_tokens || 0) * price.in * 0.1 + (u.cache_creation_input_tokens || 0) * price.in * 1.25) / 1e6 + searches * 0.01;
+  usageLog.push({ at: new Date().toISOString(), purpose, model: res.model || model, inputTokens: u.input_tokens, outputTokens: u.output_tokens, webSearches: searches || undefined, costUsd: +cost.toFixed(4), ms: Date.now() - started });
   if (res.stop_reason === 'refusal') throw new Error('AI가 이 요청을 처리하지 않았어요 (안전 정책). 내용을 확인하거나 규칙 기반 분석을 사용해 주세요.');
+  return { res, cost };
+}
+
+async function callJson({ system, content, schema, maxTokens = 16000, effort, purpose }) {
+  const settings = getSettings();
+  const model = settings.claudeModel || 'claude-opus-5-5';
+  const params = {
+    model,
+    max_tokens: maxTokens,
+    system,
+    messages: [{ role: 'user', content }],
+    output_config: { format: { type: 'json_schema', schema }, effort: effort || settings.claudeEffort || 'medium' },
+  };
+  const { res, cost } = await sendMessage(params, purpose);
   if (res.stop_reason === 'max_tokens') throw new Error('AI 응답이 너무 길어 중간에 잘렸어요. 사진 수를 줄이거나 다시 시도해 주세요.');
   const text = res.content.filter((b) => b.type === 'text').map((b) => b.text).join('');
   try {
@@ -112,6 +133,7 @@ function translateError(e) {
   if (e instanceof Anthropic.AuthenticationError) return Object.assign(new Error('Claude API 키가 올바르지 않아요. 환경 설정에서 키를 확인해 주세요.'), { code: 'BAD_KEY' });
   if (e instanceof Anthropic.PermissionDeniedError) return new Error('이 API 키로는 선택한 모델을 사용할 권한이 없어요. 환경 설정에서 다른 모델을 선택해 보세요.');
   if (e instanceof Anthropic.RateLimitError) return new Error('Claude API 사용량 한도에 걸렸어요. 잠시 후 다시 시도해 주세요.');
+  if (e instanceof Anthropic.BadRequestError && /web[_ ]?(search|fetch)/i.test(e.message)) return Object.assign(new Error('이 Claude API 키로는 웹 검색을 쓸 수 없어요. Claude Console(platform.claude.com)의 조직 설정에서 웹 검색(Web search)을 허용해 주세요.'), { code: 'NO_WEB_SEARCH' });
   if (e instanceof Anthropic.BadRequestError) return new Error(`Claude API 요청 오류: ${e.message}`);
   if (e instanceof Anthropic.APIConnectionError) return new Error('Claude API에 연결하지 못했어요. 인터넷 연결을 확인해 주세요.');
   if (e instanceof Anthropic.APIError) return new Error(`Claude API 오류 (${e.status}): ${e.message}`);
@@ -160,15 +182,24 @@ export async function aiAnalyzeBlog(raw) {
     '본문:',
     raw.text.slice(0, 60000),
   ].filter(Boolean).join('\n');
+  const web = raw.kind === 'place';
+  const intro = web
+    ? `아래는 AI가 인터넷에서 조사해 정리한 가게 정보예요(블로그 글이 아님). '## 내 메모'가 있으면 그 부분만 사용자 본인의 경험이에요. 숏폼 영상 제작에 필요한 정보를 추출해 주세요.
+- category: 맛집=restaurant, 카페=cafe, 호텔/숙소=hotel, 여행=travel, 제품 리뷰=product
+- menus: 조사 내용에 나온 메뉴와 가격만 (가격이 없으면 null)
+- tasteImpressions/pros/cons: '내 메모'의 감상을 먼저, 그다음 '방문자 후기에서 많이 나온 말'을 짧게 요약. 후기에서 온 건 '후기: '로 시작
+- '확인 못 한 것'에 있는 내용이나 확신도가 낮은 정보는 넣지 마세요
+- sponsorship: 내 메모에 협찬·제공 언급이 있으면 sponsored, '내돈내산' 등 직접 결제 언급이 있으면 self_paid, 아니면 unknown`
+    : `아래 네이버 블로그 포스팅을 분석해 숏폼 영상 제작에 필요한 정보를 추출해 주세요.
+- category: 맛집=restaurant, 카페=cafe, 호텔/숙소=hotel, 여행=travel, 제품 리뷰=product
+- menus: 본문에 나온 메뉴와 가격만 (가격이 없으면 null)
+- tasteImpressions/pros/cons: 블로거가 실제로 쓴 감상을 짧게 요약 (원문 의미 유지)
+- sponsorship: 협찬·광고·원고료·제공 문구가 있으면 sponsored, '내돈내산' 등 직접 결제 언급이 있으면 self_paid, 판단 불가하면 unknown. evidence에 근거 문장 인용`;
   const { data, cost } = await callJson({
     purpose: 'blog-analysis',
     system: TRUTH_RULES,
     schema: BLOG_SCHEMA,
-    content: `아래 네이버 블로그 포스팅을 분석해 숏폼 영상 제작에 필요한 정보를 추출해 주세요.
-- category: 맛집=restaurant, 카페=cafe, 호텔/숙소=hotel, 여행=travel, 제품 리뷰=product
-- menus: 본문에 나온 메뉴와 가격만 (가격이 없으면 null)
-- tasteImpressions/pros/cons: 블로거가 실제로 쓴 감상을 짧게 요약 (원문 의미 유지)
-- sponsorship: 협찬·광고·원고료·제공 문구가 있으면 sponsored, '내돈내산' 등 직접 결제 언급이 있으면 self_paid, 판단 불가하면 unknown. evidence에 근거 문장 인용
+    content: `${intro}
 - highlights: 숏폼 영상에서 강조하면 좋을 핵심 포인트 3~6개 (본문 근거가 있는 것만)
 - evidence: 위 판단의 근거가 된 본문 문장 원문 인용 3~8개
 - musicMood: 어울리는 배경음악 분위기 키워드 2~4개
@@ -176,7 +207,123 @@ export async function aiAnalyzeBlog(raw) {
 
 ${body}`,
   });
-  return { ...data, analyzedBy: 'claude', aiCostUsd: +cost.toFixed(4), notes: [] };
+  const out = { ...data, analyzedBy: 'claude', aiCostUsd: +cost.toFixed(4), notes: [] };
+  return web ? withWebSource(out, raw) : out;
+}
+
+/** 인터넷 조사로 만든 정보에 출처 표시를 붙임 (기획·자막·내레이션 프롬프트가 이걸 보고 말투를 정함) */
+export function withWebSource(blog, raw) {
+  return {
+    ...blog,
+    sourceKind: 'web',
+    sourceNote: '이 정보는 블로그 글이 아니라 AI가 인터넷에서 찾은 가게 정보예요. 후기에서 온 평가는 전하는 말투로, userNotes만 1인칭 경험으로 쓰세요.',
+    userNotes: raw.userNotes || null,
+    placeName: blog.placeName || raw.research?.found?.name || null,
+    address: blog.address || raw.research?.found?.address || null,
+  };
+}
+
+// ---------------- 가게 이름·위치로 인터넷 조사 ----------------
+const RESEARCH_SYSTEM = `당신은 꼼꼼한 한국 동네 가게 정보 리서처예요. 숏폼 영상의 자막·내레이션에 쓸 가게 정보를 인터넷에서 직접 찾아 정리해요.
+원칙:
+- web_search·web_fetch로 실제로 찾은 정보만 씁니다. 못 찾은 건 '확인 못 함'에 적고 절대 지어내지 않아요.
+- 이름이 같은 다른 지점·다른 가게와 헷갈리지 않게, 사용자가 준 위치와 주소가 맞는지 꼭 확인해요. 후보가 여러 개면 그 사실을 적어요.
+- 출처끼리 다르면 더 최근·공식 출처를 따르고 차이를 적어요. 가격·영업시간은 바뀔 수 있으니 언제 정보인지 같이 적어요.
+- 방문자 후기는 여러 사람이 공통으로 말한 것만 '후기에서 많이 나온 말'로 요약해요. 한두 명의 극단적인 평가는 빼요.
+- 직원·후기 작성자 이름, 개인 연락처 같은 개인 정보는 쓰지 않아요.
+- '무조건', '역대급', '1등' 같은 과장 표현은 쓰지 않아요.`;
+
+/** 가게 이름 + 위치로 웹 검색해서 영상용 정보 보고서를 만든다. 반환: { report, found, sources, cost } */
+export async function aiResearchPlace({ name, location, notes, onProgress }) {
+  const settings = getSettings();
+  const model = settings.claudeModel || 'claude-opus-5-5';
+  const prompt = `가게 이름: ${name}
+위치: ${location || '(입력 안 함)'}
+${notes ? `사용자 메모 (참고만, 조사 결과에 섞지 마세요): ${notes}\n` : ''}
+이 가게를 인터넷에서 찾아 정리해 주세요. 네이버 지도·플레이스, 카카오맵, 공식 홈페이지·인스타그램, 블로그 후기, 기사 등을 두루 찾아봐 주세요.
+찾을 것: 정확한 이름과 주소, 업종, 대표 메뉴와 가격, 매장 특징·분위기·인테리어, 방문자들이 자주 칭찬하는 점과 아쉬워하는 점, 주차·예약·웨이팅·휴무처럼 알아두면 좋은 점, 가게만의 이야기(역사, 셰프, 재료 등).
+
+최종 답변은 아래 형식 그대로 한국어로만 써 주세요 (앞뒤에 다른 말 없이):
+## 확인한 가게
+이름: (정확한 가게 이름)
+주소: (도로명 주소)
+업종: 맛집 | 카페 | 숙소 | 여행지 | 제품 | 기타 중 하나
+확신도: 높음 | 보통 | 낮음 — (이유 한 줄. 같은 이름 다른 지점이 있거나 위치가 애매하면 낮춤)
+## 메뉴와 가격
+- 메뉴 이름: 가격 (언제 정보인지)
+## 특징과 분위기
+- ...
+## 방문자 후기에서 많이 나온 말
+- 좋았던 점: ...
+- 아쉬운 점: ...
+## 알아두면 좋은 점
+- ...
+## 가게 이야기
+- ...
+## 확인 못 한 것
+- ...`;
+  const params = {
+    model,
+    max_tokens: 16000,
+    system: RESEARCH_SYSTEM,
+    tools: [
+      { type: 'web_search_20260318', name: 'web_search', max_uses: 8, user_location: { type: 'approximate', country: 'KR', timezone: 'Asia/Seoul' } },
+      { type: 'web_fetch_20260318', name: 'web_fetch', max_uses: 5 },
+    ],
+    output_config: { effort: settings.claudeEffort || 'medium' },
+  };
+  const messages = [{ role: 'user', content: prompt }];
+  const blocks = [];
+  let cost = 0;
+  let res;
+  // 검색이 길어지면 서버가 pause_turn으로 잠깐 멈춤 → 받은 내용을 그대로 돌려보내 이어서 진행
+  for (let round = 0; round < 5; round++) {
+    onProgress?.(round);
+    const r = await sendMessage({ ...params, messages }, 'place-research');
+    res = r.res;
+    cost += r.cost;
+    blocks.push(...res.content);
+    if (res.stop_reason !== 'pause_turn') break;
+    messages.push({ role: 'assistant', content: res.content });
+  }
+  if (res.stop_reason === 'max_tokens') throw new Error('AI 조사 내용이 너무 길어 중간에 잘렸어요. 다시 시도해 주세요.');
+
+  // 마지막 도구 사용 뒤에 나온 글 = 최종 보고서 (중간의 '찾아볼게요' 같은 말은 버림)
+  let report = '';
+  const cited = new Map();
+  const searched = new Map();
+  let searchErrors = 0;
+  for (const b of blocks) {
+    if (b.type === 'text') {
+      report += b.text;
+      for (const c of b.citations || []) if (c.url && !cited.has(c.url)) cited.set(c.url, { url: c.url, title: c.title || c.url });
+      continue;
+    }
+    report = '';
+    if (b.type === 'web_search_tool_result') {
+      if (Array.isArray(b.content)) for (const r of b.content) if (r.url && !searched.has(r.url)) searched.set(r.url, { url: r.url, title: r.title || r.url, age: r.page_age || null });
+      else searchErrors++;
+    } else if (b.type === 'web_fetch_tool_result' && b.content?.url && !searched.has(b.content.url)) {
+      searched.set(b.content.url, { url: b.content.url, title: b.content.document?.title || b.content.url });
+    }
+  }
+  report = report.trim();
+  if (!searched.size && !cited.size) {
+    throw new Error(searchErrors ? '인터넷 검색이 잠깐 안 됐어요. 잠시 후 다시 시도해 주세요.' : 'AI가 인터넷 검색을 하지 못했어요. 다시 시도해 주세요.');
+  }
+  if (report.length < 40) throw new Error('찾은 내용을 정리하지 못했어요. 가게 이름이나 위치를 조금 더 자세히 넣고 다시 시도해 주세요.');
+  const field = (label) => (report.match(new RegExp(`^[\\s\\-*•]*\\**${label}\\**\\s*[:：]\\s*(.+)$`, 'm'))?.[1] || '').replace(/\*\*/g, '').trim() || null;
+  const conf = field('확신도') || '';
+  const found = {
+    name: field('이름'),
+    address: field('주소'),
+    category: field('업종'),
+    confidence: /높음/.test(conf) ? 'high' : /낮음/.test(conf) ? 'low' : conf ? 'medium' : 'unknown',
+    confidenceNote: conf.replace(/^(높음|보통|낮음)\s*[—–-]?\s*/, '') || null,
+  };
+  // 실제로 인용된 출처 먼저, 그다음 검색에서 본 곳
+  const sources = [...cited.values(), ...[...searched.values()].filter((x) => !cited.has(x.url))].slice(0, 12);
+  return { report, found, sources, cost: +cost.toFixed(4), model: res.model || model };
 }
 
 // ---------------- 스크린샷 → 본문 텍스트 ----------------
@@ -347,7 +494,7 @@ ${JSON.stringify(mediaList)}
 - 동영상은 AI가 내용이 바뀌는 곳마다 구간으로 나눠 두었어요(id에 '#'이 붙은 항목, segment에 몇 초 구간인지). 구간 하나가 장면 하나예요. 같은 동영상이라도 다른 구간은 따로 써도 되고, 동영상 구간의 자막·내레이션은 그 구간의 description·action(실제 움직임)과 꼭 맞아야 해요. 움직임이 좋은 구간(action이 있는 구간)은 시선을 끄니 후킹·하이라이트에 쓰기 좋아요.
 ${learnedStyle ? `- 사용자가 승인한 편집 스타일 규칙: ${JSON.stringify(learnedStyle)}` : ''}
 ${narration ? `- AI 내레이션 사용: 자막 묶음마다 내레이션 1문장 — 묶음의 첫 장면 narration에만 쓰고 같은 묶음의 나머지 장면은 null. 친구에게 말하듯 자연스러운 구어체로, 자막을 그대로 읽지 말고 같은 내용을 말로 풀어서. 한국어 말하기는 1초에 약 6글자라서, 문장 길이(글자 수)는 그 묶음 길이(초) × 5 이하로. 전체 내레이션을 다 읽어도 ${targetSec}초 안에 끝나야 해요. 블로그 내용 기반.` : '- 내레이션 미사용: narration은 모두 null'}
-${toneBlock(toneSamples)}
+${toneBlock(toneSamples, blog)}
 ${CAPTION_VOICE}
 
 [작성 규칙]
@@ -424,7 +571,7 @@ export async function aiRegenerateScene({ blog, scene, media, neighbors, instruc
 앞뒤 장면 자막(중복 피하기): ${neighbors.join(' | ')}
 ${instruction ? `사용자 요청: ${instruction}` : ''}
 규칙: 1~2줄, 줄당 8~16자, 블로그 근거만, 앞뒤와 다른 표현·어미, 사진에 보이지 않는 메뉴·장소 언급 금지.
-${toneBlock(toneSamples)}
+${toneBlock(toneSamples, blog)}
 ${CAPTION_VOICE}` }],
   });
   return data.options.filter((o) => !o.captionLines.some(containsBanned));
@@ -449,7 +596,7 @@ ${items.map((it) => `- ${it.id} / "${it.lines.join(' ')}" / ${it.duration.toFixe
 - 각 문장은 표시된 최대 글자 수 이하 (말하는 시간이 구간보다 길면 안 돼요).
 - 앞뒤 문장이 자연스럽게 이어지게, 같은 어미 반복 금지.
 - 블로그에 있는 사실·감상만. 과장 금지.
-${toneBlock(toneSamples)}
+${toneBlock(toneSamples, blog)}
 ${CAPTION_VOICE}`,
   });
   return Object.fromEntries((data.lines || []).filter((l) => l.text && !containsBanned(l.text)).map((l) => [l.id, l.text]));
@@ -484,7 +631,7 @@ export async function aiVerifyCaptions({ blog, items, toneSamples }) {
 - reason: 판단 이유 한 문장
 - fixedLines: match면 빈 배열. partial·mismatch면 이 사진에 맞게 고친 자막 1~2줄(줄당 8~16자). 사진에 보이는 것 + 블로그에 있는 사실만 사용, 과장 금지
 - fixedHighlight: 고친 자막 속 강조 단어 0~1개
-${toneBlock(toneSamples)}
+${toneBlock(toneSamples, blog)}
 ${CAPTION_VOICE}` });
     const { data } = await callJson({ purpose: 'caption-check', system: TRUTH_RULES, schema: VERIFY_SCHEMA, content, effort: 'low' });
     results.push(...data.results.map((r) => ({ ...r, fixedLines: (r.fixedLines || []).filter((l) => l && !containsBanned(l)).slice(0, 2) })));

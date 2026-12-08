@@ -17,8 +17,27 @@ export function BlogInput({ project, onProject, compact }) {
   const [alt, setAlt] = useState(null); // 'text' | 'shot' | 'file'
   const [text, setText] = useState('');
   const [title, setTitle] = useState('');
+  const [src, setSrc] = useState(project?.source?.type === 'place' ? 'place' : 'url');
+  const [place, setPlace] = useState({ name: project?.source?.name || '', location: project?.source?.location || '', notes: project?.blogRaw?.userNotes || '' });
+  const { job: placeJob, run: runPlaceJob, clear: clearPlaceJob } = useJob();
 
   const ensure = async () => project || onProject(await api.post('/api/projects', {}), true);
+
+  const findPlace = async () => {
+    setBusy(true);
+    setErr(null);
+    try {
+      const p = await ensure();
+      await runPlaceJob(api.post(`/api/projects/${p.id}/blog/place`, place));
+      onProject(await api.get(`/api/projects/${p.id}`));
+      clearPlaceJob();
+      toast('가게 정보를 찾았어요! 아래에서 찾은 내용을 확인해 주세요');
+    } catch (e) {
+      if (!e.cancelled) toast(e.message, 'err');
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const fetchUrl = async () => {
     setBusy(true);
@@ -58,13 +77,39 @@ export function BlogInput({ project, onProject, compact }) {
   };
 
   const raw = project?.blogRaw;
+  const research = raw?.kind === 'place' ? raw.research : null;
+  const CONF = { high: ['ok', '확신 높음'], medium: ['neutral', '확신 보통'], low: ['warn', '확신 낮음 — 꼭 확인해 주세요'], unknown: ['neutral', '확신도 모름'] };
   return (
     <section className="card">
-      <h2>① 블로그 포스팅 <Badge kind="neutral">필수</Badge></h2>
-      <div className="row gap-s wrap">
-        <input className="grow" placeholder="https://blog.naver.com/아이디/글번호" value={url} onChange={(e) => setUrl(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && url && fetchUrl()} />
-        <button className="btn primary" disabled={!url || busy} onClick={fetchUrl}>{busy ? '불러오는 중…' : '블로그 분석'}</button>
+      <h2>① 가게 정보 <Badge kind="neutral">필수</Badge></h2>
+      <div className="tabs small-tabs src-tabs">
+        <button className={`tab ${src === 'url' ? 'active' : ''}`} onClick={() => setSrc('url')}>📝 네이버 블로그 URL</button>
+        <button className={`tab ${src === 'place' ? 'active' : ''}`} onClick={() => setSrc('place')}>🔎 가게 이름으로 찾기</button>
       </div>
+      {src === 'url' && (
+        <div className="row gap-s wrap">
+          <input className="grow" placeholder="https://blog.naver.com/아이디/글번호" value={url} onChange={(e) => setUrl(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && url && fetchUrl()} />
+          <button className="btn primary" disabled={!url || busy} onClick={fetchUrl}>{busy ? '불러오는 중…' : '블로그 분석'}</button>
+        </div>
+      )}
+      {src === 'place' && (
+        <div className="stack place-form">
+          <p className="small muted">블로그 글이 없어도 돼요. 가게 이름이랑 위치만 넣으면 AI가 지도·공식 정보·후기를 인터넷에서 찾아서, 올린 사진·영상에 맞게 자막이랑 나레이션을 써요.</p>
+          <div className="grid2">
+            <label className="field">가게 이름 <input placeholder="예: 깨비네 파스타" value={place.name} onChange={(e) => setPlace({ ...place, name: e.target.value })} /></label>
+            <label className="field">위치 <input placeholder="예: 서울 성수동 / 부산 해운대구 우동" value={place.location} onChange={(e) => setPlace({ ...place, location: e.target.value })} /></label>
+          </div>
+          <label className="field">내 메모 <span className="muted small">(선택)</span>
+            <textarea rows={3} placeholder="내가 먹은 메뉴, 좋았던 점, 협찬 여부 등. 적으면 '내 경험'으로 자막·나레이션에 들어가요" value={place.notes} onChange={(e) => setPlace({ ...place, notes: e.target.value })} />
+          </label>
+          {!status?.ai?.claude && <div className="alert small">가게 찾기는 <b>Claude API 키</b>가 필요해요. <a href="#/settings">⚙️ 환경 설정</a>에서 넣어 주세요.</div>}
+          <div className="row gap-s wrap">
+            <button className="btn primary" disabled={place.name.trim().length < 2 || busy || !status?.ai?.claude} onClick={findPlace}>{busy ? '찾는 중…' : '🔎 인터넷에서 찾기'}</button>
+            <span className="small muted">1~2분 걸려요 · 예상 비용 약 $0.1~0.3 (검색 + AI)</span>
+          </div>
+          <JobProgress job={placeJob} />
+        </div>
+      )}
       {err && (
         <div className="alert err">
           <b>URL 분석에 실패했어요.</b> {err.message}
@@ -72,7 +117,25 @@ export function BlogInput({ project, onProject, compact }) {
           <div className="small">아래 대체 방법 중 하나로 본문을 넣어 주세요. (임의로 내용을 만들어내지 않아요)</div>
         </div>
       )}
-      {raw && (
+      {research && (
+        <div className={`alert ${research.found?.confidence === 'low' ? 'warn' : 'ok'} research-card`}>
+          <div className="row space-between wrap gap-s">
+            <b>✓ 인터넷에서 찾은 가게: {research.found?.name || raw.title}</b>
+            <Badge kind={(CONF[research.found?.confidence] || CONF.unknown)[0]}>{(CONF[research.found?.confidence] || CONF.unknown)[1]}</Badge>
+          </div>
+          {research.found?.address && <div>📍 {research.found.address}</div>}
+          {research.found?.confidenceNote && <div className="small muted">{research.found.confidenceNote}</div>}
+          {research.found?.confidence === 'low' && <div className="small"><b>다른 가게일 수도 있어요.</b> 위치를 더 자세히(동·도로명) 넣고 다시 찾거나, 아래 '본문 직접 붙여넣기'로 고쳐 주세요.</div>}
+          <div className="small">인터넷 정보라 <b>가격·영업시간이 바뀌었을 수 있어요.</b> 남의 후기는 '~래요'처럼 전하는 말투로, 내 메모만 내 경험으로 써요.</div>
+          <details><summary className="small">찾은 내용 보기</summary><pre className="pre small">{raw.text?.slice(0, 4000)}</pre></details>
+          {research.sources?.length > 0 && (
+            <details><summary className="small">출처 {research.sources.length}곳</summary>
+              <ul className="small source-list">{research.sources.map((s) => <li key={s.url}><a href={s.url} target="_blank" rel="noreferrer noopener">{s.title || s.url}</a>{s.age ? <span className="muted"> · {s.age}</span> : null}</li>)}</ul>
+            </details>
+          )}
+        </div>
+      )}
+      {raw && !research && (
         <div className="alert ok">
           <b>✓ {project.source?.type === 'url' ? 'URL에서 불러온 실제 본문' : project.source?.type === 'screenshot' ? '스크린샷에서 읽은 본문' : project.source?.type === 'file' ? '파일에서 읽은 본문' : '직접 입력한 본문'}</b>
           <div>제목: {raw.title || '(없음)'} · 문단 {raw.paragraphs?.length || 0}개 · {raw.text?.length || 0}자{raw.places?.length ? ` · 지도: ${raw.places.map((x) => x.name).join(', ')}` : ''}</div>

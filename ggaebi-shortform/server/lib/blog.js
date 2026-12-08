@@ -162,6 +162,28 @@ export function fromPastedText(text, title) {
   return { title: cleanText(title) || guess.slice(0, 80), category: '', date: '', author: '', paragraphs: lines, text: lines.join('\n'), images: [], places: [], tags: [] };
 }
 
+/** 가게 이름으로 인터넷 조사한 결과 → 블로그 본문과 같은 모양 (이후 분석·기획 단계를 그대로 씀) */
+export function fromPlaceResearch({ name, location, notes, research }) {
+  const memo = cleanText(notes || '');
+  const body = research.report + (memo ? `\n\n## 내 메모 (내가 직접 쓴 경험)\n${memo}` : '');
+  const lines = body.split(/\n+/).map((s) => s.trim()).filter(Boolean);
+  const placeName = research.found?.name || name;
+  return {
+    kind: 'place',
+    title: placeName,
+    category: research.found?.category || '',
+    date: '',
+    author: '',
+    paragraphs: lines,
+    text: lines.join('\n'),
+    images: [],
+    places: [{ name: placeName, address: research.found?.address || location || '' }],
+    tags: [],
+    userNotes: memo || null,
+    research: { query: { name, location: location || null }, found: research.found, sources: research.sources, costUsd: research.cost, at: new Date().toISOString() },
+  };
+}
+
 export async function fromDocumentFile(filePath, originalName) {
   const lower = originalName.toLowerCase();
   if (lower.endsWith('.txt') || lower.endsWith('.md')) {

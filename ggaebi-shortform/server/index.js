@@ -14,11 +14,11 @@ import { ffmpegStatus, FFMPEG } from './lib/ffmpeg.js';
 import {
   createProject, loadProject, saveProject, withProject, listProjects, deleteProject, projectDir, summary, addLog, STATUSES, dirSize,
 } from './lib/store.js';
-import { fetchNaverPost, fromPastedText, fromDocumentFile, BlogFetchError } from './lib/blog.js';
+import { fetchNaverPost, fromPastedText, fromDocumentFile, fromPlaceResearch, BlogFetchError } from './lib/blog.js';
 import { ingestFile, computeQualityFlags, categorySetFor, kindOf } from './lib/media.js';
 import { analyzeBlogStep, analyzeMediaStep, planStep, renderStep, postsStep, verifyCaptionsStep, toneSamples, ensureNarrationAudio, buildNarrationScript, chooseMusicForProject, sceneFrameFile } from './lib/pipeline.js';
 import { runJob, getJob, cancelJob, jobsForProject, updateJob } from './lib/jobs.js';
-import { aiAvailable, aiOcrScreenshots, aiRegenerateScene, estimateCost, recentUsage, MODEL_PRICES } from './lib/ai.js';
+import { aiAvailable, aiOcrScreenshots, aiResearchPlace, aiRegenerateScene, estimateCost, recentUsage, MODEL_PRICES } from './lib/ai.js';
 import {
   ensureBuiltinLibrary, libraryStatus, allTracks, getTrack, addUserTrack, updateUserTrack, deleteUserTrack, deleteGeneratedTrack, listSfx, recommendTracks,
 } from './lib/music/library.js';
@@ -449,6 +449,37 @@ app.post('/api/projects/:id/blog/text', wrap(async (req, res) => {
   const raw = fromPastedText(req.body.text, req.body.title);
   const p = await withProject(req.params.id, (p) => setBlogRaw(p, raw, { type: 'text', url: req.body.url || null, at: new Date().toISOString() }));
   res.json(p);
+}));
+
+// 가게 이름 + 위치만으로: Claude가 웹 검색으로 가게 정보를 찾아 본문처럼 정리 (1~2분 걸려서 작업으로 실행)
+app.post('/api/projects/:id/blog/place', wrap(async (req, res) => {
+  const name = String(req.body?.name || '').trim().slice(0, 80);
+  const location = String(req.body?.location || '').trim().slice(0, 120);
+  const notes = String(req.body?.notes || '').trim().slice(0, 2000);
+  if (name.length < 2) throw Object.assign(new Error('가게 이름을 넣어 주세요.'), { status: 400 });
+  if (!aiAvailable()) throw Object.assign(new Error('가게 정보를 인터넷에서 찾으려면 Claude API 키가 필요해요. ⚙️ 환경 설정에서 키를 넣어 주세요.'), { code: 'NO_KEY', status: 400 });
+  loadProject(req.params.id);
+  const job = runJob('research', req.params.id, '가게 정보 찾기', async (job) => {
+    updateJob(job, 0.05, `인터넷에서 '${name}' 찾는 중`);
+    const started = Date.now();
+    // 검색 중엔 진행 상황을 알 수 없어서, 보통 걸리는 시간(약 70초) 기준으로 천천히 채움
+    const tick = setInterval(() => updateJob(job, Math.min(0.85, 0.05 + (Date.now() - started) / 85000), null), 1500);
+    let research;
+    try {
+      research = await aiResearchPlace({ name, location, notes, onProgress: (round) => round && updateJob(job, null, '찾은 내용을 더 확인하는 중') });
+    } finally {
+      clearInterval(tick);
+    }
+    updateJob(job, 0.92, '찾은 내용 정리하는 중');
+    const raw = fromPlaceResearch({ name, location, notes, research });
+    await withProject(req.params.id, (p) => {
+      setBlogRaw(p, raw, { type: 'place', name, location: location || null, at: new Date().toISOString() });
+      p.title = raw.title;
+      addLog(p, `가게 정보 인터넷 조사 완료: ${raw.title} (출처 ${research.sources.length}곳, 확신도 ${research.found.confidence}, 예상 비용 $${research.cost})`);
+    });
+    return { found: research.found, sources: research.sources.length };
+  });
+  res.json(job);
 }));
 
 app.post('/api/projects/:id/blog/file', upload.single('file'), wrap(async (req, res) => {
@@ -954,7 +985,7 @@ app.post('/api/projects/:id/i2v', wrap(async (req, res) => {
 app.post('/api/projects/:id/oneclick', wrap(async (req, res) => {
   const id = req.params.id;
   const p0 = loadProject(id);
-  if (!p0.blogRaw) throw new Error('블로그 본문이 없어요. URL 분석에 성공했거나 본문을 붙여넣었는지 확인해 주세요.');
+  if (!p0.blogRaw) throw new Error('가게 정보가 없어요. 블로그 URL을 넣거나 가게 이름으로 찾아 주세요.');
   if (!p0.media.length) throw new Error('사진 또는 동영상을 1개 이상 올려 주세요.');
   const job = runJob('oneclick', id, '원클릭 자동 제작', async (job, signal) => {
     const check = () => { if (signal.aborted) throw Object.assign(new Error('취소'), { cancelled: true }); };

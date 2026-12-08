@@ -422,3 +422,11 @@ pre.log { white-space: pre-wrap; word-break: break-all; font-size: 11px; max-hei
   .row { flex-wrap: wrap; }
   .main img, .main video, .main canvas { max-width: 100%; }
 }
+
+/* 가게 이름으로 찾기 */
+.src-tabs { margin: 4px 0 10px; }
+.place-form textarea, .place-form input { width: 100%; }
+.research-card .pre { max-height: 320px; overflow: auto; white-space: pre-wrap; }
+.source-list { margin: 6px 0 0; padding-left: 18px; }
+.source-list li { margin: 3px 0; overflow-wrap: anywhere; }
+@media (max-width: 600px) { .place-form .grid2 { grid-template-columns: minmax(0, 1fr); } }

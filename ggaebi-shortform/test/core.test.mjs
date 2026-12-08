@@ -297,3 +297,28 @@ test('동영상 장면 나누기: 컷 찾기·긴 구간 나누기·베스트 �
   const exp = V.expandVideoShots([{ id: 'm_v', kind: 'video', duration: 12, shots: m.shots }, { id: 'm_p', kind: 'image' }]);
   assert.deepEqual(exp.map((x) => x.id), [...m.shots.map((s) => `m_v#${s.id}`), 'm_p']);
 });
+
+test('가게 이름으로 찾기: 조사 결과를 본문으로, 남의 후기는 내 경험처럼 쓰지 않게 표시', async () => {
+  const { fromPlaceResearch } = await import('../server/lib/blog.js');
+  const { withWebSource, WEB_SOURCE_RULE } = await import('../server/lib/ai.js');
+  const { toneSamples } = await import('../server/lib/pipeline.js');
+  const research = {
+    report: '## 확인한 가게\n이름: 깨비네 파스타\n주소: 서울 성동구 1\n## 방문자 후기에서 많이 나온 말\n- 좋았던 점: 소스가 진하다는 후기가 많아요',
+    found: { name: '깨비네 파스타', address: '서울 성동구 1', category: '맛집', confidence: 'high' },
+    sources: [{ url: 'https://map.example.com/1', title: '지도' }],
+    cost: 0.1,
+  };
+  const raw = fromPlaceResearch({ name: '깨비네', location: '성수동', notes: '기념일에 다녀왔어요. 파스타가 정말 맛있었어요!', research });
+  assert.equal(raw.kind, 'place');
+  assert.equal(raw.title, '깨비네 파스타');
+  assert.match(raw.text, /## 내 메모/);
+  assert.equal(raw.places[0].address, '서울 성동구 1');
+  assert.equal(raw.research.sources.length, 1);
+  // 말투 참고는 내 메모에서만 (후기 문장 '많아요'는 제외)
+  const tone = toneSamples(raw);
+  assert.ok(tone.length >= 1 && tone.every((t) => raw.userNotes.includes(t)));
+  const blog = withWebSource(ruleAnalyzeBlog(raw), raw);
+  assert.equal(blog.sourceKind, 'web');
+  assert.equal(blog.placeName || blog.address, blog.placeName ? blog.placeName : '서울 성동구 1');
+  assert.match(WEB_SOURCE_RULE, /전하는 말투/);
+});
