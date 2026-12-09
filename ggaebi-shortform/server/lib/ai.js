@@ -40,6 +40,17 @@ const arr = (items) => ({ type: 'array', items });
 const obj = (props) => ({ type: 'object', properties: props, required: Object.keys(props), additionalProperties: false });
 const en = (values) => ({ type: 'string', enum: values });
 
+/** 최대 limit개씩 동시에 실행 (AI 요청을 한 번에 너무 많이 보내지 않게) — 결과 순서는 입력 순서 그대로 */
+export async function mapLimit(list, limit, fn) {
+  const out = new Array(list.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(limit, list.length) }, async () => {
+    while (next < list.length) { const i = next++; out[i] = await fn(list[i], i); }
+  }));
+  return out;
+}
+const chunk = (arr, n) => Array.from({ length: Math.ceil(arr.length / n) }, (_, i) => arr.slice(i * n, i * n + n));
+
 const usageLog = [];
 export function recentUsage() {
   return usageLog.slice(-50);
@@ -61,6 +72,24 @@ export const CAPTION_VOICE = `[자막 말투 — 아주 중요]
 - 메뉴·가격 장면도 말하듯: "트러플 크림 파스타는 24,000원이에요", "이게 대표 메뉴예요".
 - '진짜·완전·너무' 같은 강조어는 영상 전체에서 2번 이하. 이모지·해시태그 금지(영상에 안 보여요).
 - 말투만 자연스럽게 바꾸고, 내용은 블로그에 있는 사실·감상만 쓰세요.`;
+
+// 내레이션(목소리로 읽는 대본) 말투 — AI가 쓴 티 나는 설명문 말고, 사람이 폰 들고 찍으면서 말하는 느낌
+export const NARRATION_VOICE = `[내레이션 대본 말투 — 가장 중요]
+목표: 듣는 사람이 'AI가 쓴 대본'이라고 전혀 못 느끼게. 직접 다녀온 사람이 영상 찍어 올리면서 친구한테 얘기하듯 말하는 대본이에요.
+- 글이 아니라 '말'이에요. 소리 내서 읽었을 때 입에 붙어야 해요. 완벽한 문장보다 실제로 말하는 리듬이 중요해요.
+- 말 붙이는 표현을 자연스럽게 섞어요: '근데', '아 그리고', '일단', '솔직히', '여기서 포인트는', '그래서', '근데 진짜'. (매 문장 X, 대본 전체에 몇 번)
+- 반응을 넣어요: 화면에 보이는 걸 설명하지 말고 그걸 보고 하는 말로. '이건 파스타예요' ✗ → '이 소스 색 좀 보세요' ○
+- 문장 길이를 섞어요: 아주 짧은 말('와, 이거요.') 다음에 조금 긴 말. 모든 문장이 비슷한 길이·구조면 기계 같아요.
+- 어미를 다양하게: ~더라고요, ~거든요, ~잖아요, ~네요, ~죠?, ~는데요, 짧은 감탄, 혼잣말 같은 질문. 같은 어미 연속 두 번까지만.
+- 앞 문장과 이어지게 말해요. 구간마다 따로 노는 문장 말고, 처음부터 끝까지 한 사람이 쭉 얘기하는 흐름(들어감 → 먹음/구경함 → 정리 한마디).
+- 첫 문장은 인사('안녕하세요')나 가게 소개 말고 바로 본론·반응으로. 마지막 문장은 광고 문구 말고 진짜 사람이 하는 마무리('저는 여기 또 갈 것 같아요', '성수 가면 한 번 들러 보세요').
+- 구체적으로: '맛있어요' 대신 무엇이 어떻게 좋았는지(소스가 꾸덕해서, 고기가 두꺼워서, 창가 자리 햇빛이). 단, 자료(블로그·조사 내용·메모·사진)에 있는 것만.
+- 쓰면 안 되는 AI 말투(이런 게 하나라도 있으면 다시 쓰세요): '~를 느낄 수 있어요', '~가 돋보여요', '~를 선사해요', '완벽한 조화', '풍미 가득한', '입안 가득 퍼지는', '특별한 경험', '~의 매력', '감성 가득', '오감을 만족', '눈과 입이 즐거운', '놓치지 마세요', '강력 추천합니다', '꼭 한번 방문해 보세요', '~하는 곳이에요'로 끝나는 소개문, 형용사 세 개 나열, '여기는 ~한 곳으로'.
+- 나쁜 예 → 좋은 예
+  · '고급스러운 분위기와 섬세한 플레이팅이 돋보이는 곳이에요' → '들어가자마자 조명이 분위기 있더라고요'
+  · '풍미 가득한 트러플 파스타를 맛볼 수 있어요' → '트러플 파스타, 사실 이거 먹으러 왔어요. 향이 확 올라와요'
+  · '데이트 코스로 강력 추천합니다!' → '데이트로 오면 진짜 좋을 것 같아요'
+- 목소리로 읽혀요: 이모지·ㅋㅋ·괄호·영어 약어·특수기호 금지. 쉼표로 숨 쉬는 자리를 만들어 주세요. '진짜·완전·너무'는 대본 전체에서 두 번 이하.`;
 
 // 가게 이름으로 인터넷에서 찾은 정보일 때의 말투 규칙
 // first(기본): 사용자가 직접 다녀온 것처럼 1인칭 / relay: 남의 후기는 전하는 말투
@@ -393,9 +422,8 @@ const IMAGE_SCHEMA = obj({
 
 export async function aiAnalyzeImages(items, blog, categories) {
   // items: [{id, file, orientation}]
-  const results = [];
-  for (let i = 0; i < items.length; i += 10) {
-    const batch = items.slice(i, i + 10);
+  // 10장씩 묶어서 최대 3묶음을 동시에 (예전엔 한 묶음씩 차례로 → 사진이 많으면 몇 배 느렸음)
+  const perBatch = await mapLimit(chunk(items, 10), 3, async (batch) => {
     const content = [];
     for (const it of batch) {
       if (it.files?.length > 1) {
@@ -433,9 +461,9 @@ export async function aiAnalyzeImages(items, blog, categories) {
 - captionIdeas: 이 사진 위에 올리기 좋은 자막 후보 2개 (각 8~16자). 블로거가 말하듯 자연스러운 구어체(예: '소스가 꾸덕해요', '창가 자리 분위기 좋더라고요'), 명사로 끝나는 광고 카피 금지. 사진에 보이는 것 + 블로그에 있는 사실만 사용. 사진에 없는 메뉴·장소·맛 이야기 금지`,
     });
     const { data } = await callJson({ purpose: 'image-analysis', system: TRUTH_RULES, schema: IMAGE_SCHEMA, content, effort: 'low' });
-    results.push(...data.results);
-  }
-  return results;
+    return data.results;
+  });
+  return perBatch.flat();
 }
 
 // ---------------- 영상 기획 (콘셉트·후킹·스토리보드·자막) ----------------
@@ -514,7 +542,8 @@ ${JSON.stringify(mediaList)}
 - 자막(장면 묶음) 수: 약 ${Math.max(3, Math.round(sceneCount * 0.75))}개. 각 자막 아래에 사진 1~3장 (같은 사진은 영상 전체에서 최대 1번만 사용)
 - 동영상은 AI가 내용이 바뀌는 곳마다 구간으로 나눠 두었어요(id에 '#'이 붙은 항목, segment에 몇 초 구간인지). 구간 하나가 장면 하나예요. 같은 동영상이라도 다른 구간은 따로 써도 되고, 동영상 구간의 자막·내레이션은 그 구간의 description·action(실제 움직임)과 꼭 맞아야 해요. 움직임이 좋은 구간(action이 있는 구간)은 시선을 끄니 후킹·하이라이트에 쓰기 좋아요.
 ${learnedStyle ? `- 사용자가 승인한 편집 스타일 규칙: ${JSON.stringify(learnedStyle)}` : ''}
-${narration ? `- AI 내레이션 사용: 자막 묶음마다 내레이션 1문장 — 묶음의 첫 장면 narration에만 쓰고 같은 묶음의 나머지 장면은 null. 친구에게 말하듯 자연스러운 구어체로, 자막을 그대로 읽지 말고 같은 내용을 말로 풀어서. 한국어 말하기는 1초에 약 6글자라서, 문장 길이(글자 수)는 그 묶음 길이(초) × 5 이하로. 전체 내레이션을 다 읽어도 ${targetSec}초 안에 끝나야 해요. 블로그 내용 기반.` : '- 내레이션 미사용: narration은 모두 null'}
+${narration ? `- AI 내레이션 사용: 자막 묶음마다 내레이션 1문장 — 묶음의 첫 장면 narration에만 쓰고 같은 묶음의 나머지 장면은 null. 자막을 그대로 읽지 말고 같은 내용을 말로 풀어서. 한국어 말하기는 1초에 약 6글자라서, 문장 길이(글자 수)는 그 묶음 길이(초) × 5 이하로. 전체 내레이션을 다 읽어도 ${targetSec}초 안에 끝나야 해요. 블로그 내용 기반. 내레이션을 다 쓴 뒤 처음부터 끝까지 이어서 소리 내 읽는다고 생각하고, AI가 쓴 것 같은 문장이 있으면 고쳐서 내 주세요.
+${NARRATION_VOICE}` : '- 내레이션 미사용: narration은 모두 null'}
 ${toneBlock(toneSamples, blog)}
 ${CAPTION_VOICE}
 
@@ -592,8 +621,10 @@ export async function aiRegenerateScene({ blog, scene, media, neighbors, instruc
 앞뒤 장면 자막(중복 피하기): ${neighbors.join(' | ')}
 ${instruction ? `사용자 요청: ${instruction}` : ''}
 규칙: 1~2줄, 줄당 8~16자, 블로그 근거만, 앞뒤와 다른 표현·어미, 사진에 보이지 않는 메뉴·장소 언급 금지.
+narration(내레이션 한 문장)은 자막을 읽는 게 아니라 같은 내용을 말로 하는 거예요 — 아래 내레이션 말투를 따라요.
 ${toneBlock(toneSamples, blog)}
-${CAPTION_VOICE}` }],
+${CAPTION_VOICE}
+${NARRATION_VOICE}` }],
   });
   return data.options.filter((o) => !o.captionLines.some(containsBanned));
 }
@@ -603,7 +634,7 @@ export async function aiNarrationScript({ blog, items, toneSamples }) {
   const { data } = await callJson({
     purpose: 'narration-script',
     system: TRUTH_RULES,
-    effort: 'low',
+    effort: 'medium', // 대본은 짧지만 '사람 말투'가 핵심이라 조금 더 생각하게
     schema: obj({ lines: arr(obj({ id: S, text: S })) }),
     content: `숏폼 영상에 들어갈 내레이션 대본을 써 주세요. 각 구간마다 한 문장씩.
 블로그 정보: ${JSON.stringify({ placeName: blog.placeName, region: blog.region, menus: blog.menus, tasteImpressions: blog.tasteImpressions, pros: blog.pros, recommendedFor: blog.recommendedFor, conclusion: blog.conclusion }).slice(0, 5000)}
@@ -612,13 +643,13 @@ export async function aiNarrationScript({ blog, items, toneSamples }) {
 ${items.map((it) => `- ${it.id} / "${it.lines.join(' ')}" / ${it.duration.toFixed(1)}초 → 최대 ${Math.max(6, Math.floor(it.duration * 6))}자${it.seen ? ` / 화면: ${it.seen}` : ''}`).join('\n')}
 
 규칙:
-- 친구에게 말하듯 자연스러운 구어체. 화면 자막을 그대로 읽지 말고 같은 내용을 말로 풀어서.
-- '화면'에 적힌, 그 순간 실제로 보이는 것·움직임(동영상)과 어긋나는 말은 하지 마세요. 움직임이 있으면 그걸 살려서 말해도 좋아요(예: 치즈 늘어나는 장면 → '이 치즈 늘어나는 것 좀 보세요').
-- 각 문장은 표시된 최대 글자 수 이하 (말하는 시간이 구간보다 길면 안 돼요).
-- 앞뒤 문장이 자연스럽게 이어지게, 같은 어미 반복 금지.
+- 화면 자막을 그대로 읽지 말고 같은 내용을 말로 풀어서. 자막은 눈으로, 내레이션은 귀로 듣는 거라 표현이 달라야 자연스러워요.
+- '화면'에 적힌, 그 순간 실제로 보이는 것·움직임(동영상)과 어긋나는 말은 하지 마세요. 움직임이 있으면 그걸 살려서 말해도 좋아요(예: 치즈 늘어나는 장면 → '와, 치즈 늘어나는 거 보세요').
+- 각 문장은 표시된 최대 글자 수 이하 (말하는 시간이 구간보다 길면 안 돼요). 짧은 구간은 '와, 이거요.'처럼 아주 짧게 해도 돼요.
 - 블로그에 있는 사실·감상만. 과장 금지.
+- 다 쓴 뒤 처음부터 끝까지 이어서 소리 내 읽는다고 생각하고 점검하세요: 광고 문구·설명문 같은 문장, 비슷한 구조가 반복되는 문장이 있으면 고쳐서 최종본만 내 주세요.
 ${toneBlock(toneSamples, blog)}
-${CAPTION_VOICE}`,
+${NARRATION_VOICE}`,
   });
   return Object.fromEntries((data.lines || []).filter((l) => l.text && !containsBanned(l.text)).map((l) => [l.id, l.text]));
 }
@@ -630,9 +661,8 @@ const VERIFY_SCHEMA = obj({
 
 /** 각 장면의 사진과 자막이 맞는지 Claude가 사진을 보며 검사하고, 안 맞으면 고친 자막을 제안 */
 export async function aiVerifyCaptions({ blog, items, toneSamples }) {
-  const results = [];
-  for (let i = 0; i < items.length; i += 8) {
-    const batch = items.slice(i, i + 8);
+  // 8장면씩 묶어서 최대 3묶음을 동시에
+  const perBatch = await mapLimit(chunk(items, 8), 3, async (batch) => {
     const content = [];
     for (const it of batch) {
       const files = it.files || [it.file];
@@ -655,9 +685,9 @@ export async function aiVerifyCaptions({ blog, items, toneSamples }) {
 ${toneBlock(toneSamples, blog)}
 ${CAPTION_VOICE}` });
     const { data } = await callJson({ purpose: 'caption-check', system: TRUTH_RULES, schema: VERIFY_SCHEMA, content, effort: 'low' });
-    results.push(...data.results.map((r) => ({ ...r, fixedLines: (r.fixedLines || []).filter((l) => l && !containsBanned(l)).slice(0, 2) })));
-  }
-  return results;
+    return data.results.map((r) => ({ ...r, fixedLines: (r.fixedLines || []).filter((l) => l && !containsBanned(l)).slice(0, 2) }));
+  });
+  return perBatch.flat();
 }
 
 // ---------------- 플랫폼별 게시글 ----------------

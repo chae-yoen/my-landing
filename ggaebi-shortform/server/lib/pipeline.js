@@ -1,7 +1,7 @@
 // 제작 파이프라인: 블로그 분석 → 사진 분석 → 기획(콘셉트·후킹·스토리보드·자막) → 타임라인 → 렌더링
 import fs from 'node:fs';
 import path from 'node:path';
-import { aiAvailable, aiAnalyzeBlog, withWebSource, aiAnalyzeImages, aiPlanVideo, aiGeneratePosts, aiVerifyCaptions, aiNarrationScript } from './ai.js';
+import { aiAvailable, aiAnalyzeBlog, withWebSource, aiAnalyzeImages, mapLimit, aiPlanVideo, aiGeneratePosts, aiVerifyCaptions, aiNarrationScript } from './ai.js';
 import { ttsAvailable, generateNarration } from './tts.js';
 import { ruleAnalyzeBlog, ruleHooks } from './ruleAnalysis.js';
 import { computeQualityFlags, ruleClassify, categorySetFor } from './media.js';
@@ -38,12 +38,12 @@ export async function analyzeBlogStep(p) {
   p.steps.blog = { done: true, by: p.blog.analyzedBy, at: new Date().toISOString() };
 }
 
-export async function analyzeMediaStep(p, { signal } = {}) {
+export async function analyzeMediaStep(p, { signal, force = false } = {}) {
   computeQualityFlags(p.media);
-  // 동영상: 내용이 바뀌는 곳마다 구간으로 나누고 구간별 베스트 순간 찾기 (이 PC에서 계산)
+  // 동영상: 내용이 바뀌는 곳마다 구간으로 나누고 구간별 베스트 순간 찾기 (이 PC에서 계산, 2개씩 동시에)
   const dir0 = projectDir(p.id);
-  for (const m of p.media) {
-    if (m.kind !== 'video' || m.excluded || (m.shots?.length && m.shotsVersion === SHOTS_VERSION)) continue;
+  const vids = p.media.filter((m) => !(m.kind !== 'video' || m.excluded || (m.shots?.length && m.shotsVersion === SHOTS_VERSION)));
+  await mapLimit(vids, 2, async (m) => {
     if (signal?.aborted) throw new Error('취소됨');
     try {
       m.shots = await analyzeVideoShots(dir0, m);
@@ -52,7 +52,7 @@ export async function analyzeMediaStep(p, { signal } = {}) {
     } catch (e) {
       addLog(p, `동영상 장면 나누기 실패(${m.originalName}): ${e.message}`, 'warn');
     }
-  }
+  });
   const cats = categorySetFor(p.blog?.category);
   for (const m of p.media) {
     const rc = ruleClassify(m, p.blog?.category);
@@ -64,16 +64,19 @@ export async function analyzeMediaStep(p, { signal } = {}) {
     try {
       const dir = projectDir(p.id);
       // 사진은 한 장씩, 동영상은 구간마다 (시작·베스트·끝 프레임 3장)
+      // 이미 같은 가게 정보 기준으로 분석한 사진은 건너뜀 (미리 분석해 둔 것 재사용 → 바로 다음 단계로)
+      const blogAt = p.steps.blog?.at || null;
+      const fresh = (a) => !force && a?.by === 'claude' && a.blogAt === blogAt;
       const items = [];
       for (const m of p.media) {
         if (m.kind === 'video' && m.shots?.length) {
-          for (const s of m.shots) items.push({ id: `${m.id}#${s.id}`, kind: 'video', orientation: m.orientation, file: path.join(dir, s.keyFile), files: s.frames.map((f) => path.join(dir, f)), label: `동영상 ${m.originalName || ''}의 ${s.start}~${s.end}초 구간` });
-        } else {
+          for (const s of m.shots) if (!fresh(s.ai)) items.push({ id: `${m.id}#${s.id}`, kind: 'video', orientation: m.orientation, file: path.join(dir, s.keyFile), files: s.frames.map((f) => path.join(dir, f)), label: `동영상 ${m.originalName || ''}의 ${s.start}~${s.end}초 구간` });
+        } else if (!fresh(m.ai)) {
           items.push({ id: m.id, kind: m.kind, orientation: m.orientation, file: path.join(dir, m.kind === 'video' ? m.frameFile : m.workFile) });
         }
       }
       if (signal?.aborted) throw new Error('취소됨');
-      const res = await aiAnalyzeImages(items, p.blog || {}, cats);
+      const res = items.length ? await aiAnalyzeImages(items, p.blog || {}, cats) : [];
       const toAi = (r, fallbackCat) => ({
         category: cats.includes(r.category) ? r.category : fallbackCat,
         subject: r.subject, description: r.description,
@@ -81,7 +84,7 @@ export async function analyzeMediaStep(p, { signal } = {}) {
         composition: r.composition, brightness: r.brightness, colorTone: r.colorTone, sharpnessNote: r.sharpnessNote,
         captionSpace: r.captionSpace, focusX: clamp01(r.focusX), focusY: clamp01(r.focusY), matchedBlogPoint: r.matchedBlogPoint,
         visibleItems: r.visibleItems || [], menuMatch: r.menuMatch || null, captionIdeas: r.captionIdeas || [], action: r.action || null,
-        by: 'claude',
+        by: 'claude', blogAt,
       });
       for (const r of res) {
         // 동영상 구간 결과는 구간에 저장
@@ -101,7 +104,7 @@ export async function analyzeMediaStep(p, { signal } = {}) {
           composition: r.composition, brightness: r.brightness, colorTone: r.colorTone, sharpnessNote: r.sharpnessNote,
           captionSpace: r.captionSpace, focusX: clamp01(r.focusX), focusY: clamp01(r.focusY), matchedBlogPoint: r.matchedBlogPoint,
           visibleItems: r.visibleItems || [], menuMatch: r.menuMatch || null, captionIdeas: r.captionIdeas || [],
-          by: 'claude',
+          by: 'claude', blogAt,
         };
       }
       // 동영상 전체의 대표 분석 = 가장 매력적인 구간 (썸네일·커버 후보 등에 사용)
@@ -111,7 +114,7 @@ export async function analyzeMediaStep(p, { signal } = {}) {
       }
       computeQualityFlags(p.media);
       aiDone = true;
-      addLog(p, `AI 사진 분석 완료 (${res.length}장)`);
+      addLog(p, items.length ? `AI 사진 분석 완료 (${res.length}장)` : 'AI 사진 분석: 미리 분석해 둔 결과를 그대로 써요');
     } catch (e) {
       addLog(p, `AI 사진 분석 실패 → 로컬 분석만 사용: ${e.message}`, 'warn');
       p.steps.mediaError = e.message;
@@ -168,15 +171,19 @@ export async function planStep(p, opts = {}) {
   p.plan = plan;
   const trackId = opts.trackId || await chooseMusicForProject(p, plan);
   p.timeline = buildTimeline(p, plan, { total: finalTotal, trackId });
-  if (p.timeline.outro?.enabled) await ensureOutroBackground(p, p.timeline);
-  if (plan.generatedBy === 'claude' && getSettings().allowPhotoUpload) {
-    try {
-      const r = await verifyCaptionsStep(p, p.timeline, { apply: true });
-      addLog(p, `자막·사진 일치 검사: ${r.results.length}장면 중 ${r.applied}개 자막을 사진에 맞게 고침`);
-    } catch (e) {
-      addLog(p, `자막·사진 일치 검사 실패: ${e.message}`, 'warn');
-    }
-  }
+  // 엔딩 배경 만들기와 자막·사진 일치 검사는 서로 상관없어서 동시에
+  await Promise.all([
+    p.timeline.outro?.enabled ? ensureOutroBackground(p, p.timeline) : null,
+    (async () => {
+      if (plan.generatedBy !== 'claude' || !getSettings().allowPhotoUpload) return;
+      try {
+        const r = await verifyCaptionsStep(p, p.timeline, { apply: true });
+        addLog(p, `자막·사진 일치 검사: ${r.results.length}장면 중 ${r.applied}개 자막을 사진에 맞게 고침`);
+      } catch (e) {
+        addLog(p, `자막·사진 일치 검사 실패: ${e.message}`, 'warn');
+      }
+    })(),
+  ]);
   // 내레이션이 겹치지 않고 다 들리도록, 예상 말하기 시간에 맞춰 장면 길이를 미리 늘려 둠
   const fit = fitTimelineToNarration(p.timeline, p);
   if (fit.changed) addLog(p, `내레이션이 다 들리도록 영상 길이를 ${fit.before.toFixed(1)}초 → ${fit.after.toFixed(1)}초로 맞췄어요`);

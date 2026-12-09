@@ -4,8 +4,9 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { MUSIC_DIR, SFX_DIR, readJson, writeJsonAtomic } from '../config.js';
 import { runFfmpeg, ffprobe } from '../ffmpeg.js';
-import { TRACKS, synthesizeTrack, encodeWav, trackStructure, SFX, synthesizeSfx } from './synth.js';
+import { TRACKS, encodeWav, trackStructure, SFX, synthesizeSfx } from './synth.js';
 import { analyzeAudioFile } from './beats.js';
+import { Worker } from 'node:worker_threads';
 
 const BUILTIN = path.join(MUSIC_DIR, 'builtin');
 const USER = path.join(MUSIC_DIR, 'user');
@@ -29,8 +30,23 @@ export function libraryStatus() {
   return { ...status };
 }
 
-async function encodeMp3(wavPath, mp3Path) {
-  await runFfmpeg(['-i', wavPath, '-af', 'loudnorm=I=-16:TP=-1.5:LRA=11', '-ar', '44100', '-c:a', 'libmp3lame', '-b:a', '192k', mp3Path]);
+/** 합성(별도 스레드) → 음량 -16 LUFS로 고정 맞춤 → 봉우리만 살짝 눌러서(-1.5dB) mp3로. 돌려주는 값: 곡 구조(박자·구간) */
+function synthInWorker(def) {
+  return new Promise((resolve, reject) => {
+    const w = new Worker(new URL('./synthWorker.js', import.meta.url), { workerData: { def } });
+    w.once('message', resolve);
+    w.once('error', reject);
+    w.once('exit', (code) => { if (code) reject(new Error(`곡 합성 스레드가 멈췄어요 (${code})`)); });
+  });
+}
+async function renderTrackMp3(def, mp3Path) {
+  const out = await synthInWorker(def);
+  const wav = mp3Path.replace(/\.mp3$/, '.wav');
+  fs.writeFileSync(wav, encodeWav([out.left, out.right], out.sampleRate));
+  try {
+    await runFfmpeg(['-i', wav, '-af', 'alimiter=limit=0.84:level=0:attack=5:release=50', '-ar', '44100', '-c:a', 'libmp3lame', '-b:a', '192k', mp3Path]);
+  } finally { try { fs.unlinkSync(wav); } catch { /* */ } }
+  return out.structure;
 }
 
 export function ensureBuiltinLibrary() {
@@ -42,12 +58,7 @@ export function ensureBuiltinLibrary() {
         const mp3 = path.join(BUILTIN, `${def.id}.mp3`);
         const meta = path.join(BUILTIN, `${def.id}.json`);
         if (!fs.existsSync(mp3) || !fs.existsSync(meta)) {
-          const out = synthesizeTrack(def);
-          const wav = path.join(BUILTIN, `${def.id}.wav`);
-          fs.writeFileSync(wav, encodeWav([out.left, out.right], out.sampleRate));
-          await encodeMp3(wav, mp3);
-          fs.unlinkSync(wav);
-          const st = out.structure;
+          const st = await renderTrackMp3(def, mp3);
           writeJsonAtomic(meta, {
             bpm: def.bpm, beats: st.beats, sections: st.sections, beatInterval: st.beatInterval,
             duration: +ffprobe(mp3).duration.toFixed(2), analysis: 'generator-exact',
@@ -309,12 +320,8 @@ const STYLE_FROM_BUILTIN = Object.fromEntries(TRACKS.map((t) => [t.id, t.style])
 export async function generateTrack(opts = {}) {
   const def = designTrack(opts);
   fs.mkdirSync(GEN, { recursive: true });
-  const out = synthesizeTrack(def);
-  const wav = path.join(GEN, `${def.id}.wav`);
   const mp3 = path.join(GEN, `${def.id}.mp3`);
-  fs.writeFileSync(wav, encodeWav([out.left, out.right], out.sampleRate));
-  try { await encodeMp3(wav, mp3); } finally { try { fs.unlinkSync(wav); } catch { /* */ } }
-  const st = out.structure;
+  const st = await renderTrackMp3(def, mp3);
   writeJsonAtomic(path.join(GEN, `${def.id}.json`), {
     ...def, projectId: opts.projectId || null, createdAt: new Date().toISOString(),
     beats: st.beats, sections: st.sections, beatInterval: st.beatInterval,

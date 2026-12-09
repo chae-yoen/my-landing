@@ -53,24 +53,39 @@ export function upload(url, files, fields = {}, onProgress, fieldName = 'files')
   });
 }
 
-/** 작업 진행 상태 폴링 */
+/**
+ * 작업 진행 상태 폴링.
+ * 휴대폰에서 다른 앱을 쓰는 동안 인터넷 요청이 잠깐 실패해도 작업은 서버에서 계속되니까 실패로 치지 않고,
+ * 화면으로 돌아오거나 인터넷이 다시 연결되면 바로 이어서 확인해요.
+ */
 export function waitJob(jobId, onUpdate) {
   return new Promise((resolve, reject) => {
-    const tick = async () => {
+    let timer = null, fails = 0, stopped = false;
+    const again = (ms) => { clearTimeout(timer); timer = setTimeout(tick, ms); };
+    const wake = () => { if (document.visibilityState === 'visible') again(50); };
+    const stop = () => { stopped = true; clearTimeout(timer); document.removeEventListener('visibilitychange', wake); window.removeEventListener('online', wake); };
+    async function tick() {
+      if (stopped) return;
       try {
         const j = await api.get(`/api/jobs/${jobId}`);
+        fails = 0;
         onUpdate?.(j);
-        if (j.status === 'done') return resolve(j);
+        if (j.status === 'done') { stop(); return resolve(j); }
         if (j.status === 'error' || j.status === 'cancelled') {
+          stop();
           const e = new Error(j.error || '작업 실패');
           e.cancelled = j.status === 'cancelled';
           return reject(e);
         }
-        setTimeout(tick, 700);
+        again(document.visibilityState === 'visible' ? 700 : 5000);
       } catch (e) {
-        reject(e);
+        // 404(서버 재시작으로 작업 기록이 없어짐)·로그인 만료는 진짜 실패, 그 밖의 연결 오류는 잠시 뒤 다시
+        if (e.status === 404 || e.status === 401 || (e.status && e.status < 500 && ++fails > 3)) { stop(); return reject(e); }
+        again(Math.min(15000, 1000 * 2 ** Math.min(4, fails++)));
       }
-    };
+    }
+    document.addEventListener('visibilitychange', wake);
+    window.addEventListener('online', wake);
     tick();
   });
 }

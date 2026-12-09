@@ -164,7 +164,7 @@ export function acceptInvite(req, res, token) {
   const b = load();
   b.sessions[sha(t)].invite = token;
   save(b);
-  return true;
+  return inv;
 }
 
 // ---------------- 완성 영상 공유 링크 (로그인 없이 보기·다운로드만) ----------------
@@ -192,7 +192,7 @@ export function deleteShare(token) {
 }
 
 // ---------------- 미들웨어 ----------------
-const PUBLIC = [/^\/(icon[\w-]*\.(png|svg)|apple-touch-icon\.png|manifest\.webmanifest|ggaebi\.ico)$/, /^\/login$/, /^\/api\/auth\/(login|me)$/, /^\/s\/[\w-]+(\/(video|cover|download))?$/, /^\/i\/[\w-]+$/, /^\/favicon/];
+const PUBLIC = [/^\/(icon[\w-]*\.(png|svg)|apple-touch-icon\.png|manifest\.webmanifest|ggaebi\.ico)$/, /^\/login$/, /^\/api\/auth\/(login|me)$/, /^\/s\/[\w-]+(\/(video|cover|download))?$/, /^\/i\/[\w-]+$/, /^\/welcome$/, /^\/sw\.js$/, /^\/favicon/];
 // 손님(초대 링크)이 못 하는 것: API 키·환경 설정·접속 설정 바꾸기, 프로젝트 데이터 전체 삭제
 const OWNER_ONLY = [/^\/api\/secrets/, /^\/api\/access/, /^\/api\/settings$/];
 
@@ -247,6 +247,9 @@ export function loginPage(next) {
 <div class="logo">🎬</div><h1>깨비의 AI 숏폼 메이커</h1><p>원격 접속 비밀번호를 입력해 주세요.</p>
 <input type="password" name="password" id="pw" autocomplete="current-password" placeholder="비밀번호" autofocus required>
 <div class="err" id="err"></div><button type="submit">들어가기</button>
+<details style="margin-top:14px"><summary style="cursor:pointer;font-size:14px">📨 초대 링크를 받았어요</summary>
+<p style="font-size:13px">받은 초대 링크를 그대로 붙여 넣어 주세요. (아이폰은 홈 화면에 추가한 앱을 처음 열 때 한 번 더 필요해요)</p>
+<input id="inv" placeholder="https://…/i/…" autocomplete="off"><button type="button" id="invGo" class="ghost" style="background:transparent;color:inherit;border:1px solid var(--line)">초대 링크로 들어가기</button></details>
 <p class="small">${process.env.GGAEBI_CLOUD === '1' ? '처음 비밀번호는 서버 설정의 GGAEBI_ADMIN_PASSWORD예요. 로그인한 뒤 🌍 화면에서 바꿀 수 있어요.' : '비밀번호는 이 영상 메이커를 실행 중인 PC의 🌍 어디서나 접속·공유 화면에서 정해요.'}</p></form>
 <script>
 document.getElementById('f').addEventListener('submit', async (e) => {
@@ -256,7 +259,32 @@ document.getElementById('f').addEventListener('submit', async (e) => {
   if (r.ok) location.href = ${JSON.stringify(next && next.startsWith('/') && !next.startsWith('//') ? next : '/')};
   else document.getElementById('err').textContent = j.error || '로그인 실패';
 });
+document.getElementById('invGo').onclick = () => {
+  const v = String(document.getElementById('inv').value).trim();
+  const tok = (v.includes('/i/') ? v.split('/i/').pop() : v).split('?')[0].split('#')[0].replace(/[^A-Za-z0-9_-]/g, '');
+  if (tok.length >= 16) location.href = '/i/' + tok;
+  else document.getElementById('err').textContent = '초대 링크가 맞는지 확인해 주세요';
+};
 </script>`);
+}
+
+/** 초대 링크로 처음 들어왔을 때: 홈 화면에 앱처럼 설치하는 방법 안내 */
+export function welcomePage(label) {
+  return pageShell('깨비 숏폼 메이커에 초대됐어요', `<div class="card">
+<div class="logo">🎬</div><h1>깨비의 AI 숏폼 메이커에 초대됐어요!</h1>
+<p>${esc(label || '')}${label ? ' · ' : ''}이제 바로 쓸 수 있어요. 홈 화면에 앱처럼 깔아 두면 더 편해요.</p>
+<button id="inst" style="display:none">📲 홈 화면에 설치하기</button>
+<div id="and"><p><b>갤럭시(안드로이드)</b><br>크롬: 오른쪽 위 <b>⋮</b> → <b>홈 화면에 추가</b> (또는 <b>앱 설치</b>)<br>삼성 인터넷: 아래 <b>≡</b> → <b>현재 페이지 추가</b> → <b>홈 화면</b></p></div>
+<div id="ios"><p><b>아이폰</b><br><b>사파리</b>에서 열어 주세요 (카톡 안에서 열렸다면 오른쪽 아래 <b>⋯ → 다른 브라우저로 열기</b>)<br>아래 <b>공유 버튼(□↑)</b> → <b>홈 화면에 추가</b><br><span style="color:#d0473b">아이폰은 홈 화면 앱을 처음 열면 로그인 화면이 나와요 → <b>📨 초대 링크를 받았어요</b>를 눌러 이 초대 링크를 한 번 더 붙여 넣어 주세요.</span></p></div>
+<a class="btn" href="/" style="margin-top:8px">바로 시작하기 →</a></div>
+<script>
+const ua = navigator.userAgent, ios = /iPhone|iPad|iPod/.test(ua) || (ua.includes('Mac') && 'ontouchend' in document);
+document.getElementById(ios ? 'and' : 'ios').style.display = 'none';
+if (matchMedia('(display-mode: standalone)').matches || navigator.standalone) location.replace('/');
+let dp = null;
+addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); dp = e; document.getElementById('inst').style.display = 'block'; });
+document.getElementById('inst').onclick = async () => { if (!dp) return; dp.prompt(); await dp.userChoice.catch(() => {}); dp = null; document.getElementById('inst').style.display = 'none'; };
+</script>`, '<link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/apple-touch-icon.png"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="theme-color" content="#4c9a6a">');
 }
 
 export function sharePage(token, share, { hasCover, origin }) {

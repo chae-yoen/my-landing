@@ -15,7 +15,28 @@ import { getTrack, listSfx } from './music/library.js';
 import { COLOR_PRESETS } from './styles.js';
 import { overlaySvg } from '../../shared/cover.js';
 
-const CPUS = Number(process.env.GGAEBI_CPUS) || (await import('node:os')).cpus().length; // 클라우드에선 쓸 수 있는 CPU만큼
+const CPUS = Number(process.env.GGAEBI_CPUS) || await detectCpus(); // 이 서버가 실제로 쓸 수 있는 CPU 수
+
+/** 클라우드(도커)에서는 os.cpus()가 서버 전체 CPU를 알려줘서, 실제 할당량(cgroup)을 먼저 읽는다 */
+async function detectCpus() {
+  const os = await import('node:os');
+  const host = os.availableParallelism?.() || os.cpus().length || 2;
+  let quota = 0;
+  try {
+    const [q, period] = fs.readFileSync('/sys/fs/cgroup/cpu.max', 'utf8').trim().split(/\s+/); // cgroup v2: "200000 100000"
+    if (q !== 'max') quota = Number(q) / Number(period);
+  } catch {
+    try {
+      const q = Number(fs.readFileSync('/sys/fs/cgroup/cpu/cpu.cfs_quota_us', 'utf8')); // cgroup v1
+      const period = Number(fs.readFileSync('/sys/fs/cgroup/cpu/cpu.cfs_period_us', 'utf8'));
+      if (q > 0 && period > 0) quota = q / period;
+    } catch { /* 제한 정보 없음 */ }
+  }
+  const n = quota > 0 ? Math.min(host, Math.max(1, Math.floor(quota))) : host;
+  // 클라우드인데 제한 정보를 못 찾으면 서버 전체 CPU를 다 쓰려 하지 않게 8개까지만
+  return Math.max(1, Math.min(n, process.env.GGAEBI_CLOUD === '1' ? 8 : 16));
+}
+export const RENDER_CPUS = CPUS;
 sharp.concurrency(Math.max(2, Math.min(8, CPUS)));
 sharp.cache({ memory: 512, items: 50 });
 
@@ -90,6 +111,34 @@ export function colorSettings(tl, scene) {
   return { ...(COLOR_PRESETS[tl.color?.preset] || COLOR_PRESETS.natural), ...(tl.color || {}), ...(scene?.color || {}) };
 }
 
+/**
+ * 사진 장면용 색감 보정 나누기: 밝기·대비·채도·색온도·톤 곡선은 픽셀마다 따로 계산되는 보정이라
+ * 프레임마다(초당 30번) 하지 않고 사진(캔버스)에 한 번만 해 두면 결과는 같고 훨씬 빠름. 선명하게(unsharp)만 프레임마다.
+ */
+function splitColorFilter(c) {
+  const all = colorFilter(c);
+  return { point: all.filter((f) => !f.startsWith('unsharp')), perFrame: all.filter((f) => f.startsWith('unsharp')) };
+}
+const gradedCache = new Map();
+async function gradeCanvas(canvas, point, tmpDir) {
+  const key = `${canvas.width}x${canvas.height}|${point.join(',')}`;
+  const hit = gradedCache.get(canvas);
+  if (hit?.key === key) return hit.c;
+  fs.mkdirSync(tmpDir, { recursive: true });
+  const tmp = path.join(tmpDir, `grade_${process.pid}_${Math.random().toString(36).slice(2)}.rgb`);
+  try {
+    await runFfmpeg(['-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', `${canvas.width}x${canvas.height}`, '-i', 'pipe:0', '-vf', `${point.join(',')},format=rgb24`, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-y', tmp], {
+      input: async (stdin) => { stdin.on('error', () => {}); stdin.end(canvas.raw); },
+    });
+    const raw = fs.readFileSync(tmp);
+    if (raw.length !== canvas.raw.length) throw new Error('색 보정 결과 크기가 달라요');
+    const c = { ...canvas, raw };
+    gradedCache.set(canvas, { key, c });
+    if (gradedCache.size > CANVAS_CACHE_MAX) gradedCache.delete(gradedCache.keys().next().value);
+    return c;
+  } finally { fs.rm(tmp, { force: true }, () => {}); }
+}
+
 export function colorFilter(c) {
   const f = [];
   const b = Number(c.brightness) || 0, ct = Number(c.contrast) || 1, s = Number(c.saturation) || 1;
@@ -160,9 +209,14 @@ async function renderImageClip(project, scene, spec, outFile, { signal, onFrame 
     const a = viewportAt(scene.motion, 1, scene.focus, 0).z, b = viewportAt(scene.motion, 1, scene.focus, 1).z;
     return (a + b) / 2;
   })();
-  const canvas = await loadCanvas(src, scene, zMid);
+  const canvas0 = await loadCanvas(src, scene, zMid);
   const n = framesOf(spec.clipDuration);
-  const vf = [...colorFilter(spec.color), 'format=yuv420p'].join(',');
+  const { point, perFrame } = splitColorFilter(spec.color);
+  let canvas = canvas0, frameFilters = [...point, ...perFrame];
+  if (point.length) {
+    try { canvas = await gradeCanvas(canvas0, point, path.join(dir, 'cache', 'tmp')); frameFilters = perFrame; } catch { /* 실패하면 예전처럼 프레임마다 */ }
+  }
+  const vf = [...frameFilters, 'format=yuv420p'].join(',');
   await runFfmpeg(['-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', `${OUT_W}x${OUT_H}`, '-r', String(FPS), '-i', 'pipe:0', '-vf', vf, ...x264Args(spec.quality, true), '-r', String(FPS), '-an', outFile], {
     signal,
     input: async (stdin, proc) => {
@@ -250,19 +304,44 @@ export async function prepareClips(project, tl, { quality = 'standard', signal, 
     while (idx < pending.length) {
       const t = pending[idx++];
       if (signal?.aborted) throw Object.assign(new Error('취소되었습니다'), { cancelled: true });
-      const tmp = `${t.file}.tmp.mp4`;
-      if (t.spec.kind === 'image' && !t.spec.ai) {
-        await renderImageClip(project, t.scene, t.spec, tmp, { signal, onFrame: (f, n) => { t.done = f / n; report(); } });
-      } else {
-        await renderVideoClip(project, t.scene, t.spec, tmp, { signal, onProgress: (p) => { t.done = p; report(); } });
-      }
-      fs.renameSync(tmp, t.file);
+      // 같은 클립을 미리 만들고 있는 중이면(후킹 문구 고르는 동안 미리 렌더링) 그걸 기다려서 그대로 씀
+      const running = inflight.get(t.file);
+      if (running) { await running.catch(() => {}); if (fs.existsSync(t.file)) { t.done = 1; report(); continue; } }
+      if (fs.existsSync(t.file)) { t.done = 1; report(); continue; }
+      const job = (async () => {
+        const tmp = `${t.file}.${process.pid}${Math.random().toString(36).slice(2, 6)}.tmp.mp4`;
+        try {
+          if (t.spec.kind === 'image' && !t.spec.ai) {
+            await renderImageClip(project, t.scene, t.spec, tmp, { signal, onFrame: (f, n) => { t.done = f / n; report(); } });
+          } else {
+            await renderVideoClip(project, t.scene, t.spec, tmp, { signal, onProgress: (p) => { t.done = p; report(); } });
+          }
+          fs.renameSync(tmp, t.file);
+        } catch (e) { fs.rm(tmp, { force: true }, () => {}); throw e; }
+      })();
+      inflight.set(t.file, job);
+      try { await job; } finally { inflight.delete(t.file); }
       t.done = 1;
       report();
     }
   };
   await Promise.all(Array.from({ length: Math.min(CLIP_WORKERS, Math.max(1, pending.length)) }, () => worker()));
   return { clips: tasks.map((t) => ({ file: t.file, item: t.item, scene: t.scene })), layout };
+}
+
+const inflight = new Map(); // 지금 만들고 있는 클립 파일 → promise (같은 클립을 두 번 만들지 않게)
+const prewarming = new Map(); // projectId → AbortController
+
+/**
+ * 미리 렌더링: 후킹 문구·썸네일을 고르는 동안 장면 클립을 미리 만들어 둠 (캐시에 저장).
+ * [렌더링]을 누르면 이미 만든 클립은 건너뛰고 합성만 → 훨씬 빨리 끝남.
+ * 그 사이 타임라인을 고쳐도 바뀐 장면만 새로 만들어요.
+ */
+export function prewarmClips(project, tl, { quality = 'standard' } = {}) {
+  prewarming.get(project.id)?.abort();
+  const ac = new AbortController();
+  prewarming.set(project.id, ac);
+  prepareClips(project, tl, { quality, signal: ac.signal }).catch(() => {}).finally(() => { if (prewarming.get(project.id) === ac) prewarming.delete(project.id); });
 }
 
 // ---------- 최종 합성 ----------

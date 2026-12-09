@@ -127,6 +127,7 @@ export default function RemoteAccess() {
           <section className="card">
             <h2>③ 친구 초대 링크</h2>
             <p className="small muted">비밀번호를 알려주지 않고도 들어올 수 있는 링크예요. 초대받은 사람은 영상을 만들고 볼 수 있지만, <b>API 키·환경 설정·접속 설정은 못 보고 못 바꿔요.</b> 친구가 만드는 영상도 <b>내 API 키(내 비용)</b>로 만들어지고, 같은 작업 목록을 같이 봐요. 언제든 링크를 끝내면 그 사람은 바로 못 들어와요.</p>
+            <p className="small">📲 친구가 링크를 열면 <b>홈 화면에 앱처럼 설치하는 방법</b>이 바로 나와요. 카톡으로 보내면 돼요!</p>
             <div className="row gap-xs wrap">
               <input className="grow" placeholder="누구에게 줄 건지 (예: 동생)" value={invLabel} onChange={(e) => setInvLabel(e.target.value)} />
               <select value={invDays} onChange={(e) => setInvDays(Number(e.target.value))}><option value={1}>1일</option><option value={7}>7일</option><option value={30}>30일</option></select>

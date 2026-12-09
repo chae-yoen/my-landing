@@ -327,3 +327,34 @@ test('가게 이름으로 찾기: 조사 결과를 본문으로, 말투는 기�
   const relay = fromPlaceResearch({ name: '깨비네', notes: '', research, voiceMode: 'relay' });
   assert.equal(withWebSource({}, relay).voiceMode, 'relay');
 });
+
+test('속도 개선: AI 묶음 동시 요청은 결과 순서를 지키고, 동시에 최대 개수까지만', async () => {
+  const { mapLimit } = await import('../server/lib/ai.js');
+  let now = 0, peak = 0;
+  const out = await mapLimit([30, 5, 20, 1, 10], 3, async (ms, i) => {
+    now++; peak = Math.max(peak, now);
+    await new Promise((r) => setTimeout(r, ms));
+    now--;
+    return i * 10;
+  });
+  assert.deepEqual(out, [0, 10, 20, 30, 40]);
+  assert.equal(peak, 3);
+});
+
+test('배경음악 음량 맞추기: 1kHz 기준음으로 라우드니스(LUFS) 측정이 표준값과 맞고, -16 LUFS로 맞춰짐', async () => {
+  const { integratedLoudness, normalizeLoudness } = await import('../server/lib/music/loudness.js');
+  const sr = 48000, n = sr * 5;
+  const sine = (amp) => Float32Array.from({ length: n }, (_, i) => amp * Math.sin((2 * Math.PI * 997 * i) / sr));
+  // EBU 기준: 0 dBFS 997Hz 사인파를 한 채널에 → -3.01 LUFS
+  const one = integratedLoudness([sine(1), new Float32Array(n)], sr);
+  assert.ok(Math.abs(one - -3.01) < 0.2, `측정값 ${one}`);
+  const ch = [sine(0.5), sine(0.5)];
+  const r = normalizeLoudness(ch, sr, -16);
+  assert.ok(Math.abs(integratedLoudness(ch, sr) - -16) < 0.05, `맞춘 뒤 ${integratedLoudness(ch, sr)} (gain ${r.gainDb})`);
+});
+
+test('내레이션 말투 규칙: 사람 말투 지침과 AI 말투 금지 목록이 들어 있음', async () => {
+  const { NARRATION_VOICE } = await import('../server/lib/ai.js');
+  assert.match(NARRATION_VOICE, /AI가 쓴 대본/);
+  for (const w of ['선사해요', '풍미 가득한', '강력 추천합니다', '근데', '~더라고요']) assert.ok(NARRATION_VOICE.includes(w), w);
+});

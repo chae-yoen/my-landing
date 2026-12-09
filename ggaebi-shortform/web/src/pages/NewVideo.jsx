@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { api, upload } from '../api.js';
 import { useApp, go } from '../App.jsx';
-import MediaGrid, { ACCEPT_MEDIA, uploadMedia, uploadText } from '../components/MediaGrid.jsx';
+import MediaGrid, { ACCEPT_MEDIA, uploadMedia, uploadText, uploadProgress } from '../components/MediaGrid.jsx';
+import { pendingBackgroundUploads, watchBackgroundUploads } from '../upload.js';
+import { pushSupported, enablePush, watchProjectPush, isIos, isStandalone } from '../push.js';
 import { Dropzone, JobProgress, useJob, Badge } from '../components/common.jsx';
 import VoicePicker from '../components/VoicePicker.jsx';
 
@@ -255,6 +257,15 @@ export function OptionsPanel({ settings, onChange, catalog, status, hideDuration
   );
 }
 
+// 만들던 프로젝트 기억: 휴대폰이 앱을 정리해서 다시 열려도 이어서 (업로드·제작 진행 상황 그대로)
+const DRAFT = 'gg_draft_project';
+const draft = {
+  get: () => { try { return localStorage.getItem(DRAFT); } catch { return null; } },
+  set: (id) => { try { localStorage.setItem(DRAFT, id); } catch { /* */ } },
+  clear: () => { try { localStorage.removeItem(DRAFT); } catch { /* */ } },
+};
+const NOTIFY = 'gg_notify';
+
 export default function NewVideo() {
   const { catalog, status, toast, reloadStatus } = useApp();
   const [project, setProject] = useState(null);
@@ -264,6 +275,9 @@ export default function NewVideo() {
   const [estimate, setEstimate] = useState(null);
   const [uploading, setUploading] = useState(null);
   const { job, run, cancel } = useJob();
+  const canPush = pushSupported() && Notification.permission !== 'denied';
+  const [notify, setNotify] = useState(() => { try { return localStorage.getItem(NOTIFY) !== '0'; } catch { return true; } });
+  const setNotifyPref = (v) => { setNotify(v); try { localStorage.setItem(NOTIFY, v ? '1' : '0'); } catch { /* */ } };
 
   useEffect(() => {
     if (status && !settings) {
@@ -273,8 +287,54 @@ export default function NewVideo() {
     }
   }, [status]); // eslint-disable-line
 
-  const onProject = (p) => { setProject(p); return p; };
+  const onProject = (p) => { setProject(p); if (p?.id) draft.set(p.id); return p; };
   const ensure = async () => project || onProject(await api.post('/api/projects', { ...settings, mode }));
+
+  const finishOneclick = async (startPromise, pid) => {
+    const done = await run(startPromise);
+    reloadStatus();
+    draft.clear();
+    if (done?.result?.needsReview) {
+      toast('기획 완료! 후킹 문구랑 썸네일을 골라 주세요 ⭐');
+      go(`p/${pid}/pick`);
+      return;
+    }
+    toast('영상이 완성됐어요! 🎉');
+    go(`p/${pid}/result`);
+  };
+
+  // 앱을 다시 열었을 때: 만들던 프로젝트·올리던 사진·만드는 중인 영상을 그대로 이어서 보여줌
+  useEffect(() => {
+    if (!settings || project) return;
+    const id = draft.get();
+    if (!id) return;
+    (async () => {
+      let p;
+      try { p = await api.get(`/api/projects/${id}`); } catch { draft.clear(); return; }
+      const jobs = await api.get(`/api/projects/${id}/jobs`).catch(() => []);
+      const oc = jobs.filter((j) => j.type === 'oneclick').sort((a, b) => b.startedAt - a.startedAt)[0];
+      if (oc?.status === 'done' || (!oc && (p.status === 'done' || p.status === 'review'))) {
+        draft.clear();
+        const review = oc ? oc.result?.needsReview : p.status === 'review';
+        toast(review ? '기획이 끝나 있어요! 후킹 문구랑 썸네일을 골라 주세요 ⭐' : '영상이 완성돼 있어요! 🎉');
+        go(`p/${id}/${review ? 'pick' : 'result'}`);
+        return;
+      }
+      setProject(p);
+      if (p.settings) setSettings((s) => ({ ...s, ...p.settings }));
+      if (p.mode) setMode(p.mode);
+      if (oc?.status === 'running') finishOneclick(Promise.resolve(oc), id).catch((e) => { if (!e.cancelled) toast(e.message, 'err'); });
+      const left = await pendingBackgroundUploads(id);
+      if (left.length) {
+        setUploading({ pct: 0, text: '올리던 사진·영상을 이어서 올려요…' });
+        try {
+          const r = await watchBackgroundUploads(id, uploadProgress(setUploading));
+          r.errors?.forEach((e) => toast(`${e.name}: ${e.error}`, 'err'));
+          setProject(await api.get(`/api/projects/${id}`));
+        } finally { setUploading(null); }
+      }
+    })();
+  }, [!!settings]); // eslint-disable-line
 
   useEffect(() => {
     if (project && status?.ai?.claude) api.get(`/api/projects/${project.id}/estimate`).then(setEstimate).catch(() => {});
@@ -291,25 +351,21 @@ export default function NewVideo() {
   };
 
   const start = async () => {
+    // 알림 허용 창은 버튼을 누른 바로 그 순간에 띄워야 해요 (아이폰)
+    const subP = mode === 'oneclick' && canPush && notify ? enablePush().catch(() => null) : null;
     try {
       const p = await ensure();
       await api.patch(`/api/projects/${p.id}`, { settings, mode });
       if (mode === 'step') { go(`p/${p.id}/blog`); return; }
-      const done = await run(api.post(`/api/projects/${p.id}/oneclick`, { reviewBeforeRender: review }));
-      reloadStatus();
-      if (done?.result?.needsReview) {
-        toast('기획 완료! 후킹 문구랑 썸네일을 골라 주세요 ⭐');
-        go(`p/${p.id}/pick`);
-        return;
-      }
-      toast('영상이 완성됐어요! 🎉');
-      go(`p/${p.id}/result`);
+      if (subP) watchProjectPush(subP, p.id).then((ok) => ok && toast('🔔 다 되면 알림 보내 드릴게요. 다른 앱 써도 돼요!')).catch(() => {});
+      await finishOneclick(api.post(`/api/projects/${p.id}/oneclick`, { reviewBeforeRender: review, waitUploads: uploading != null }), p.id);
     } catch (e) {
       if (!e.cancelled) toast(e.message, 'err');
     }
   };
 
-  const ready = project?.blogRaw && project?.media?.length;
+  // 사진이 아직 올라가는 중이어도 시작 가능: 서버가 다 올라올 때까지 기다렸다가 이어서 만들어요
+  const ready = project?.blogRaw && (project?.media?.length || uploading != null);
   return (
     <div className="page">
       <div className="hero">
@@ -370,6 +426,9 @@ export default function NewVideo() {
           {mode === 'step' ? '🪜 단계별 제작 시작' : '🎬 AI 영상 자동 생성'}
         </button>
         {!ready && <div className="hint">블로그 본문과 사진(또는 동영상)을 넣으면 버튼이 활성화돼요.</div>}
+        {mode === 'oneclick' && canPush && <label className="check small"><input type="checkbox" checked={notify} onChange={(e) => setNotifyPref(e.target.checked)} /> 🔔 다 되면 휴대폰 알림 받기</label>}
+        {mode === 'oneclick' && !pushSupported() && isIos() && !isStandalone() && <div className="hint">🔔 아이폰은 <b>홈 화면에 추가한 앱</b>으로 열면 완성 알림을 받을 수 있어요.</div>}
+        {mode === 'oneclick' && <div className="hint">📱 만드는 동안 다른 앱을 써도 돼요. 영상은 서버에서 계속 만들어지고, 앱을 다시 열면 진행 상황이 그대로 보여요.{uploading != null ? ' 사진이 아직 올라가는 중이면 다 올라온 뒤에 이어서 만들어요.' : ''}</div>}
         <JobProgress job={job} onCancel={cancel} />
       </section>
     </div>

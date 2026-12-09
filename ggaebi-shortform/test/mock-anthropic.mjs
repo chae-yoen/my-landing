@@ -63,10 +63,16 @@ function respondFor(body) {
   return {};
 }
 
+// MOCK_DELAY_MS: 실제 Claude처럼 응답에 시간이 걸리게 (속도 개선 측정용, Claude 요청에만)
+const DELAY = Number(process.env.MOCK_DELAY_MS || 0);
 http.createServer((req, res) => {
   let data = '';
   req.on('data', (d) => { data += d; });
-  req.on('end', () => {
+  req.on('end', () => setTimeout(() => handle(req, res, data), DELAY && req.url.startsWith('/v1/messages') ? DELAY : 0));
+}).listen(PORT, () => console.log(`mock anthropic on ${PORT}`));
+
+function handle(req, res, data) {
+  {
     // ---- Google TTS 흉내 ----
     if (req.method === 'GET' && req.url.startsWith('/v1/voices')) {
       res.writeHead(200, { 'content-type': 'application/json' });
@@ -108,7 +114,7 @@ http.createServer((req, res) => {
     const body = JSON.parse(data || '{}');
     const ptxt = JSON.stringify(body.messages?.[0]?.content || '');
     const voiceRule = ptxt.includes('직접 다녀와서 경험한 것처럼') ? 'first' : ptxt.includes('전하는 말투로.') ? 'relay' : null;
-    fs.appendFileSync(LOG, `${JSON.stringify({ voiceRule, url: req.url, headers: { 'anthropic-beta': req.headers['anthropic-beta'], 'x-api-key': req.headers['x-api-key'] ? 'set' : null }, model: body.model, stream: body.stream, fallbacks: body.fallbacks, output_config: { effort: body.output_config?.effort, formatType: body.output_config?.format?.type }, contentTypes: (body.messages?.[0]?.content || []).map?.((c) => c.type) })}\n`);
+    fs.appendFileSync(LOG, `${JSON.stringify({ voiceRule, narrationVoice: ptxt.includes('AI가 쓴 대본'), url: req.url, headers: { 'anthropic-beta': req.headers['anthropic-beta'], 'x-api-key': req.headers['x-api-key'] ? 'set' : null }, model: body.model, stream: body.stream, fallbacks: body.fallbacks, output_config: { effort: body.output_config?.effort, formatType: body.output_config?.format?.type }, contentTypes: (body.messages?.[0]?.content || []).map?.((c) => c.type) })}\n`);
     // ---- 웹 검색 조사 흉내: 첫 요청은 검색 후 pause_turn, 이어서 보내면 최종 보고서 (+인용) ----
     if (body.tools?.some((t) => String(t.type).startsWith('web_search'))) {
       const first = body.messages.length === 1;
@@ -164,5 +170,5 @@ http.createServer((req, res) => {
     ev('message_delta', { delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 456 } });
     ev('message_stop', {});
     res.end();
-  });
-}).listen(PORT, () => console.log(`mock anthropic on ${PORT}`));
+  }
+}

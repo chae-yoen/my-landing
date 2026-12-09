@@ -2,6 +2,10 @@
 import crypto from 'node:crypto';
 
 const jobs = new Map();
+const endListeners = [];
+/** 작업이 끝날 때(완료·실패·취소) 불림 — 휴대폰 알림용 */
+export function onJobEnd(fn) { endListeners.push(fn); }
+function emitEnd(job) { for (const fn of endListeners) { try { fn(getJob(job.id)); } catch (e) { console.error('[job end]', e); } } }
 
 export function createJob(type, projectId, label) {
   const id = `job_${crypto.randomBytes(5).toString('hex')}`;
@@ -40,12 +44,14 @@ export function finishJob(job, result) {
   job.etaSec = 0;
   job.result = result;
   job.finishedAt = Date.now();
+  emitEnd(job);
 }
 
 export function failJob(job, err) {
   job.status = err?.cancelled || job.controller.signal.aborted ? 'cancelled' : 'error';
   job.error = job.status === 'cancelled' ? '사용자가 취소했어요' : (err?.message || String(err));
   job.finishedAt = Date.now();
+  emitEnd(job);
 }
 
 export function cancelJob(id) {

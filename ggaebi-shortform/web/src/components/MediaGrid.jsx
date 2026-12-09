@@ -22,15 +22,21 @@ export function flagBadges(m) {
 export async function uploadMedia(projectId, files, setProgress) {
   // 이 PC에서는 한 번에 바로, 휴대폰·인터넷 주소에서는 사진 줄이기 + 조각 동시 업로드 + 재시도
   if (!isRemoteView()) return upload(`/api/projects/${projectId}/media`, files, {}, (p) => setProgress?.(p));
+  return uploadChunked(projectId, files, uploadProgress(setProgress));
+}
+
+/** 업로드 진행 상황 → 화면 문구 */
+export function uploadProgress(setProgress) {
   const mb = (b) => (b / 1024 / 1024).toFixed(1);
-  return uploadChunked(projectId, files, (s) => {
+  return (s) => {
     if (s.phase === 'shrink') setProgress?.({ pct: 0, text: `사진 크기 줄이는 중 ${s.done + 1}/${s.total} (화질은 그대로)` });
     else if (s.phase === 'upload') {
       const pct = s.done / s.total;
       const eta = s.etaSec != null ? (s.etaSec > 90 ? ` · 약 ${Math.ceil(s.etaSec / 60)}분 남음` : ` · 약 ${Math.ceil(s.etaSec)}초 남음`) : '';
-      setProgress?.({ pct, text: `올리는 중 ${Math.round(pct * 100)}% (${mb(s.done)}/${mb(s.total)}MB${s.bytesPerSec ? ` · ${mb(s.bytesPerSec)}MB/s` : ''}${eta})${s.saved > 1e6 ? ` · 사진 줄여서 ${mb(s.saved)}MB 아낌` : ''}` });
-    } else if (s.phase === 'process') setProgress?.({ pct: 1, text: `PC에서 처리 중 ${s.done}/${s.total} (동영상은 변환에 시간이 조금 걸려요)` });
-  });
+      setProgress?.({ pct, text: `올리는 중 ${Math.round(pct * 100)}% (${mb(s.done)}/${mb(s.total)}MB${s.bytesPerSec ? ` · ${mb(s.bytesPerSec)}MB/s` : ''}${eta})${s.saved > 1e6 ? ` · 사진 줄여서 ${mb(s.saved)}MB 아낌` : ''}${s.background ? ' · 다른 앱 써도 계속 올라가요' : ''}` });
+    } else if (s.phase === 'upload-bg') setProgress?.({ pct: 1 - s.left / s.total, text: `올리는 중 (${s.total - s.left}/${s.total}개 완료) · 다른 앱 써도 계속 올라가요` });
+    else if (s.phase === 'process') setProgress?.({ pct: 1, text: `서버에서 처리 중 ${s.done}/${s.total} (동영상은 변환에 시간이 조금 걸려요)` });
+  };
 }
 
 /** 업로드 진행 표시 문구 (숫자 또는 {pct, text}) */

@@ -12,7 +12,7 @@ RUN npm run build
 ENV NODE_ENV=production \
     HOST=0.0.0.0 \
     GGAEBI_CLOUD=1 \
-    GGAEBI_DATA_DIR=/data \
-    GGAEBI_CPUS=2
+    GGAEBI_DATA_DIR=/data
+# 렌더링 CPU 수는 서버가 실제 할당량을 읽어서 자동으로 정해요 (GGAEBI_CPUS 변수로 직접 정할 수도 있어요)
 EXPOSE 8080
 CMD ["node", "server/index.js"]

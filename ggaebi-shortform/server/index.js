@@ -16,8 +16,10 @@ import {
 } from './lib/store.js';
 import { fetchNaverPost, fromPastedText, fromDocumentFile, fromPlaceResearch, BlogFetchError } from './lib/blog.js';
 import { ingestFile, computeQualityFlags, categorySetFor, kindOf } from './lib/media.js';
+import { prefetchBlog, scheduleMediaPrefetch, settlePrefetch } from './lib/prefetch.js';
+import { pushPublicKey, subscribePush, unsubscribePush, notifyProject } from './lib/push.js';
 import { analyzeBlogStep, analyzeMediaStep, planStep, renderStep, postsStep, verifyCaptionsStep, toneSamples, ensureNarrationAudio, buildNarrationScript, chooseMusicForProject, sceneFrameFile } from './lib/pipeline.js';
-import { runJob, getJob, cancelJob, jobsForProject, updateJob } from './lib/jobs.js';
+import { runJob, getJob, cancelJob, jobsForProject, updateJob, onJobEnd } from './lib/jobs.js';
 import { aiAvailable, aiOcrScreenshots, aiResearchPlace, placeSourceNote, aiRegenerateScene, estimateCost, recentUsage, MODEL_PRICES } from './lib/ai.js';
 import {
   ensureBuiltinLibrary, libraryStatus, allTracks, getTrack, addUserTrack, updateUserTrack, deleteUserTrack, deleteGeneratedTrack, listSfx, recommendTracks,
@@ -26,7 +28,7 @@ import { VIDEO_STYLES, SUBTITLE_STYLES, COLOR_PRESETS, MOODS, PLATFORMS, userSty
 import { TRANSITIONS, MOTIONS, FITS, SAFE_AREAS, CAPTION_IN, CAPTION_OUT, layoutScenes } from '../shared/timeline.js';
 import { fontRegistry } from './lib/fonts.js';
 import { realignToMusic, reflowTimeline, buildTimeline, fitTimelineToNarration } from './lib/planner.js';
-import { renderStill, blurFillCanvas, VARIANTS } from './lib/render.js';
+import { renderStill, blurFillCanvas, VARIANTS, prewarmClips, RENDER_CPUS } from './lib/render.js';
 import { buildCapcutPackage } from './lib/exporter.js';
 import { buildSrt, buildAss } from './lib/subtitles.js';
 import { VOICE_STYLES, listAvailableVoices, synthesize, ttsAvailable, estimateTtsCost, generateNarration, voiceSample } from './lib/tts.js';
@@ -39,7 +41,7 @@ import { OUTRO_PALETTES } from '../shared/cover.js';
 import { captionForScene } from '../shared/timeline.js';
 import {
   accessMiddleware, isRemote, roleOf, passwordSet, checkPassword, setPassword, login, logout, listSessions, revokeSession,
-  createInvite, listInvites, deleteInvite, acceptInvite, createShare, listShares, getShare, deleteShare, loginPage, sharePage, pageShell,
+  createInvite, listInvites, deleteInvite, acceptInvite, createShare, listShares, getShare, deleteShare, loginPage, sharePage, pageShell, welcomePage,
 } from './lib/access.js';
 import { tunnelStatus, startTunnel, stopTunnel, installCloudflared, resumeTunnel, setTunnelMode, ackUrlChange } from './lib/tunnel.js';
 import { launcherSupport, autoLaunchOn, setAutoLaunch, createShortcuts, shortcutExists } from './lib/launcher.js';
@@ -78,9 +80,11 @@ app.post('/api/auth/login', wrap(async (req, res) => {
 app.post('/api/auth/logout', (req, res) => { logout(req, res); res.json({ ok: true }); });
 const CLOUD = process.env.GGAEBI_CLOUD === '1'; // 클라우드 서버에서 실행 중 (PC 전용 기능 숨김)
 app.get('/api/auth/me', (req, res) => res.json({ role: roleOf(req), remote: isRemote(req), passwordSet: passwordSet(), cloud: CLOUD }));
+app.get('/welcome', (req, res) => res.type('html').send(welcomePage(String(req.query.for || '').slice(0, 40))));
 app.get('/i/:token', (req, res) => {
   if (!passwordSet()) return res.status(403).type('html').send(pageShell('초대 링크', '<div class="card"><h1>원격 접속이 꺼져 있어요</h1></div>'));
-  if (acceptInvite(req, res, req.params.token)) return res.redirect(302, '/');
+  const inv = acceptInvite(req, res, req.params.token);
+  if (inv) return res.redirect(302, `/welcome?for=${encodeURIComponent(inv.label || '')}`);
   res.status(404).type('html').send(pageShell('초대 링크', '<div class="card"><div class="logo">🔒</div><h1>만료되었거나 취소된 초대 링크예요</h1><p>초대해 준 사람에게 새 링크를 받아 주세요.</p></div>'));
 });
 function shareTarget(token, count) {
@@ -427,6 +431,8 @@ function setBlogRaw(p, raw, source) {
   p.blog = null;
   p.steps.blog = null;
   if (!p.title) p.title = raw.title || '';
+  // 사진을 올리는 동안 가게 정보 분석을 미리 해 둠 (저장이 끝난 뒤 시작)
+  queueMicrotask(() => prefetchBlog(p.id));
 }
 
 app.post('/api/projects/:id/blog/url', wrap(async (req, res) => {
@@ -564,6 +570,7 @@ app.post('/api/projects/:id/media', upload.array('files', 300), wrap(async (req,
     computeQualityFlags(p.media);
     if (p.steps.media) p.steps.media = null;
   });
+  if (results.length) scheduleMediaPrefetch(id);
   res.json({ project: p, added: results.map((m) => m.id), errors });
 }));
 
@@ -586,8 +593,21 @@ async function withIngestSlot(fn) {
   try { return await fn(); } finally { ingesting--; ingestWait.shift()?.(); }
 }
 
+// 올릴 예정인 파일: 휴대폰이 사진을 줄이는 중이라 아직 업로드를 시작 못 했어도 서버가 '더 올 게 있다'는 걸 알게
+// (그래야 [영상 만들기]를 먼저 눌렀을 때 사진이 다 올라올 때까지 기다림)
+const expected = new Map(); // projectId → Map(expectId → 등록 시각)
+app.post('/api/projects/:id/upload/expect', wrap(async (req, res) => {
+  loadProject(req.params.id);
+  const m = expected.get(req.params.id) || new Map();
+  for (const e of [].concat(req.body?.ids || []).slice(0, 500)) m.set(String(e).slice(0, 64), Date.now());
+  for (const e of [].concat(req.body?.cancel || [])) m.delete(String(e));
+  expected.set(req.params.id, m);
+  res.json({ ok: true, expected: m.size });
+}));
+
 app.post('/api/projects/:id/upload/init', wrap(async (req, res) => {
   loadProject(req.params.id);
+  if (req.body?.expectId) expected.get(req.params.id)?.delete(String(req.body.expectId));
   const size = Number(req.body?.size) || 0;
   if (!size || size > MAX_UPLOAD) throw Object.assign(new Error('파일 크기를 확인해 주세요 (최대 4GB)'), { status: 400 });
   const name = String(req.body?.name || 'file').replace(/[\\/:*?"<>|]/g, '_').slice(0, 120);
@@ -596,25 +616,21 @@ app.post('/api/projects/:id/upload/init', wrap(async (req, res) => {
   fs.writeFileSync(path.join(CHUNK_DIR, uploadId, 'meta.json'), JSON.stringify({ projectId: req.params.id, name, size, chunks: Math.ceil(size / CHUNK_SIZE) }));
   res.json({ uploadId, chunkSize: CHUNK_SIZE, chunks: Math.ceil(size / CHUNK_SIZE) });
 }));
-app.put('/api/projects/:id/upload/:uid/:index', express.raw({ type: '*/*', limit: CHUNK_SIZE + 1024 }), wrap(async (req, res) => {
-  const dir = path.join(CHUNK_DIR, String(req.params.uid).replace(/[^\w]/g, ''));
-  const meta = JSON.parse(fs.readFileSync(path.join(dir, 'meta.json'), 'utf8'));
-  const i = Number(req.params.index);
-  if (meta.projectId !== req.params.id || !(i >= 0 && i < meta.chunks)) throw Object.assign(new Error('잘못된 조각'), { status: 400 });
-  const expect = i === meta.chunks - 1 ? meta.size - i * CHUNK_SIZE : CHUNK_SIZE;
-  if (!Buffer.isBuffer(req.body) || req.body.length !== expect) throw Object.assign(new Error(`조각 크기가 달라요 (${req.body?.length}/${expect})`), { status: 400 });
-  fs.writeFileSync(path.join(dir, `${i}.part`), req.body);
-  res.json({ ok: true });
-}));
-app.post('/api/projects/:id/upload/:uid/finish', wrap(async (req, res) => {
-  const uid = String(req.params.uid).replace(/[^\w]/g, '');
-  const dir = path.join(CHUNK_DIR, uid);
-  const meta = JSON.parse(fs.readFileSync(path.join(dir, 'meta.json'), 'utf8'));
+// 다 올라온 파일 → 합쳐서 처리하는 작업 (uploadId당 한 번만). 마지막 조각이 오면 서버가 알아서 시작해요
+// (휴대폰이 다른 앱으로 넘어가서 '마무리' 요청을 못 보내도 처리되게)
+const finishing = new Map(); // uploadId → { jobId, projectId, at }
+const cleanUid = (u) => String(u).replace(/[^\w]/g, '');
+function chunkMissing(dir, meta) {
   const missing = [];
   for (let i = 0; i < meta.chunks; i++) if (!fs.existsSync(path.join(dir, `${i}.part`))) missing.push(i);
-  if (missing.length) return res.status(409).json({ error: '아직 안 올라간 조각이 있어요', missing });
+  return missing;
+}
+function startFinish(projectId, uid, meta) {
+  const had = finishing.get(uid);
+  if (had) return getJob(had.jobId);
+  const dir = path.join(CHUNK_DIR, uid);
   // 큰 동영상은 변환에 시간이 걸려서(인터넷 주소는 100초 넘게 기다리면 끊김) 백그라운드 작업으로
-  const job = runJob('upload', req.params.id, `파일 처리: ${meta.name}`, async (job) => {
+  const job = runJob('upload', projectId, `파일 처리: ${meta.name}`, async (job) => {
     const ext = path.extname(meta.name);
     const whole = path.join(TMP, `${uid}${ext}`);
     const out = fs.openSync(whole, 'w');
@@ -625,17 +641,74 @@ app.post('/api/projects/:id/upload/:uid/finish', wrap(async (req, res) => {
     if (fs.statSync(whole).size !== meta.size) throw new Error('파일이 덜 올라왔어요. 다시 올려 주세요.');
     updateJob(job, 0.2, '사진·동영상 변환 중');
     try {
-      const m = await withIngestSlot(() => ingestFile(whole, meta.name, projectDir(req.params.id)));
-      const p = await withProject(req.params.id, (p) => {
+      const m = await withIngestSlot(() => ingestFile(whole, meta.name, projectDir(projectId)));
+      const p = await withProject(projectId, (p) => {
         m.order = p.media.length;
         p.media.push(m);
         computeQualityFlags(p.media);
         if (p.steps.media) p.steps.media = null;
       });
+      scheduleMediaPrefetch(projectId);
       return { added: [m.id], mediaCount: p.media.length };
     } finally { fs.rm(whole, { force: true }, () => {}); }
   });
-  res.json(job);
+  finishing.set(uid, { jobId: job.id, projectId, at: Date.now() });
+  // 오래된 기록 정리
+  for (const [k, v] of finishing) if (Date.now() - v.at > 6 * 3600e3) finishing.delete(k);
+  return job;
+}
+
+/** 아직 다 안 올라왔거나 처리 중인 파일 수 (최근 15분 안에 조각이 온 것만 — 중간에 포기한 업로드는 무시) */
+function pendingUploads(projectId) {
+  let n = 0;
+  for (const d of fs.readdirSync(CHUNK_DIR)) {
+    if (finishing.has(d)) continue;
+    try {
+      const dir = path.join(CHUNK_DIR, d);
+      const meta = JSON.parse(fs.readFileSync(path.join(dir, 'meta.json'), 'utf8'));
+      if (meta.projectId !== projectId) continue;
+      const last = Math.max(...fs.readdirSync(dir).map((f) => fs.statSync(path.join(dir, f)).mtimeMs));
+      if (Date.now() - last < 15 * 60e3) n++;
+    } catch { /* */ }
+  }
+  for (const v of finishing.values()) if (v.projectId === projectId && getJob(v.jobId)?.status === 'running') n++;
+  const ex = expected.get(projectId);
+  if (ex) for (const [k, at] of ex) { if (Date.now() - at < 15 * 60e3) n++; else ex.delete(k); }
+  return n;
+}
+
+app.put('/api/projects/:id/upload/:uid/:index', express.raw({ type: '*/*', limit: CHUNK_SIZE + 1024 }), wrap(async (req, res) => {
+  const uid = cleanUid(req.params.uid);
+  const dir = path.join(CHUNK_DIR, uid);
+  if (!fs.existsSync(dir) && finishing.has(uid)) return res.json({ ok: true, jobId: finishing.get(uid).jobId }); // 이미 다 받아서 처리 중 (다시 보낸 조각)
+  const meta = JSON.parse(fs.readFileSync(path.join(dir, 'meta.json'), 'utf8'));
+  const i = Number(req.params.index);
+  if (meta.projectId !== req.params.id || !(i >= 0 && i < meta.chunks)) throw Object.assign(new Error('잘못된 조각'), { status: 400 });
+  const expect = i === meta.chunks - 1 ? meta.size - i * CHUNK_SIZE : CHUNK_SIZE;
+  if (!Buffer.isBuffer(req.body) || req.body.length !== expect) throw Object.assign(new Error(`조각 크기가 달라요 (${req.body?.length}/${expect})`), { status: 400 });
+  fs.writeFileSync(path.join(dir, `${i}.part`), req.body);
+  const job = chunkMissing(dir, meta).length ? null : startFinish(req.params.id, uid, meta);
+  res.json({ ok: true, jobId: job?.id || null });
+}));
+/** 이어 올리기용: 서버가 받은 조각 목록 */
+app.get('/api/projects/:id/upload/:uid', wrap(async (req, res) => {
+  const uid = cleanUid(req.params.uid);
+  const f = finishing.get(uid);
+  if (f) return res.json({ done: true, jobId: f.jobId, job: getJob(f.jobId) });
+  const dir = path.join(CHUNK_DIR, uid);
+  if (!fs.existsSync(dir)) return res.status(404).json({ error: '업로드 기록이 없어요. 다시 올려 주세요.', code: 'UPLOAD_GONE' });
+  const meta = JSON.parse(fs.readFileSync(path.join(dir, 'meta.json'), 'utf8'));
+  const missing = chunkMissing(dir, meta);
+  res.json({ done: false, chunks: meta.chunks, missing });
+}));
+app.post('/api/projects/:id/upload/:uid/finish', wrap(async (req, res) => {
+  const uid = cleanUid(req.params.uid);
+  if (finishing.has(uid)) return res.json(getJob(finishing.get(uid).jobId));
+  const dir = path.join(CHUNK_DIR, uid);
+  const meta = JSON.parse(fs.readFileSync(path.join(dir, 'meta.json'), 'utf8'));
+  const missing = chunkMissing(dir, meta);
+  if (missing.length) return res.status(409).json({ error: '아직 안 올라간 조각이 있어요', missing });
+  res.json(startFinish(req.params.id, uid, meta));
 }));
 
 app.patch('/api/projects/:id/media/:mid', wrap(async (req, res) => {
@@ -679,7 +752,8 @@ app.post('/api/projects/:id/media/reorder', wrap(async (req, res) => {
 app.post('/api/projects/:id/analyze/media', wrap(async (req, res) => {
   const job = runJob('media', req.params.id, '사진·영상 분석', async (job, signal) => {
     updateJob(job, 0.1, aiAvailable() && getSettings().allowPhotoUpload ? 'Claude가 사진을 보는 중' : '사진 품질 분석 중');
-    await withProject(req.params.id, (p) => analyzeMediaStep(p, { signal }));
+    await settlePrefetch(req.params.id);
+    await withProject(req.params.id, (p) => analyzeMediaStep(p, { signal, force: !!req.body?.force }));
   });
   res.json(job);
 }));
@@ -702,6 +776,7 @@ app.get('/api/projects/:id/estimate', wrap(async (req, res) => {
 app.post('/api/projects/:id/plan', wrap(async (req, res) => {
   const job = runJob('plan', req.params.id, '영상 기획', async (job) => {
     updateJob(job, 0.15, aiAvailable() ? 'Claude가 스토리보드를 짜는 중' : '규칙 기반 스토리보드 구성 중');
+    await settlePrefetch(req.params.id);
     await withProject(req.params.id, async (p) => {
       if (!p.blog) await analyzeBlogStep(p);
       if (!p.steps.media) await analyzeMediaStep(p);
@@ -996,15 +1071,51 @@ app.post('/api/projects/:id/i2v', wrap(async (req, res) => {
   res.json(job);
 }));
 
+// ---- 휴대폰 알림 (영상 완성되면 앱을 닫아 둬도 알림) ----
+app.get('/api/push/key', (req, res) => res.json({ publicKey: pushPublicKey() }));
+app.post('/api/push/subscribe', wrap(async (req, res) => {
+  const pid = req.body?.projectId ? String(req.body.projectId) : null;
+  if (pid) loadProject(pid);
+  const proto = req.headers['x-forwarded-proto'] || req.protocol;
+  res.json(subscribePush(req.body?.subscription, pid, `${proto}://${req.headers.host}`));
+}));
+app.post('/api/push/unsubscribe', (req, res) => { unsubscribePush(String(req.body?.endpoint || '')); res.json({ ok: true }); });
+onJobEnd((j) => {
+  if (!['oneclick', 'render'].includes(j.type)) return;
+  let title = '깨비 숏폼';
+  try { title = loadProject(j.projectId).title || title; } catch { /* 삭제된 프로젝트 */ }
+  const p = `#/p/${j.projectId}`;
+  const msg = j.status === 'done'
+    ? (j.result?.needsReview ? { body: '기획 끝! 후킹 문구랑 썸네일을 골라 주세요 ⭐', url: `/${p}/pick` } : { body: '영상이 완성됐어요! 🎉 눌러서 확인해 보세요', url: `/${p}/result` })
+    : j.status === 'cancelled' ? null : { body: `영상 만들기가 멈췄어요: ${String(j.error || '').slice(0, 80)}`, url: `/${p}` };
+  if (msg) notifyProject(j.projectId, { title: `🎬 ${title}`, ...msg, tag: `gg-${j.projectId}` }).catch(() => {});
+});
+
 // ---- 원클릭 자동 제작 ----
 app.post('/api/projects/:id/oneclick', wrap(async (req, res) => {
   const id = req.params.id;
   const p0 = loadProject(id);
   if (!p0.blogRaw) throw new Error('가게 정보가 없어요. 블로그 URL을 넣거나 가게 이름으로 찾아 주세요.');
-  if (!p0.media.length) throw new Error('사진 또는 동영상을 1개 이상 올려 주세요.');
+  const waitUploads = !!req.body?.waitUploads;
+  if (!p0.media.length && !waitUploads) throw new Error('사진 또는 동영상을 1개 이상 올려 주세요.');
+  const running = jobsForProject(id).find((j) => j.type === 'oneclick' && j.status === 'running');
+  if (running) return res.json(running); // 이미 만드는 중 (다시 눌렀거나 앱을 다시 열었을 때)
   const job = runJob('oneclick', id, '원클릭 자동 제작', async (job, signal) => {
     const check = () => { if (signal.aborted) throw Object.assign(new Error('취소'), { cancelled: true }); };
-    updateJob(job, 0.03, '1/6 블로그 분석');
+    // 휴대폰에서 사진이 아직 올라가는 중이면 다 올라올 때까지 기다렸다가 이어서 (그동안 다른 앱을 써도 돼요)
+    for (let idle = 0, last = -1, waited = 0; waitUploads; waited += 2) {
+      const n = pendingUploads(id);
+      // 휴대폰이 사진을 줄이는 중이라 아직 업로드가 시작 안 됐을 수 있어서 처음 1분 30초는 기다려 줌
+      if (!n && (loadProject(id).media.length || waited > 90)) break;
+      if (n !== last) { idle = 0; last = n; } else idle += 2;
+      if (idle > 20 * 60) throw new Error('사진 업로드가 20분 동안 멈춰 있어서 영상 만들기를 멈췄어요. 앱을 다시 열면 이어서 올라가요.');
+      updateJob(job, 0.01, n ? `0/6 사진·영상 올라오는 중 (${n}개 남음)` : "0/6 사진·영상 올라오길 기다리는 중");
+      await new Promise((r) => setTimeout(r, 2000));
+      check();
+    }
+    if (!loadProject(id).media.length) throw new Error('사진 또는 동영상을 1개 이상 올려 주세요.');
+    updateJob(job, 0.03, '1/6 가게 정보 분석');
+    await settlePrefetch(id); // 미리 분석 중이면 그걸 기다림 (같은 분석을 두 번 하지 않게)
     await withProject(id, async (p) => { p.status = 'analyzing'; if (!p.blog) await analyzeBlogStep(p); });
     check();
     updateJob(job, 0.1, '2/6 사진·영상 분석');
@@ -1020,17 +1131,24 @@ app.post('/api/projects/:id/oneclick', wrap(async (req, res) => {
     check();
     if (req.body?.reviewBeforeRender) {
       // 렌더링 전에 사용자가 후킹 문구·썸네일(커버)을 직접 고르도록 여기서 멈춤
-      await withProject(id, (p) => { p.status = 'review'; addLog(p, '기획 완료 — 후킹 문구·썸네일 선택 대기'); });
+      const pr = await withProject(id, (p) => { p.status = 'review'; addLog(p, '기획 완료 — 후킹 문구·썸네일 선택 대기'); });
+      // 고르는 동안 장면 클립을 미리 렌더링 → [렌더링]을 누르면 합성만 하면 돼서 금방 끝남
+      prewarmClips(pr, pr.timeline);
       return { needsReview: true };
     }
     updateJob(job, 0.28, '5/6 영상 렌더링');
     await withProject(id, (p) => { p.status = 'rendering'; });
     const p2 = loadProject(id);
+    // 게시글(캡션·해시태그)은 렌더링과 동시에 써 둠 (렌더링 끝나고 따로 기다리지 않게)
+    const postsTmp = loadProject(id);
+    const postsRun = postsStep(postsTmp).then(() => null, (e) => e);
     const { rec } = await renderStep(p2, 'full', { signal, onProgress: (f, s) => updateJob(job, 0.28 + f * 0.65, `5/6 ${s}`) });
     updateJob(job, 0.95, '6/6 플랫폼별 게시글 작성');
+    const postsErr = await postsRun;
     await withProject(id, async (p) => {
       p.renders.unshift(rec);
-      try { await postsStep(p); } catch (e) { addLog(p, `게시글 생성 실패: ${e.message}`, 'warn'); }
+      if (postsErr) addLog(p, `게시글 생성 실패: ${postsErr.message}`, 'warn');
+      else { p.posts = postsTmp.posts; for (const l of (postsTmp.log || []).slice((p2.log || []).length)) addLog(p, l.message, l.level); }
       p.status = 'done';
       addLog(p, '원클릭 자동 제작 완료');
     });
@@ -1145,6 +1263,8 @@ app.get('/media/tts-samples/:file', (req, res) => sendSafe(path.join(DATA_DIR, '
 app.use('/fonts', express.static(FONTS_DIR, { maxAge: '7d' }));
 
 if (fs.existsSync(WEB_DIST)) {
+  // 서비스 워커(백그라운드 업로드·알림)는 늘 최신으로
+  app.get('/sw.js', (req, res) => res.set({ 'Cache-Control': 'no-cache', 'Service-Worker-Allowed': '/' }).sendFile(path.join(WEB_DIST, 'sw.js')));
   app.use(express.static(WEB_DIST));
   app.get(/^\/(?!api|files|media|fonts).*/, (req, res) => res.sendFile(path.join(WEB_DIST, 'index.html')));
 } else {
@@ -1157,6 +1277,7 @@ const server = app.listen(PORT, HOST, () => {
   const url = `http://localhost:${PORT}`;
   console.log('\n  🎬 깨비의 AI 숏폼 메이커가 실행 중이에요!');
   console.log(`  👉 브라우저에서 열기: ${url}\n`);
+  console.log(`  ⚙️  렌더링에 쓰는 CPU: ${RENDER_CPUS}개\n`);
   if (!FFMPEG) console.log('  ⚠️  FFmpeg를 찾지 못했어요. 영상 렌더링이 불가능해요. README를 확인해 주세요.\n');
   ensureBuiltinLibrary().then(() => console.log('  🎵 내장 배경음악 준비 완료')).catch((e) => console.error('  음악 생성 실패:', e.message));
   // 이미 돌고 있는 인터넷 연결(업데이트 전부터 켜져 있던 것)은 같은 주소로 이어받고, 없으면 자동으로 켜기
