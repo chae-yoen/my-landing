@@ -22,6 +22,10 @@ from .errors import BlockedByNaver, BrowserUnavailable
 _SELECTORS_FILE = Path(__file__).with_name("selectors.json")
 
 
+def _norm(s: str) -> str:
+    return re.sub(r"\s+", "", s or "")
+
+
 def load_selectors() -> dict:
     sel = json.loads(_SELECTORS_FILE.read_text(encoding="utf-8"))
     override = data_dir() / "selectors.json"
@@ -216,6 +220,61 @@ class NaverBrowser:
         p.goto(url, wait_until="domcontentloaded")
         p.bring_to_front()
         return p
+
+    def open_comment_draft(self, url: str, text: str):
+        """댓글 창을 새 탭으로 열고 입력칸에 댓글을 '미리 써 두기'만 한다.
+
+        [등록] 버튼은 절대 누르지 않는다. 사용자가 내용을 보고 직접 누른다.
+        반환: (page, filled) — 입력칸을 못 찾으면 filled=False (클립보드 붙여넣기로 안내)
+        """
+        if not self.alive:
+            self.start()
+        p = self.ctx.new_page()
+        p.goto(url, wait_until="domcontentloaded")
+        p.bring_to_front()
+        filled = False
+        try:
+            sel = ", ".join(self.sel["comment_input"])
+            p.wait_for_selector(sel, state="attached", timeout=15000)
+            box = p.locator(sel).first
+            box.scroll_into_view_if_needed(timeout=5000)
+            # 입력칸 위를 덮는 안내 문구가 있으면 그걸 눌러 입력칸을 활성화
+            for g in self.sel.get("comment_input_guide", []):
+                gl = p.locator(g).first
+                try:
+                    if gl.count() and gl.is_visible():
+                        gl.click(timeout=3000)
+                        p.wait_for_timeout(300)
+                        break
+                except Exception:
+                    pass
+            try:
+                box.click(timeout=4000)
+            except Exception:
+                # 안내 문구 등이 덮고 있어 클릭이 안 되면 입력칸에 직접 포커스만 준다
+                box.evaluate("e => e.focus()")
+            # 이전에 남아 있던 글자는 지우고 새로 입력
+            p.keyboard.press("Control+A")
+            p.keyboard.press("Meta+A")
+            p.keyboard.press("Backspace")
+            p.keyboard.insert_text(text)
+            # 입력 직후 페이지가 내용을 지우는 경우(로그인 풀림 등)도 있어 잠시 뒤 한 번 더 확인
+            p.wait_for_timeout(1200)
+            got = box.evaluate("e => (e.value !== undefined ? e.value : e.innerText) || ''")
+            filled = _norm(text)[:30] in _norm(got)
+            if not filled:
+                self.log("댓글 칸에 미리 써 두지 못했어요. 로그인 상태를 확인하고 붙여넣기(Ctrl+V)로 입력해 주세요.")
+            if filled:
+                # 사용자가 찾기 쉽도록 [등록] 버튼을 화면에 보이게 하고 강조만 한다(클릭하지 않음)
+                p.evaluate(
+                    """(sels) => { for (const s of sels) { const b = document.querySelector(s);
+                        if (b) { b.scrollIntoView({block: 'center'}); b.style.outline = '4px solid #ff4d4f';
+                                 b.style.outlineOffset = '2px'; return; } } }""",
+                    self.sel.get("comment_submit_button", []),
+                )
+        except Exception as e:
+            self.log(f"댓글 입력칸에 미리 써 두지 못했어요({type(e).__name__}). 붙여넣기(Ctrl+V)로 입력해 주세요.")
+        return p, filled
 
     def save_snapshot(self, page, name: str) -> Path | None:
         """구조 분석 실패 시 원인 확인용 HTML 저장(최근 20개만 보관)."""

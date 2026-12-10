@@ -1,30 +1,160 @@
 {
   "_설명": "네이버 화면 구조가 바뀌면 이 값을 고칩니다. 데이터 폴더에 같은 이름(selectors.json)의 파일을 두면 그 값이 우선 적용됩니다.",
-  "comment_item": ["li.u_cbox_comment", "div.u_cbox_comment_box"],
-  "comment_nick": [".u_cbox_nick", ".u_cbox_name_area .u_cbox_name", ".u_cbox_name"],
-  "comment_link": ["a.u_cbox_name", "a.u_cbox_thumb", ".u_cbox_info a[href*='blog.naver.com']", "a[href*='blog.naver.com']"],
-  "comment_text": [".u_cbox_contents", ".u_cbox_text_wrap"],
-  "comment_mine_class": ["u_cbox_type_mine", "u_cbox_comment_mine", "u_cbox_mine"],
-  "comment_delete_btn": [".u_cbox_btn_del", "a.u_cbox_btn_delete"],
-  "comment_deleted_class": ["u_cbox_type_delete", "u_cbox_type_deleted"],
-  "more_button": [".u_cbox_btn_more:not(.u_cbox_disabled)", "a.u_cbox_btn_more", ".u_cbox_paginate .u_cbox_btn_more"],
-  "next_page": [".u_cbox_paginate .u_cbox_next:not(.u_cbox_disabled)", "a.u_cbox_next"],
-  "comment_container": [".u_cbox", "#naverComment", "[id*='naverComment']", ".u_cbox_wrap"],
-  "comment_write_area": [".u_cbox_write_wrap", ".u_cbox_write_box", "textarea.u_cbox_text", ".u_cbox_inbox"],
-  "comment_disabled_texts": ["댓글을 사용하지 않", "댓글 작성이 제한", "댓글을 작성할 수 없", "댓글 기능을 사용하지", "작성 권한이 없", "댓글을 허용하지"],
-  "comment_empty_texts": ["등록된 댓글이 없", "첫 댓글을 남겨"],
-  "post_title": [".se-title-text", ".se_title .se_textarea", "h3.se_textarea", ".tit_h3", ".post_title", "meta[property='og:title']"],
-  "post_content": [".se-main-container", "#viewTypeSelector", ".post_ct", "#postViewArea", ".se_component_wrap"],
-  "post_remove": [
-    "script", "style", "noscript", "iframe", "button", "video",
-    ".se-documentTitle", ".se-title-text",
-    ".se-oglink", ".se-module-oglink", ".se-sticker", ".se-module-sticker", ".se-module-oembed",
-    ".post_tag", ".post-tag", ".wrap_tag", ".item_tag", ".se-hashtag", ".tag_area",
-    ".revenue_unit_wrap", "[class*='adsense']", "[class*='ssp-ad']", ".ad_area", "[id^='ad_']",
-    ".blog_profile", ".area_profile", ".post_footer", ".comment_area"
+  "comment_item": [
+    "li.u_cbox_comment",
+    "div.u_cbox_comment_box"
   ],
-  "notice_keywords": ["공지", "[notice]", "notice:"],
-  "unavailable_texts": ["비공개", "존재하지 않는", "삭제되었거나", "접근 권한이 없", "이웃공개", "서로이웃 공개", "볼 수 없는 게시글"],
-  "block_texts": ["자동입력 방지", "자동 입력 방지", "보안문자", "보안 문자", "비정상적인 접근", "비정상적인 요청", "일시적으로 제한", "접근이 제한되었", "로봇이 아닙니다", "보호조치"],
-  "block_url_parts": ["captcha", "nid.naver.com/login/ext", "deviceconfirm", "/sorry", "nid.naver.com/user2/help/idSafetyRelease"]
+  "comment_nick": [
+    ".u_cbox_nick",
+    ".u_cbox_name_area .u_cbox_name",
+    ".u_cbox_name"
+  ],
+  "comment_link": [
+    "a.u_cbox_name",
+    "a.u_cbox_thumb",
+    ".u_cbox_info a[href*='blog.naver.com']",
+    "a[href*='blog.naver.com']"
+  ],
+  "comment_text": [
+    ".u_cbox_contents",
+    ".u_cbox_text_wrap"
+  ],
+  "comment_mine_class": [
+    "u_cbox_type_mine",
+    "u_cbox_comment_mine",
+    "u_cbox_mine"
+  ],
+  "comment_delete_btn": [
+    ".u_cbox_btn_del",
+    "a.u_cbox_btn_delete"
+  ],
+  "comment_deleted_class": [
+    "u_cbox_type_delete",
+    "u_cbox_type_deleted"
+  ],
+  "more_button": [
+    ".u_cbox_btn_more:not(.u_cbox_disabled)",
+    "a.u_cbox_btn_more",
+    ".u_cbox_paginate .u_cbox_btn_more"
+  ],
+  "next_page": [
+    ".u_cbox_paginate .u_cbox_next:not(.u_cbox_disabled)",
+    "a.u_cbox_next"
+  ],
+  "comment_container": [
+    ".u_cbox",
+    "#naverComment",
+    "[id*='naverComment']",
+    ".u_cbox_wrap"
+  ],
+  "comment_write_area": [
+    ".u_cbox_write_wrap",
+    ".u_cbox_write_box",
+    "textarea.u_cbox_text",
+    ".u_cbox_inbox"
+  ],
+  "comment_disabled_texts": [
+    "댓글을 사용하지 않",
+    "댓글 작성이 제한",
+    "댓글을 작성할 수 없",
+    "댓글 기능을 사용하지",
+    "작성 권한이 없",
+    "댓글을 허용하지"
+  ],
+  "comment_empty_texts": [
+    "등록된 댓글이 없",
+    "첫 댓글을 남겨"
+  ],
+  "post_title": [
+    ".se-title-text",
+    ".se_title .se_textarea",
+    "h3.se_textarea",
+    ".tit_h3",
+    ".post_title",
+    "meta[property='og:title']"
+  ],
+  "post_content": [
+    ".se-main-container",
+    "#viewTypeSelector",
+    ".post_ct",
+    "#postViewArea",
+    ".se_component_wrap"
+  ],
+  "post_remove": [
+    "script",
+    "style",
+    "noscript",
+    "iframe",
+    "button",
+    "video",
+    ".se-documentTitle",
+    ".se-title-text",
+    ".se-oglink",
+    ".se-module-oglink",
+    ".se-sticker",
+    ".se-module-sticker",
+    ".se-module-oembed",
+    ".post_tag",
+    ".post-tag",
+    ".wrap_tag",
+    ".item_tag",
+    ".se-hashtag",
+    ".tag_area",
+    ".revenue_unit_wrap",
+    "[class*='adsense']",
+    "[class*='ssp-ad']",
+    ".ad_area",
+    "[id^='ad_']",
+    ".blog_profile",
+    ".area_profile",
+    ".post_footer",
+    ".comment_area"
+  ],
+  "notice_keywords": [
+    "공지",
+    "[notice]",
+    "notice:"
+  ],
+  "unavailable_texts": [
+    "비공개",
+    "존재하지 않는",
+    "삭제되었거나",
+    "접근 권한이 없",
+    "이웃공개",
+    "서로이웃 공개",
+    "볼 수 없는 게시글"
+  ],
+  "block_texts": [
+    "자동입력 방지",
+    "자동 입력 방지",
+    "보안문자",
+    "보안 문자",
+    "비정상적인 접근",
+    "비정상적인 요청",
+    "일시적으로 제한",
+    "접근이 제한되었",
+    "로봇이 아닙니다",
+    "보호조치"
+  ],
+  "block_url_parts": [
+    "captcha",
+    "nid.naver.com/login/ext",
+    "deviceconfirm",
+    "/sorry",
+    "nid.naver.com/user2/help/idSafetyRelease"
+  ],
+  "comment_input": [
+    "#naverComment__write_textarea",
+    "[contenteditable='true'].u_cbox_text",
+    ".u_cbox_inbox [contenteditable='true']",
+    "textarea.u_cbox_text",
+    ".u_cbox_inbox textarea"
+  ],
+  "comment_input_guide": [
+    ".u_cbox_write_box .u_cbox_guide",
+    ".u_cbox_guide"
+  ],
+  "comment_submit_button": [
+    ".u_cbox_btn_upload"
+  ]
 }

@@ -42,6 +42,7 @@ class EngineSignals(QObject):
     state_changed = Signal(str)  # idle / running / paused
     collect_done = Signal(int)
     verify_result = Signal(int, bool, str)
+    draft_opened = Signal(int, bool)  # (visit_id, 입력칸에 미리 써 두기 성공 여부)
     usage_changed = Signal()
     busy = Signal(str)  # 현재 하는 일 (빈 문자열이면 한가함)
 
@@ -73,6 +74,8 @@ class Engine(QThread):
         self._consecutive_errors = 0
         self._ai_errors = 0
         self._pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="ai")
+        # 댓글 '미리 써 두기' 후 사용자의 [등록] 클릭을 지켜보는 상태
+        self._watch: dict | None = None
 
     # ================= 외부(GUI)에서 호출 =================
     def submit(self, name: str, *args):
@@ -175,6 +178,8 @@ class Engine(QThread):
                 if self._waiting_login and time.time() - self._last_login_poll > 2.5:
                     self._last_login_poll = time.time()
                     self._poll_login()
+                if self._watch and time.time() - self._watch["last"] > 1.5:
+                    self._poll_draft()
                 if self.pipeline_on and not self.paused and time.time() >= self._next_step_at:
                     self._pipeline_step()
             except Exception as e:  # 루프는 절대 죽지 않게
@@ -258,6 +263,106 @@ class Engine(QThread):
     def _job_open(self, url: str):
         b = self._ensure_browser()
         b.open_for_user(url)
+
+    # ---------------- 댓글 미리 써 두기 + 등록 감지 ----------------
+    def _job_draft(self, visit_id: int):
+        """승인한 댓글을 이웃 글 댓글 입력칸에 미리 써 두고, 사용자가 [등록]을 누르는지 지켜본다.
+
+        프로그램은 [등록] 버튼을 누르지 않는다. 사용자가 직접 누르면 자동으로 확인해 완료 처리한다.
+        """
+        v = self.db.get_visit(visit_id)
+        if v is None or v.status != "approved" or not v.target_log_no:
+            return
+        self.sig.busy.emit("댓글 창을 여는 중…")
+        b = self._ensure_browser()
+        self._stop_watch()
+        page, filled = b.open_comment_draft(urls.comment_list_url(v.blog_id, v.target_log_no), v.comment_text or "")
+        w = {"visit_id": visit_id, "page": page, "created": False, "last": time.time(),
+             "started": time.time(), "checks": 0, "closed": False}
+
+        def on_response(resp):
+            try:
+                u = resp.url
+                if "commentBox" in u and "create" in u.lower() and resp.status == 200:
+                    w["created"] = True
+            except Exception:
+                pass
+
+        def on_close(_p=None):
+            w["closed"] = True
+
+        page.on("response", on_response)
+        page.on("close", on_close)
+        self._watch = w
+        if filled:
+            self._log(f"{v.nickname}님 글 댓글 칸에 미리 써 뒀어요. 내용 확인 후 브라우저에서 빨간 테두리 [등록]만 눌러 주세요!")
+        else:
+            self._log(f"{v.nickname}님 글 댓글 창을 열었어요. 댓글이 복사돼 있으니 붙여넣기(Ctrl+V) 후 [등록]을 눌러 주세요.")
+        self.sig.draft_opened.emit(visit_id, filled)
+
+    def _stop_watch(self):
+        # 이전에 지켜보던 댓글 창은 그대로 두고(사용자가 아직 쓰는 중일 수 있음) 지켜보기만 멈춘다
+        self._watch = None
+
+    def _poll_draft(self):
+        w = self._watch
+        w["last"] = time.time()
+        v = self.db.get_visit(w["visit_id"])
+        if v is None or v.status != "approved":  # 직접 확인/건너뛰기 등으로 이미 처리됨
+            self._watch = None
+            return
+        if time.time() - w["started"] > 20 * 60:
+            self._watch = None
+            self._log(f"{v.nickname}님 댓글 등록을 20분 동안 감지하지 못해서 지켜보기를 멈췄어요. 등록했다면 [🔍 등록 확인]을 눌러 주세요.")
+            return
+        posted = w["created"]
+        if not w["closed"]:
+            try:
+                # 이 호출이 브라우저 이벤트(등록 응답)도 함께 처리해 준다
+                posted = w["page"].evaluate(
+                    """(t) => { const n = s => (s || '').replace(/\\s+/g, '');
+                        const box = document.querySelector('#naverComment__write_textarea, .u_cbox_text');
+                        const empty = box ? n(box.value !== undefined ? box.value : box.innerText) === '' : false;
+                        const listed = Array.from(document.querySelectorAll('.u_cbox_contents'))
+                          .some(e => n(e.innerText).includes(n(t).slice(0, 25)));
+                        return empty && listed; }""",
+                    v.comment_text or "",
+                ) or w["created"]
+            except Exception:
+                posted = w["created"]
+        if w["closed"] and not posted:
+            self._watch = None
+            self._log(f"{v.nickname}님 댓글 창이 닫혔어요. 등록했다면 [🔍 등록 확인]을 눌러 주세요.")
+            return
+        if not posted:
+            return
+        # 등록 신호를 받았으면 실제로 댓글 목록에 내 댓글이 있는지 다시 읽어서 확인
+        w["checks"] += 1
+        try:
+            ok = self._job_verify(v.id, auto=True)
+        except BlockedByNaver as e:
+            self._watch = None
+            self._pause_with_alert("네이버 보안 확인 감지", f"{e}\n\n프로그램은 보안 확인을 우회하지 않아요. 브라우저 창에서 직접 처리해 주세요.")
+            return
+        except Exception as e:
+            log.error("auto verify failed: %s", traceback.format_exc())
+            self._watch = None
+            self._log(f"{v.nickname}님 등록 자동 확인 중 문제가 생겼어요({e}). [🔍 등록 확인]을 눌러 주세요.")
+            return
+        finally:
+            self.sig.busy.emit("")
+        if ok:
+            self._watch = None
+            try:
+                if not w["closed"]:
+                    w["page"].close()
+            except Exception:
+                pass
+        elif w["checks"] >= 4:
+            self._watch = None
+            self._log(f"{v.nickname}님 댓글 등록 신호는 받았는데 목록에서 아직 못 찾았어요. 잠시 뒤 [🔍 등록 확인]을 눌러 주세요.")
+        else:
+            w["last"] = time.time() + 2  # 조금 기다렸다가 다시 확인
 
     # ---------------- 댓글 작성자 수집 ----------------
     def _job_collect(self, url: str):
@@ -427,11 +532,11 @@ class Engine(QThread):
         return None
 
     # ---------------- 등록 확인 ----------------
-    def _job_verify(self, visit_id: int):
+    def _job_verify(self, visit_id: int, auto: bool = False) -> bool:
         s = self.store.get()
         v = self.db.get_visit(visit_id)
-        if v is None or not v.target_log_no:
-            return
+        if v is None or not v.target_log_no or v.status != "approved":
+            return False
         self.sig.busy.emit("댓글 등록 여부 확인 중…")
         b = self._ensure_browser()
         cpage = CommentReader(b).read(v.blog_id, v.target_log_no, s.max_comment_pages)
@@ -443,10 +548,13 @@ class Engine(QThread):
             )
             self._log(f"✅ {v.nickname}님 글에 내 댓글이 등록된 것을 확인했어요. 답방 완료!")
             self.sig.verify_result.emit(visit_id, True, "등록 확인 완료")
-        else:
+            if self._watch and self._watch["visit_id"] == visit_id and not auto:
+                self._watch = None
+        elif not auto:
             self.sig.verify_result.emit(
                 visit_id, False,
                 "아직 내 댓글을 찾지 못했어요. 브라우저에서 댓글 [등록] 버튼을 눌렀는지 확인한 뒤 다시 확인해 주세요.",
             )
         self.sig.visit_changed.emit(visit_id)
         self.sig.run_changed.emit(v.run_id)
+        return bool(mine)

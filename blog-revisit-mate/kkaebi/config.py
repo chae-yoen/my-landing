@@ -98,6 +98,7 @@ class Settings:
     min_comment_interval_sec: int = 40  # 댓글 승인 사이 최소 간격
     max_consecutive_errors: int = 3  # 연속 오류 시 자동 일시정지
     max_comment_pages: int = 15  # 댓글 '더보기'/페이지 최대 확인 횟수
+    max_post_age_days: int = 30  # 최신 글이 이보다 오래됐으면 답방 대상에서 제외 (0 = 제한 없음)
 
     # --- 모드 ---
     test_mode: bool = False  # 실제 등록 없이 기록만 남김

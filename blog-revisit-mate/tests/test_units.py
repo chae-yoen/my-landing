@@ -144,3 +144,18 @@ def test_real_cbox_json_shape():
     assert cs[1].deleted
     dom = [Comment("초코인", "uncleeshop", "반갑습니다\n새이웃&선물", source="dom")]
     assert len(merge_comments(cs, dom)) == 2
+
+
+def test_post_age_from_rss():
+    from datetime import datetime, timezone
+    from kkaebi.naver.posts import parse_rss, post_age_days
+
+    xml = ("<?xml version='1.0' encoding='UTF-8'?><rss version='2.0'><channel>"
+           "<item><title>a</title><link>https://blog.naver.com/abc123/224500000001?fromRss=true</link>"
+           "<pubDate>Tue, 01 Dec 2026 19:59:52 +0900</pubDate></item>"
+           "<item><title>b</title><link>https://blog.naver.com/abc123/224500000000</link></item>"
+           "</channel></rss>")
+    refs = parse_rss(xml, "abc123")
+    now = datetime(2026, 12, 11, 10, 59, 52, tzinfo=timezone.utc)
+    assert round(post_age_days(refs[0], now)) == 10
+    assert post_age_days(refs[1], now) is None  # 날짜를 모르면 제외하지 않음

@@ -682,10 +682,12 @@ class MainWindow(QMainWindow):
         elif v.status == "review":
             g = ("📝 마음에 드는 후보를 고르고 필요하면 직접 고친 뒤 [승인하고 등록하러 가기]를 눌러 주세요.\n"
                  + ("테스트 모드라 승인해도 실제 등록하지 않고 기록만 남겨요." if mode == MODE_TEST else
-                    "승인하면 댓글이 복사되고 브라우저에 댓글 창이 열려요. 붙여넣기(Ctrl+V) 후 직접 [등록]을 눌러 주세요."))
+                    "승인하면 브라우저 댓글 창이 열리고 입력칸에 댓글이 미리 써져요. 확인 후 [등록]만 직접 눌러 주세요."))
         elif v.status == "approved":
-            g = ("1) 브라우저 댓글 창에 붙여넣기(Ctrl+V 또는 ⌘+V)\n2) 내용을 확인하고 직접 [등록] 클릭\n"
-                 "3) 여기로 돌아와 [🔍 등록 확인] → 실제로 등록된 게 확인되면 답방 완료로 기록돼요.")
+            g = ("1) 브라우저 댓글 칸에 미리 써 둔 내용을 확인하고 (비어 있으면 Ctrl+V / ⌘+V 로 붙여넣기)\n"
+                 "2) 빨간 테두리 [등록] 버튼을 직접 클릭\n"
+                 "3) 등록되면 자동으로 확인해서 답방 완료로 기록하고 다음 이웃으로 넘어가요. "
+                 "(자동 확인이 안 되면 [🔍 등록 확인])")
         elif v.status == "done":
             g = "🎉 답방 완료! 다음 '검토 대기' 이웃으로 넘어가 볼까요?"
         elif v.status == "pending":
@@ -831,17 +833,19 @@ class MainWindow(QMainWindow):
             return
         self.db.update_visit(v.id, status="approved", comment_text=text, approved_at=now())
         QGuiApplication.clipboard().setText(text)
-        self.engine.submit("open", urls.comment_list_url(v.blog_id, v.target_log_no))
-        self._append_log(f"{v.nickname}님 댓글을 승인하고 복사했어요. 브라우저 댓글 창에 붙여넣고 직접 [등록]을 눌러 주세요.")
+        self.engine.submit("draft", v.id)
+        self._append_log(f"{v.nickname}님 댓글을 승인했어요. 브라우저 댓글 칸에 미리 써 둘게요(복사도 해 뒀어요).")
         self._shown_sig = None
         self._refresh_run()
         if not self._guide_shown:
             self._guide_shown = True
             QMessageBox.information(
-                self, "직접 등록 안내",
-                "댓글이 클립보드에 복사됐고, 브라우저에 댓글 창을 열었어요.\n\n"
-                "1) 댓글 입력칸에 붙여넣기 (Ctrl+V / ⌘+V)\n2) 내용 확인 후 직접 [등록] 클릭\n3) 이 창으로 돌아와 [🔍 등록 확인] 클릭\n\n"
-                "※ 네이버 정책상 프로그램이 댓글을 대신 등록하지 않아요.",
+                self, "등록 안내",
+                "브라우저에 이웃 글의 댓글 창을 열고, 입력칸에 댓글을 미리 써 둘게요.\n\n"
+                "1) 브라우저에서 내용을 한 번 확인하고\n2) 빨간 테두리가 있는 [등록] 버튼을 직접 눌러 주세요.\n\n"
+                "등록되면 프로그램이 알아서 확인하고 '답방 완료'로 기록한 뒤 다음 이웃으로 넘어가요.\n"
+                "(입력칸에 안 써져 있으면 붙여넣기 Ctrl+V / ⌘+V 를 해 주세요)\n\n"
+                "※ 네이버 정책상 [등록] 버튼은 프로그램이 대신 누르지 않아요.",
             )
 
     def _verify(self):

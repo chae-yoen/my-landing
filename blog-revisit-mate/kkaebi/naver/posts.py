@@ -10,6 +10,8 @@ from __future__ import annotations
 import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 
 from . import urls
 from .errors import BlockedByNaver, SkipVisit
@@ -21,6 +23,30 @@ class PostRef:
     log_no: str
     title: str = ""
     category: str = ""
+    published: datetime | None = None  # 알 수 있을 때만 (RSS pubDate 등)
+
+
+def _parse_date(v) -> datetime | None:
+    """RSS pubDate 문자열 또는 epoch(초/밀리초) 숫자를 시간대 있는 datetime 으로."""
+    if v in (None, ""):
+        return None
+    try:
+        if isinstance(v, (int, float)) or (isinstance(v, str) and v.isdigit()):
+            n = float(v)
+            if n > 1e12:
+                n /= 1000.0
+            return datetime.fromtimestamp(n, tz=timezone.utc)
+        d = parsedate_to_datetime(str(v).strip())
+        return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+    except Exception:
+        return None
+
+
+def post_age_days(ref: PostRef, now: datetime | None = None) -> float | None:
+    if ref.published is None:
+        return None
+    now = now or datetime.now(timezone.utc)
+    return (now - ref.published).total_seconds() / 86400.0
 
 
 @dataclass
@@ -47,7 +73,10 @@ def parse_rss(xml_text: str, blog_id: str) -> list[PostRef]:
         if not parsed:
             continue
         bid, log_no = parsed
-        out.append(PostRef(bid, log_no, (item.findtext("title") or "").strip(), (item.findtext("category") or "").strip()))
+        out.append(PostRef(
+            bid, log_no, (item.findtext("title") or "").strip(), (item.findtext("category") or "").strip(),
+            _parse_date(item.findtext("pubDate")),
+        ))
     return out
 
 
@@ -60,7 +89,10 @@ def parse_post_list_json(data, blog_id: str) -> list[PostRef]:
             if ln and re.match(r"^\d{6,}$", str(ln)):
                 if not (o.get("notice") or o.get("isNotice") or o.get("noticePost")):
                     title = o.get("titleWithInspectMessage") or o.get("title") or ""
-                    out.append(PostRef(blog_id, str(ln), re.sub(r"<[^>]+>", "", str(title)).strip(), str(o.get("categoryName") or "")))
+                    out.append(PostRef(
+                        blog_id, str(ln), re.sub(r"<[^>]+>", "", str(title)).strip(), str(o.get("categoryName") or ""),
+                        _parse_date(o.get("addDate") or o.get("addDateTime")),
+                    ))
                 return
             for v in o.values():
                 walk(v)
@@ -182,7 +214,7 @@ class PostReader:
             raise
         except Exception:
             pass
-        raise SkipVisit("공개된 게시글을 찾지 못했어요(비공개 블로그이거나 글이 없음)")
+        raise SkipVisit("게시글이 없어서 답방 대상에서 제외했어요(글이 없거나 비공개 블로그)")
 
     # ---------------- 본문 ----------------
     def read_post(self, ref: PostRef) -> Post:
@@ -209,8 +241,15 @@ class PostReader:
     def latest_post(self, blog_id: str) -> Post:
         refs = self.list_recent(blog_id)
         kw = self.b.sel["notice_keywords"]
+        max_age = int(getattr(self.b.settings, "max_post_age_days", 0) or 0)
         for ref in refs[:6]:
             if is_notice(ref, kw):
                 continue
+            age = post_age_days(ref)
+            if max_age and age is not None and age > max_age:
+                raise SkipVisit(
+                    f"최근 {max_age}일 동안 새 글이 없어서 답방 대상에서 제외했어요"
+                    f"(마지막 글: {ref.published.astimezone().strftime('%Y-%m-%d')})"
+                )
             return self.read_post(ref)
         raise SkipVisit("최근 글이 모두 공지사항이에요")

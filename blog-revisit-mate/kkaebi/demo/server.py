@@ -8,6 +8,8 @@ from __future__ import annotations
 import html
 import json
 import threading
+from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
 from urllib.parse import parse_qs, urlparse
 
 from . import data
@@ -94,9 +96,13 @@ class DemoNaver:
             posts = [{"logNo": data.MY_POST_LOG_NO, "title": "깨비의 주말 기록", "category": "일상"}]
         if not posts:
             return 404, "text/html; charset=utf-8", "<html><body>존재하지 않는 블로그이거나 비공개 블로그입니다.</body></html>"
+        def pub(p):
+            # 데모 글은 항상 '최근 글'이 되도록 오늘 기준 며칠 전으로 날짜를 만든다
+            return format_datetime(datetime.now(timezone.utc) - timedelta(days=p.get("days_ago", 2)))
+
         items = "".join(
             f"<item><title><![CDATA[{p['title']}]]></title><link>https://blog.naver.com/{bid}/{p['logNo']}?fromRss=true&amp;trackingCode=rss</link>"
-            f"<category><![CDATA[{p['category']}]]></category><pubDate>Mon, 07 Dec 2026 12:00:00 +0900</pubDate></item>"
+            f"<category><![CDATA[{p['category']}]]></category><pubDate>{pub(p)}</pubDate></item>"
             for p in posts
         )
         xml = f"<?xml version='1.0' encoding='UTF-8'?><rss version='2.0'><channel><title>{bid}</title>{items}</channel></rss>"
@@ -197,10 +203,13 @@ class DemoNaver:
         inner = f"""
 <h3>댓글</h3>
 <div class="u_cbox">
-  <div class="u_cbox_write_wrap">
-    <textarea class="u_cbox_text" placeholder="댓글을 입력해 주세요 (데모)"></textarea>
-    <button class="u_cbox_btn_upload" id="demoUpload">등록</button>
+  <div class="u_cbox_write_wrap"><div class="u_cbox_write_box"><div class="u_cbox_inbox" style="position:relative">
+    <div id="naverComment__write_textarea" class="u_cbox_text" contenteditable="true"
+         style="min-height:70px;border:1px solid #ccc;border-radius:6px;padding:6px"></div>
+    <div class="u_cbox_guide" style="position:absolute;top:8px;left:8px;color:#999">댓글을 입력해 주세요 (데모)</div>
   </div>
+    <button type="button" class="u_cbox_btn_upload" id="demoUpload">등록</button>
+  </div></div>
   <ul class="u_cbox_list" id="list"></ul>
   <a class="u_cbox_btn_more" id="more" style="display:none">더보기</a>
 </div>
@@ -230,8 +239,12 @@ function load() {{
   document.body.appendChild(s);
 }}
 document.getElementById('more').addEventListener('click', load);
+document.querySelector('.u_cbox_guide').addEventListener('click', (e) => {{
+  e.target.style.display = 'none'; document.getElementById('naverComment__write_textarea').focus();
+}});
 document.getElementById('demoUpload').addEventListener('click', async () => {{
-  const t = document.querySelector('textarea.u_cbox_text').value;
+  const t = document.getElementById('naverComment__write_textarea').innerText.trim();
+  if (!t) return;
   const r = await fetch('https://apis.naver.com/commentBox/cbox/web_naver_create_json.json', {{method: 'POST', body: JSON.stringify({{objectId: '{object_id}', contents: t}})}});
   if (r.ok) {{ alert('데모 댓글이 등록됐어요'); location.reload(); }}
 }});

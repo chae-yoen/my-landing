@@ -100,13 +100,26 @@ def test_full_demo_flow(env):
     eng._job_verify(v.id)  # 아직 등록 전 → 실패해야 함
     assert results[-1] is False and db.get_visit(v.id).status == "approved"
 
-    page = eng.browser.open_for_user(urls.comment_list_url(v.blog_id, v.target_log_no))
-    page.fill("textarea.u_cbox_text", text)
-    page.click("#demoUpload")
-    page.wait_for_timeout(800)
-    page.close()
+    # 프로그램이 댓글 칸에 '미리 써 두기'만 하고 [등록]은 누르지 않아야 함
+    drafts = []
+    eng.sig.draft_opened.connect(lambda vid, ok: drafts.append(ok))
+    eng._job_draft(v.id)
+    assert drafts == [True]
+    w = eng._watch
+    page = w["page"]
+    assert text[:10] in page.inner_text("#naverComment__write_textarea")
+    for _ in range(3):  # 사용자가 누르기 전에는 등록 감지가 일어나면 안 됨
+        w["last"] = 0
+        eng._poll_draft()
+    assert db.get_visit(v.id).status == "approved" and eng._watch is w
 
-    eng._job_verify(v.id)
+    page.click("#demoUpload")  # ← 사람이 직접 [등록]을 누르는 동작 흉내
+    for _ in range(20):
+        if eng._watch is None:
+            break
+        page.wait_for_timeout(500) if not w["closed"] else time.sleep(0.5)
+        eng._watch["last"] = 0
+        eng._poll_draft()
     assert results[-1] is True
     done = db.get_visit(v.id)
     assert done.status == "done" and done.verify_method == "auto" and done.completed_at
