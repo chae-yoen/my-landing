@@ -113,6 +113,9 @@ def test_full_demo_flow(env):
         eng._poll_draft()
     assert db.get_visit(v.id).status == "approved" and eng._watch is w
 
+    logs = []
+    eng.sig.log.connect(logs.append)
+    t0 = time.time()
     page.click("#demoUpload")  # ← 사람이 직접 [등록]을 누르는 동작 흉내
     for _ in range(20):
         if eng._watch is None:
@@ -121,6 +124,9 @@ def test_full_demo_flow(env):
         eng._watch["last"] = 0
         eng._poll_draft()
     assert results[-1] is True
+    # 네이버의 '등록 성공' 응답으로 바로 확인돼야 함(목록 다시 읽기 없이, 몇 초 안에)
+    assert any("등록 성공 응답" in m for m in logs), logs
+    assert time.time() - t0 < 5
     done = db.get_visit(v.id)
     assert done.status == "done" and done.verify_method == "auto" and done.completed_at
     assert done.target_body is None  # 완료 후 본문 삭제(개인정보 최소화)

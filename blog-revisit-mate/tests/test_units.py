@@ -159,3 +159,17 @@ def test_post_age_from_rss():
     now = datetime(2026, 12, 11, 10, 59, 52, tzinfo=timezone.utc)
     assert round(post_age_days(refs[0], now)) == 10
     assert post_age_days(refs[1], now) is None  # 날짜를 모르면 제외하지 않음
+
+
+def test_settings_migrates_old_slow_defaults(tmp_path):
+    import json
+    from kkaebi.config import SettingsStore
+
+    p = tmp_path / "settings.json"
+    p.write_text(json.dumps({"min_delay_sec": 4.0, "max_delay_sec": 9.0, "nav_gap_sec": 2.5,
+                             "min_comment_interval_sec": 40, "daily_comment_limit": 25}), encoding="utf-8")
+    s = SettingsStore(p).get()
+    assert (s.min_delay_sec, s.max_delay_sec, s.nav_gap_sec, s.min_comment_interval_sec) == (2.0, 4.0, 1.2, 20)
+    assert s.daily_comment_limit == 25  # 사용자가 바꾼 값은 유지
+    p.write_text(json.dumps({"min_delay_sec": 6.0, "settings_rev": 1}), encoding="utf-8")
+    assert SettingsStore(p).get().min_delay_sec == 6.0  # 직접 바꾼 값은 그대로

@@ -61,6 +61,10 @@ class Post:
         return urls.canonical_post_url(self.blog_id, self.log_no)
 
 
+def ref_url(ref: "PostRef") -> str:
+    return urls.canonical_post_url(ref.blog_id, ref.log_no)
+
+
 def parse_rss(xml_text: str, blog_id: str) -> list[PostRef]:
     try:
         root = ET.fromstring(xml_text.strip().encode("utf-8"))
@@ -219,9 +223,9 @@ class PostReader:
     # ---------------- 본문 ----------------
     def read_post(self, ref: PostRef) -> Post:
         page = self.b.page
-        self.b.goto(urls.mobile_post_url(ref.blog_id, ref.log_no))
+        self.b.goto(urls.mobile_post_url(ref.blog_id, ref.log_no), settle=False)
         try:
-            page.wait_for_selector(",".join(self.b.sel["post_content"]), timeout=6000)
+            page.wait_for_selector(",".join(self.b.sel["post_content"]), timeout=8000)
         except Exception:
             pass
         data = page.evaluate(_EXTRACT_JS, self.b.sel)
@@ -231,6 +235,11 @@ class PostReader:
                 raise SkipVisit("비공개이거나 삭제된 게시글이에요")
             path = self.b.save_snapshot(page, f"post_{ref.blog_id}_{ref.log_no}")
             raise SkipVisit("본문 영역을 찾지 못했어요" + (f" (진단 파일: {path.name})" if path else ""))
+        return self.post_from_data(ref, data)
+
+    @staticmethod
+    def post_from_data(ref: PostRef, data: dict) -> Post:
+        """페이지에서 뽑은 제목/본문으로 Post 를 만든다(본문이 거의 없으면 건너뜀)."""
         body = clean_body(data["body"])
         title = (data.get("title") or ref.title or "").strip()
         title = re.sub(r"\s*:\s*네이버 블로그\s*$", "", title)
@@ -239,6 +248,10 @@ class PostReader:
         return Post(ref.blog_id, ref.log_no, title or "(제목 없음)", body)
 
     def latest_post(self, blog_id: str) -> Post:
+        return self.read_post(self.latest_ref(blog_id))
+
+    def latest_ref(self, blog_id: str) -> PostRef:
+        """공지·오래된 글 조건을 따져 답방할 최신 글 하나를 고른다(본문은 아직 안 읽음)."""
         refs = self.list_recent(blog_id)
         kw = self.b.sel["notice_keywords"]
         max_age = int(getattr(self.b.settings, "max_post_age_days", 0) or 0)
@@ -251,5 +264,5 @@ class PostReader:
                     f"최근 {max_age}일 동안 새 글이 없어서 답방 대상에서 제외했어요"
                     f"(마지막 글: {ref.published.astimezone().strftime('%Y-%m-%d')})"
                 )
-            return self.read_post(ref)
+            return ref
         raise SkipVisit("최근 글이 모두 공지사항이에요")

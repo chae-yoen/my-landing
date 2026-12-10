@@ -37,6 +37,7 @@ class CommentPage:
     can_write: bool = True
     disabled_reason: str = ""
     pages_checked: int = 1
+    post_data: dict | None = None  # 같은 화면에서 함께 읽은 게시글 제목/본문(있으면)
 
 
 # ----------------------------------------------------------------------
@@ -166,7 +167,8 @@ class CommentReader:
     def __init__(self, browser):
         self.b = browser
 
-    def read(self, blog_id: str, log_no: str, max_pages: int, owner_is_me: bool = False) -> CommentPage:
+    def read(self, blog_id: str, log_no: str, max_pages: int, owner_is_me: bool = False,
+             extract_post: bool = False) -> CommentPage:
         """댓글 목록 페이지를 열어 댓글 전체(접근 가능한 범위)를 읽는다."""
         page = self.b.page
         captured: list = []
@@ -181,12 +183,17 @@ class CommentReader:
 
         page.on("response", on_response)
         try:
-            self.b.goto(urls.comment_list_url(blog_id, log_no), page=page)
+            self.b.goto(urls.comment_list_url(blog_id, log_no), page=page, settle=False)
             self.b.check_block_url(page)
             try:
-                page.wait_for_selector(",".join(self.b.sel["comment_item"] + self.b.sel["comment_write_area"]), timeout=8000)
+                page.wait_for_selector(",".join(self.b.sel["comment_item"] + self.b.sel["comment_write_area"]), timeout=10000)
             except Exception:
                 pass
+            # 댓글 목록 응답이 도착할 때까지만 잠깐 기다린다(최대 3초)
+            deadline = time.time() + 3
+            while not captured and time.time() < deadline:
+                page.wait_for_timeout(100)
+            page.wait_for_timeout(200)
             pages = 1
             for _ in range(max(0, max_pages - 1)):
                 clicked = page.evaluate(_CLICK_MORE_JS, self.b.sel["more_button"])
@@ -195,12 +202,22 @@ class CommentReader:
                 if not clicked:
                     break
                 pages += 1
-                time.sleep(random.uniform(1.2, 2.4))
-                try:
-                    page.wait_for_load_state("networkidle", timeout=5000)
-                except Exception:
-                    pass
+                before = len(captured)
+                deadline = time.time() + 5
+                page.wait_for_timeout(random.uniform(500, 900))
+                while len(captured) == before and time.time() < deadline:
+                    page.wait_for_timeout(150)
+                page.wait_for_timeout(200)
             dom = page.evaluate(_DOM_JS, self.b.sel)
+            post_data = None
+            if extract_post:
+                # 네이버 댓글 창은 게시글 화면 위에 열리므로, 같은 화면에서 본문도 함께 읽는다(이동 1번 절약)
+                try:
+                    from .posts import _EXTRACT_JS
+
+                    post_data = page.evaluate(_EXTRACT_JS, self.b.sel)
+                except Exception:
+                    post_data = None
             bodies = []
             for resp in captured:
                 try:
@@ -211,6 +228,8 @@ class CommentReader:
             page.remove_listener("response", on_response)
 
         result = CommentPage(pages_checked=pages)
+        if post_data and post_data.get("body"):
+            result.post_data = post_data
         json_comments: list[Comment] = []
         for text in bodies:
             try:

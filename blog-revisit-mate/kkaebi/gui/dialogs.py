@@ -133,9 +133,9 @@ class SettingsDialog(QDialog):
             sp.setSuffix(suffix)
             return sp
 
-        self.min_delay = spin(s.min_delay_sec, 3, 120, " 초", True)
-        self.max_delay = spin(s.max_delay_sec, 4, 300, " 초", True)
-        self.nav_gap = spin(s.nav_gap_sec, 1.5, 30, " 초", True)
+        self.min_delay = spin(s.min_delay_sec, 1, 120, " 초", True)
+        self.max_delay = spin(s.max_delay_sec, 2, 300, " 초", True)
+        self.nav_gap = spin(s.nav_gap_sec, 1.0, 30, " 초", True)
         self.max_blogs = spin(s.max_blogs_per_run, 1, 100, " 개")
         self.daily = spin(s.daily_comment_limit, 1, 100, " 개")
         self.interval = spin(s.min_comment_interval_sec, 10, 600, " 초")

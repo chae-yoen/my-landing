@@ -123,6 +123,7 @@ class NaverBrowser:
             self.ctx.route("**/*", self.demo_server.handle)
             self.demo_server.install_login_cookie(self.ctx)
         self._work_page = self.ctx.pages[0] if self.ctx.pages else self.ctx.new_page()
+        self._lighten(self._work_page)
         self.log(f"브라우저 실행 완료 ({self.channel_used}{', 데모' if self.demo else ''})")
 
     def _on_closed(self):
@@ -151,7 +152,25 @@ class NaverBrowser:
             self.start()
         if self._work_page is None or self._work_page.is_closed():
             self._work_page = self.ctx.new_page()
+            self._lighten(self._work_page)
         return self._work_page
+
+    @staticmethod
+    def _lighten(page):
+        """프로그램이 글을 '읽기만' 하는 작업 탭에서는 사진·영상·글꼴을 내려받지 않는다.
+
+        (글자와 댓글만 필요하므로 훨씬 빨라지고 데이터도 덜 쓴다.
+         사용자가 보는 탭(댓글 창, 원본 글 열기)은 그대로 다 보여준다.)
+        """
+        def handler(route, request):
+            if request.resource_type in ("image", "media", "font"):
+                return route.abort()
+            return route.fallback()
+
+        try:
+            page.route("**/*", handler)
+        except Exception:
+            pass
 
     def _respect_gap(self):
         gap = max(0.5, float(self.settings.nav_gap_sec))

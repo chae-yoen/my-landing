@@ -514,6 +514,14 @@ class MainWindow(QMainWindow):
         allowed = FILTERS[self.filter.currentIndex()][1]
         rows = [v for v in self.visits if allowed is None or v.status in allowed]
         keep = self.current.id if self.current else None
+        sig = [(v.id, v.nickname, v.blog_id, v.status_label, v.target_title, v.error_reason) for v in rows]
+        if sig == getattr(self, "_table_sig", None):
+            # 목록 내용이 그대로면 표를 새로 만들지 않고 상세 화면만 갱신
+            if keep is not None and keep in [v.id for v in rows]:
+                self._show_visit(next(v for v in self.visits if v.id == keep))
+            return
+        self._table_sig = sig
+        self.table.setUpdatesEnabled(False)
         self.table.blockSignals(True)
         self.table.setRowCount(len(rows))
         select_row = -1
@@ -536,6 +544,7 @@ class MainWindow(QMainWindow):
             if v.id == keep:
                 select_row = i
         self.table.blockSignals(False)
+        self.table.setUpdatesEnabled(True)
         if select_row >= 0:
             self.table.blockSignals(True)
             self.table.selectRow(select_row)
@@ -638,7 +647,9 @@ class MainWindow(QMainWindow):
             reason = f"완료 일시 {(v.completed_at or '').replace('T', ' ')} · {how}"
         self.lbl_reason.setText(reason)
         self.btn_post_link.setText(v.target_title or "(아직 분석 전이에요)")
-        self.body_view.setPlainText(v.target_body or ("" if v.status != "done" else "(완료된 항목은 개인정보 보호를 위해 본문을 저장하지 않아요)"))
+        body = v.target_body or ("" if v.status != "done" else "(완료된 항목은 개인정보 보호를 위해 본문을 저장하지 않아요)")
+        if body != self.body_view.toPlainText():  # 같은 내용이면 다시 그리지 않음(스크롤 유지·버벅임 방지)
+            self.body_view.setPlainText(body)
 
         sig = (v.id, json.dumps(v.candidates, ensure_ascii=False), v.status, v.comment_text)
         if sig != self._shown_sig:
@@ -816,6 +827,7 @@ class MainWindow(QMainWindow):
             self._append_log(f"[테스트] {v.nickname}님 댓글을 승인했어요(실제 등록 안 함, 기록만 저장).")
             self._select_next_review()
             return
+        wait_sec = 0
         if mode == MODE_REAL:
             if self.db.approvals_today() >= s.daily_comment_limit:
                 QMessageBox.warning(self, "하루 한도", f"오늘 승인 한도({s.daily_comment_limit}개)에 도달했어요.\n스팸으로 보이지 않도록 내일 이어서 해 주세요. (설정에서 변경 가능)")
@@ -826,15 +838,20 @@ class MainWindow(QMainWindow):
 
                 gap = (datetime.now() - last).total_seconds()
                 if gap < s.min_comment_interval_sec:
-                    QMessageBox.information(self, "잠깐만요", f"댓글을 너무 빠르게 연달아 달면 스팸으로 보일 수 있어요.\n{int(s.min_comment_interval_sec - gap)}초 후에 다시 승인해 주세요.")
-                    return
+                    # 다시 누르게 하지 않고, 남은 시간만큼 기다렸다가 알아서 댓글 창을 연다
+                    wait_sec = int(s.min_comment_interval_sec - gap) + 1
         if self.db.target_already_done(v.target_url, exclude_visit=v.id) and mode == MODE_REAL:
             QMessageBox.warning(self, "중복 방지", "이미 답방(댓글) 처리한 게시글이에요. 건너뛰기를 권장해요.")
             return
         self.db.update_visit(v.id, status="approved", comment_text=text, approved_at=now())
         QGuiApplication.clipboard().setText(text)
-        self.engine.submit("draft", v.id)
-        self._append_log(f"{v.nickname}님 댓글을 승인했어요. 브라우저 댓글 칸에 미리 써 둘게요(복사도 해 뒀어요).")
+        if wait_sec:
+            vid = v.id
+            QTimer.singleShot(wait_sec * 1000, lambda: self.engine.submit("draft", vid))
+            self._append_log(f"{v.nickname}님 댓글을 승인했어요. 스팸으로 보이지 않게 {wait_sec}초 뒤에 댓글 창을 열어 미리 써 둘게요.")
+        else:
+            self.engine.submit("draft", v.id)
+            self._append_log(f"{v.nickname}님 댓글을 승인했어요. 브라우저 댓글 칸에 미리 써 둘게요(복사도 해 뒀어요).")
         self._shown_sig = None
         self._refresh_run()
         if not self._guide_shown:

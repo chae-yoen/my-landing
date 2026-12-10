@@ -90,14 +90,15 @@ class Settings:
     usd_krw: float = 1400.0
 
     # --- 안전 / 속도 제한 ---
-    min_delay_sec: float = 4.0  # 블로그와 블로그 사이 대기(최소)
-    max_delay_sec: float = 9.0  # 블로그와 블로그 사이 대기(최대)
-    nav_gap_sec: float = 2.5  # 페이지 이동 사이 최소 간격
+    min_delay_sec: float = 2.0  # 블로그와 블로그 사이 대기(최소)
+    max_delay_sec: float = 4.0  # 블로그와 블로그 사이 대기(최대)
+    nav_gap_sec: float = 1.2  # 페이지 이동 사이 최소 간격
     max_blogs_per_run: int = 30  # '작업 시작' 1회당 분석할 최대 블로그 수
     daily_comment_limit: int = 40  # 하루 최대 승인(등록) 댓글 수
-    min_comment_interval_sec: int = 40  # 댓글 승인 사이 최소 간격
+    min_comment_interval_sec: int = 20  # 댓글 승인 사이 최소 간격
     max_consecutive_errors: int = 3  # 연속 오류 시 자동 일시정지
     max_comment_pages: int = 15  # 댓글 '더보기'/페이지 최대 확인 횟수
+    settings_rev: int = 2  # 설정 형식 버전(기본값 변경 시 이전 기본값을 옮겨 주기 위함)
     max_post_age_days: int = 30  # 최신 글이 이보다 오래됐으면 답방 대상에서 제외 (0 = 제한 없음)
 
     # --- 모드 ---
@@ -122,9 +123,11 @@ class SettingsStore:
 
     def _load(self) -> Settings:
         s = Settings()
+        raw_rev = Settings.settings_rev
         if self.path.exists():
             try:
                 raw = json.loads(self.path.read_text(encoding="utf-8"))
+                raw_rev = int(raw.get("settings_rev", 1))
                 known = {f.name for f in fields(Settings)}
                 for k, v in raw.items():
                     if k in known:
@@ -135,6 +138,14 @@ class SettingsStore:
                     self.path.replace(self.path.with_suffix(".broken.json"))
                 except OSError:
                     pass
+        # 1.0 의 느린 기본 대기값을 그대로 쓰고 있었다면 새 기본값으로 한 번만 바꿔 준다
+        # (사용자가 직접 바꾼 값은 건드리지 않음)
+        if raw_rev < 2:
+            for k, old in (("min_delay_sec", 4.0), ("max_delay_sec", 9.0), ("nav_gap_sec", 2.5),
+                           ("min_comment_interval_sec", 40)):
+                if getattr(s, k) == old:
+                    setattr(s, k, getattr(Settings, k))
+        s.settings_rev = Settings.settings_rev
         # 새 모델 가격이 추가된 경우 병합
         for m, p in DEFAULT_PRICES.items():
             s.prices.setdefault(m, p)

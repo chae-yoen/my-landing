@@ -23,9 +23,9 @@ from .config import SettingsStore
 from .db import Database, now
 from .naver import urls
 from .naver.browser import NaverBrowser
-from .naver.comments import CommentReader, find_my_comment, unique_commenters
+from .naver.comments import CommentReader, find_my_comment, html_to_text, parse_jsonp, unique_commenters
 from .naver.errors import BlockedByNaver, BrowserUnavailable, SkipVisit
-from .naver.posts import PostReader
+from .naver.posts import PostReader, ref_url
 
 log = logging.getLogger("kkaebi")
 
@@ -178,7 +178,7 @@ class Engine(QThread):
                 if self._waiting_login and time.time() - self._last_login_poll > 2.5:
                     self._last_login_poll = time.time()
                     self._poll_login()
-                if self._watch and time.time() - self._watch["last"] > 1.5:
+                if self._watch and time.time() - self._watch["last"] > 0.7:
                     self._poll_draft()
                 if self.pipeline_on and not self.paused and time.time() >= self._next_step_at:
                     self._pipeline_step()
@@ -278,13 +278,14 @@ class Engine(QThread):
         self._stop_watch()
         page, filled = b.open_comment_draft(urls.comment_list_url(v.blog_id, v.target_log_no), v.comment_text or "")
         w = {"visit_id": visit_id, "page": page, "created": False, "last": time.time(),
-             "started": time.time(), "checks": 0, "closed": False}
+             "started": time.time(), "checks": 0, "closed": False, "create_resps": []}
 
         def on_response(resp):
             try:
                 u = resp.url
                 if "commentBox" in u and "create" in u.lower() and resp.status == 200:
                     w["created"] = True
+                    w["create_resps"].append(resp)
             except Exception:
                 pass
 
@@ -299,6 +300,33 @@ class Engine(QThread):
         else:
             self._log(f"{v.nickname}님 글 댓글 창을 열었어요. 댓글이 복사돼 있으니 붙여넣기(Ctrl+V) 후 [등록]을 눌러 주세요.")
         self.sig.draft_opened.emit(visit_id, filled)
+
+    def _confirm_by_create_response(self, v, w) -> bool:
+        for resp in w.get("create_resps", []):
+            try:
+                data = parse_jsonp(resp.text())
+            except Exception:
+                continue
+            if not (isinstance(data, dict) and data.get("success") is True):
+                continue
+            created = (data.get("result") or {}).get("comment") or {}
+            text = created.get("contents") if isinstance(created, dict) else None
+            self.db.update_visit(
+                v.id, status="done", completed_at=now(), verify_method="auto",
+                comment_text=html_to_text(text) if text else v.comment_text, target_body=None, error_reason=None,
+            )
+            self._log(f"✅ {v.nickname}님 글에 댓글이 등록됐어요(네이버 등록 성공 응답 확인). 답방 완료!")
+            self._watch = None
+            try:
+                if not w["closed"]:
+                    w["page"].close()
+            except Exception:
+                pass
+            self.sig.verify_result.emit(v.id, True, "등록 확인 완료")
+            self.sig.visit_changed.emit(v.id)
+            self.sig.run_changed.emit(v.run_id)
+            return True
+        return False
 
     def _stop_watch(self):
         # 이전에 지켜보던 댓글 창은 그대로 두고(사용자가 아직 쓰는 중일 수 있음) 지켜보기만 멈춘다
@@ -336,7 +364,10 @@ class Engine(QThread):
             return
         if not posted:
             return
-        # 등록 신호를 받았으면 실제로 댓글 목록에 내 댓글이 있는지 다시 읽어서 확인
+        # 1) 네이버 서버가 '댓글 등록 성공'이라고 응답했으면 그걸로 바로 확인(가장 빠름)
+        if self._confirm_by_create_response(v, w):
+            return
+        # 2) 아니면 댓글 목록을 다시 읽어서 내 댓글이 있는지 확인
         w["checks"] += 1
         try:
             ok = self._job_verify(v.id, auto=True)
@@ -431,10 +462,13 @@ class Engine(QThread):
         self.sig.busy.emit(f"{v.nickname}님 블로그 분석 중…")
         try:
             b = self._ensure_browser()
-            post = PostReader(b).latest_post(v.blog_id)
-            if not v.is_test and self.db.target_already_done(post.url, exclude_visit=v.id):
+            pr = PostReader(b)
+            ref = pr.latest_ref(v.blog_id)
+            if not v.is_test and self.db.target_already_done(ref_url(ref), exclude_visit=v.id):
                 raise SkipVisit("이미 답방(댓글) 완료한 게시글이에요")
-            cpage = CommentReader(b).read(post.blog_id, post.log_no, s.max_comment_pages)
+            # 댓글 창 화면에서 본문까지 한 번에 읽고, 안 되면 게시글 화면을 따로 연다
+            cpage = CommentReader(b).read(ref.blog_id, ref.log_no, s.max_comment_pages, extract_post=True)
+            post = pr.post_from_data(ref, cpage.post_data) if cpage.post_data else pr.read_post(ref)
             mine = find_my_comment(cpage, self.my_blog_id)
             if mine:
                 raise SkipVisit("이미 내가 댓글을 단 게시글이에요")

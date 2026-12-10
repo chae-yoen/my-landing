@@ -186,10 +186,9 @@ class DemoNaver:
             return 400, "application/json", '{"success":false}'
         with self._lock:
             self._next_no += 1
-            self.created_comments.setdefault((bid, log_no), []).append(
-                {"commentNo": self._next_no, "userName": "깨비", "profileUserId": data.MY_ID, "contents": text, "mine": True}
-            )
-        return 200, "application/json", '{"success":true}'
+            c = {"commentNo": self._next_no, "userName": "깨비", "profileUserId": data.MY_ID, "contents": text, "mine": True}
+            self.created_comments.setdefault((bid, log_no), []).append(c)
+        return 200, "application/json", json.dumps({"success": True, "result": {"comment": c}}, ensure_ascii=False)
 
     def _comment_page(self, bid, log_no):
         p = self._find(bid, log_no)
@@ -246,7 +245,10 @@ document.getElementById('demoUpload').addEventListener('click', async () => {{
   const t = document.getElementById('naverComment__write_textarea').innerText.trim();
   if (!t) return;
   const r = await fetch('https://apis.naver.com/commentBox/cbox/web_naver_create_json.json', {{method: 'POST', body: JSON.stringify({{objectId: '{object_id}', contents: t}})}});
-  if (r.ok) {{ alert('데모 댓글이 등록됐어요'); location.reload(); }}
+  if (r.ok) {{  // 실제 네이버처럼 새로고침 없이 입력칸을 비우고 목록을 다시 그린다
+    document.getElementById('naverComment__write_textarea').innerText = '';
+    document.getElementById('list').innerHTML = ''; page = 0; load();
+  }}
 }});
 load();
 </script>

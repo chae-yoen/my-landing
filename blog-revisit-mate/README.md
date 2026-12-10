@@ -81,7 +81,7 @@ pyinstaller --noconfirm packaging/kkaebi.spec
 
 ## 5. 알려진 한계
 - 네이버 화면 구조(선택자)는 예고 없이 바뀔 수 있음 → `selectors.json` 수정 또는 데이터 폴더에 덮어쓰기 파일 배치, 실패 시 `debug/` 에 HTML 저장.
-- 2026-12-10 실제 네이버 공개 페이지(로그인 없이)로 확인한 것: RSS 최신 글 목록, 모바일 본문 추출, 댓글 읽기(cbox `web_naver_list_json.json` 응답 + `u_cbox_*` 화면 구조), 댓글 입력창 감지. `CommentList.naver` 는 이제 `PostView.naver?…&modal=comment`(댓글 바텀시트)로 넘어가며, 이 구조에서도 동작함.
+- 2026-12-10 실제 네이버 공개 페이지(로그인 없이)로 확인한 것: RSS 최신 글 목록, 모바일 본문 추출(댓글 바텀시트 화면에서 본문까지 한 번에 읽기 포함), 댓글 읽기(cbox `web_naver_list_json.json` 응답 + `u_cbox_*` 화면 구조), 댓글 입력창 감지. `CommentList.naver` 는 이제 `PostView.naver?…&modal=comment`(댓글 바텀시트)로 넘어가며, 이 구조에서도 동작함.
 - 로그인 상태에서만 확인 가능한 것(내 댓글 `mine` 판별, 댓글 칸 미리 써 두기, 실제 등록 후 자동 확인, 보안 확인 화면)은 개발 환경에서 검증하지 못했음. 로그아웃 상태의 실제 댓글 칸은 입력을 지워 버리며, 이때는 '미리 써 두지 못함'으로 판단해 붙여넣기 안내로 넘어가는 것까지 확인함. 첫 실사용 시 **테스트 모드**로 먼저 확인 권장.
 - 맥 실행 파일은 GitHub Actions `macos-latest`(애플 실리콘)에서 빌드되어 arm64 전용임. 인텔 맥은 파이썬 실행 방식을 사용.
 - 사진/영상 위주 글은 본문이 부족해 건너뜀.
