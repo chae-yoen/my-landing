@@ -81,13 +81,21 @@ class NaverBrowser:
                 user_data_dir=str(profile),
                 headless=headless,
                 locale="ko-KR",
-                viewport={"width": 1200, "height": 900},
+                args=[],
             )
+            if headless:
+                kwargs["viewport"] = {"width": 1200, "height": 900}
+            else:
+                # 화면 크기를 고정하지 않고 실제 창 크기를 그대로 쓴다.
+                # (고정하면 노트북처럼 화면이 작거나 배율이 큰 PC에서 아래쪽 [등록] 버튼이
+                #  창 밖으로 잘려 스크롤해도 보이지 않는 문제가 있었음)
+                kwargs["no_viewport"] = True
+                kwargs["args"].append("--start-maximized")
             if self.demo:
                 # 데모 모드: 모든 응답은 내장 샘플로 채우고, 브라우저의 '미리 연결' 같은
                 # 부수적 연결도 실제 인터넷으로 나가지 않도록 존재하지 않는 로컬 프록시로 막는다.
                 kwargs["proxy"] = {"server": "http://127.0.0.1:9"}
-                kwargs["args"] = ["--dns-prefetch-disable"]
+                kwargs["args"].append("--dns-prefetch-disable")
             if ch == "chromium":
                 exe = os.environ.get("KKAEBI_CHROMIUM_PATH")
                 if exe:
