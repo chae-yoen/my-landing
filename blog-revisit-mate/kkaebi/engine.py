@@ -90,8 +90,8 @@ class Engine(QThread):
         mode = run["is_test"]
         if mode == MODE_REAL and not secrets_store.get_api_key():
             return "AI API 키가 없어요. [설정 > AI API 키]에서 먼저 등록해 주세요.\n(키 없이 시험해 보려면 테스트 모드를 켜 주세요.)"
-        if mode == MODE_REAL and not self.logged_in:
-            return "먼저 [네이버 로그인]을 완료해 주세요."
+        if mode in (MODE_REAL, MODE_TEST) and not self.logged_in:
+            return "먼저 [네이버 로그인]을 완료해 주세요. (이미 로그인했다면 [로그인 상태 확인]을 눌러 주세요)"
         self.run_id = run_id
         self.pipeline_on = True
         self.paused = False
