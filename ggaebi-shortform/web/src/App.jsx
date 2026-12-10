@@ -9,6 +9,7 @@ import MusicLibrary from './pages/MusicLibrary.jsx';
 import CapcutPage from './pages/CapcutPage.jsx';
 import Settings from './pages/Settings.jsx';
 import RemoteAccess from './pages/RemoteAccess.jsx';
+import Usage from './pages/Usage.jsx';
 import PhoneShare from './components/PhoneShare.jsx';
 import UpdateBanner from './components/UpdateBanner.jsx';
 import TunnelBanner from './components/TunnelBanner.jsx';
@@ -25,6 +26,7 @@ const MENU = [
   { id: 'music', icon: '🎵', label: '배경음악 라이브러리' },
   { id: 'capcut', icon: '✂️', label: '캡컷 연동' },
   { id: 'remote', icon: '🌍', label: '어디서나 접속·공유', owner: true },
+  { id: 'usage', icon: '💰', label: '사용량·비용', owner: true },
   { id: 'settings', icon: '⚙️', label: '환경 설정', owner: true },
 ];
 
@@ -93,6 +95,7 @@ export default function App() {
   else if (page === 'capcut') content = <CapcutPage />;
   else if (page === 'settings' && me.role === 'owner') content = <Settings />;
   else if (page === 'remote' && me.role === 'owner') content = <RemoteAccess />;
+  else if (page === 'usage' && me.role === 'owner') content = <Usage />;
   else content = <NewVideo key={route.query.get('k') || 'new'} />;
 
   const active = page === 'p' ? null : page;

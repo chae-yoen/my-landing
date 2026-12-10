@@ -5,6 +5,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { getSecret, DATA_DIR } from './config.js';
 import { ffprobe, runFfmpeg } from './ffmpeg.js';
+import { recordUsage, ttsTier, TTS_TIERS } from './usage.js';
 
 // 분위기 프리셋 — 같은 음성이라도 속도·높낮이로 느낌을 바꾼다 (Chirp HD 음성은 높낮이 조절이 안 돼서 원래 목소리 그대로)
 export const VOICE_STYLES = [
@@ -92,6 +93,8 @@ async function callSynthesize(text, st, rate) {
   }
   if (!r.ok) throw new Error(`Google TTS 오류 (HTTP ${r.status}): ${(await r.text()).slice(0, 200)}`);
   const j = await r.json();
+  const tier = ttsTier(st.voice);
+  recordUsage({ service: 'tts', purpose: 'narration', model: st.voice, tier, chars: text.length, costUsd: (text.length / 1e6) * TTS_TIERS[tier].perMillion });
   return Buffer.from(j.audioContent, 'base64');
 }
 

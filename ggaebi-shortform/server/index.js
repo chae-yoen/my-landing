@@ -16,6 +16,7 @@ import {
 } from './lib/store.js';
 import { fetchNaverPost, fromPastedText, fromDocumentFile, fromPlaceResearch, BlogFetchError } from './lib/blog.js';
 import { ingestFile, computeQualityFlags, categorySetFor, kindOf } from './lib/media.js';
+import { withUsageContext, usageSummary } from './lib/usage.js';
 import { prefetchBlog, scheduleMediaPrefetch, settlePrefetch } from './lib/prefetch.js';
 import { pushPublicKey, subscribePush, unsubscribePush, notifyProject } from './lib/push.js';
 import { analyzeBlogStep, analyzeMediaStep, planStep, renderStep, postsStep, verifyCaptionsStep, toneSamples, ensureNarrationAudio, buildNarrationScript, chooseMusicForProject, sceneFrameFile } from './lib/pipeline.js';
@@ -66,6 +67,11 @@ const wrap = (fn) => (req, res) => {
 
 // 어디서나 접속: 이 PC가 아닌 곳에서 들어오면 로그인(비밀번호·초대 링크) 필요
 app.use(accessMiddleware);
+// API 사용량 기록용: 이 요청(과 여기서 시작된 작업)이 어느 프로젝트·누구 것인지
+app.use((req, res, next) => {
+  const m = req.path.match(/^\/api\/projects\/(p_[\w-]+)/);
+  withUsageContext({ projectId: m ? m[1] : null, role: roleOf(req) || 'owner' }, next);
+});
 
 // ---- 로그인 · 초대 · 공유 (공개 경로) ----
 app.get('/login', (req, res) => {
@@ -288,9 +294,11 @@ app.get('/api/status', wrap(async (req, res) => {
 
 app.get('/api/settings', (req, res) => res.json(getSettings()));
 app.put('/api/settings', wrap(async (req, res) => {
-  const allowed = ['claudeModel', 'claudeEffort', 'allowPhotoUpload', 'defaultPlatform', 'defaultDuration', 'defaultStyle', 'defaultMode', 'defaultSubtitleStyle', 'renderQuality', 'sfxEnabled', 'autoCover', 'autoOutro', 'outroBg', 'geminiImageModel', 'reviewHookCover', 'defaultNarration'];
+  const allowed = ['claudeModel', 'claudeEffort', 'allowPhotoUpload', 'defaultPlatform', 'defaultDuration', 'defaultStyle', 'defaultMode', 'defaultSubtitleStyle', 'renderQuality', 'sfxEnabled', 'autoCover', 'autoOutro', 'outroBg', 'geminiImageModel', 'reviewHookCover', 'defaultNarration', 'krwPerUsd', 'monthlyBudgetUsd'];
   const patch = Object.fromEntries(Object.entries(req.body || {}).filter(([k]) => allowed.includes(k)));
   if (patch.claudeModel && !MODEL_PRICES[patch.claudeModel]) throw new Error('지원하지 않는 모델');
+  if ('krwPerUsd' in patch) patch.krwPerUsd = Math.min(5000, Math.max(100, Number(patch.krwPerUsd) || 1400));
+  if ('monthlyBudgetUsd' in patch) patch.monthlyBudgetUsd = Math.min(100000, Math.max(0, Number(patch.monthlyBudgetUsd) || 0));
   res.json(saveSettings(patch));
 }));
 app.get('/api/secrets', (req, res) => res.json(secretStatus()));
@@ -332,6 +340,11 @@ app.post('/api/secrets/test', wrap(async (req, res) => {
   throw new Error('알 수 없는 키');
 }));
 app.get('/api/usage', (req, res) => res.json(recentUsage()));
+// 사용량·비용 화면 (주인만): 서버를 껐다 켜도 남는 기록 기준
+app.get('/api/usage/summary', wrap(async (req, res) => {
+  const titles = new Map(listProjects().map((p) => [p.id, p.placeName || p.title || null]));
+  res.json({ ...usageSummary({ projectTitle: (id) => titles.get(id) ?? null }), krwPerUsd: Number(getSettings().krwPerUsd) || 1400, monthlyBudgetUsd: Number(getSettings().monthlyBudgetUsd) || 0 });
+}));
 
 app.get('/api/catalog', wrap(async (req, res) => {
   let voices = { configured: false, styles: VOICE_STYLES.map((v) => ({ ...v, available: false })) };

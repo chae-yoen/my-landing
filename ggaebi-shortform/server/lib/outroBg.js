@@ -9,6 +9,7 @@ import sharp from 'sharp';
 import { getSecret, getSettings } from './config.js';
 import { projectDir } from './store.js';
 import { outroPalette } from '../../shared/cover.js';
+import { recordUsage, GEMINI_IMAGE_USD } from './usage.js';
 
 const W = 1080, H = 1920;
 const GEMINI_BASE = process.env.GGAEBI_GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com'; // 테스트용 주소 변경 가능
@@ -76,6 +77,7 @@ export async function aiBackground({ styleLabel, mood, category, palette }) {
   const j = await r.json();
   const part = j.candidates?.[0]?.content?.parts?.find((p) => p.inlineData?.data || p.inline_data?.data);
   const data = part?.inlineData?.data || part?.inline_data?.data;
+  recordUsage({ service: 'gemini', purpose: 'outro-bg', model, images: data ? 1 : 0, costUsd: data ? GEMINI_IMAGE_USD : 0 });
   if (!data) throw new Error('Gemini가 이미지를 돌려주지 않았어요 (안전 정책 또는 모델 제한). 스타일 색상 배경을 사용해 주세요.');
   const buf = await sharp(Buffer.from(data, 'base64')).resize(W, H, { fit: 'cover' }).jpeg({ quality: 92 }).toBuffer();
   return { buf, model };

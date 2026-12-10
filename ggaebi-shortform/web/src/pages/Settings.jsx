@@ -109,6 +109,7 @@ export default function Settings() {
       </section>
       <section className="card">
         <h2>최근 AI 사용량</h2>
+        <p className="small">날짜별·영상별 비용 합계는 <a href="#/usage">💰 사용량·비용</a> 메뉴에서 볼 수 있어요.</p>
         {!usage.data?.length && <p className="small muted">이번 실행 중 AI 호출이 없어요.</p>}
         {usage.data?.length > 0 && (
           <table className="mini-table full">

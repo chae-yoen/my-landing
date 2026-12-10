@@ -358,3 +358,28 @@ test('내레이션 말투 규칙: 사람 말투 지침과 AI 말투 금지 목�
   assert.match(NARRATION_VOICE, /AI가 쓴 대본/);
   for (const w of ['선사해요', '풍미 가득한', '강력 추천합니다', '근데', '~더라고요']) assert.ok(NARRATION_VOICE.includes(w), w);
 });
+
+test('사용량 기록: 파일에 쌓이고 프로젝트·누가 썼는지·음성 무료 한도까지 요약', async () => {
+  const { recordUsage, usageSummary, withUsageContext, ttsTier } = await import('../server/lib/usage.js');
+  assert.equal(ttsTier('ko-KR-Neural2-A'), 'neural2');
+  assert.equal(ttsTier('ko-KR-Chirp3-HD-Aoede'), 'chirp');
+  assert.equal(ttsTier('ko-KR-Wavenet-B'), 'wavenet');
+  await withUsageContext({ projectId: 'p_a', role: 'owner' }, async () => {
+    await Promise.resolve();
+    recordUsage({ service: 'claude', purpose: 'video-plan', model: 'm', inputTokens: 1000, outputTokens: 500, costUsd: 0.02 });
+    recordUsage({ service: 'tts', purpose: 'narration', tier: 'neural2', chars: 300, costUsd: 300 / 1e6 * 16 });
+  });
+  withUsageContext({ projectId: 'p_b', role: 'guest' }, () => recordUsage({ service: 'gemini', purpose: 'outro-bg', images: 1, costUsd: 0.039 }));
+  recordUsage({ service: 'claude', purpose: 'place-research', costUsd: 0.01 }); // 프로젝트 밖
+  const s = usageSummary({ projectTitle: (id) => (id === 'p_a' ? '맛집' : null) });
+  assert.equal(s.totals.all, +(0.02 + 0.0048 + 0.039 + 0.01).toFixed(4));
+  assert.equal(s.totals.today, s.totals.all);
+  assert.equal(s.byProject.find((p) => p.projectId === 'p_a').title, '맛집');
+  assert.equal(s.byProject.find((p) => p.projectId === 'p_a').calls, 2);
+  assert.equal(s.byWho.find((w) => w.key === 'guest').costUsd, 0.039);
+  assert.equal(s.tts[0].chars, 300);
+  assert.equal(s.tts[0].overUsd, 0); // 무료 100만 자 안
+  assert.equal(s.daily.length, 30);
+  assert.equal(s.daily.at(-1).costUsd, s.totals.all);
+  assert.equal(s.recent[0].purpose, 'place-research');
+});

@@ -194,7 +194,7 @@ export function deleteShare(token) {
 // ---------------- 미들웨어 ----------------
 const PUBLIC = [/^\/(icon[\w-]*\.(png|svg)|apple-touch-icon\.png|manifest\.webmanifest|ggaebi\.ico)$/, /^\/login$/, /^\/api\/auth\/(login|me)$/, /^\/s\/[\w-]+(\/(video|cover|download))?$/, /^\/i\/[\w-]+$/, /^\/welcome$/, /^\/sw\.js$/, /^\/favicon/];
 // 손님(초대 링크)이 못 하는 것: API 키·환경 설정·접속 설정 바꾸기, 프로젝트 데이터 전체 삭제
-const OWNER_ONLY = [/^\/api\/secrets/, /^\/api\/access/, /^\/api\/settings$/];
+const OWNER_ONLY = [/^\/api\/secrets/, /^\/api\/access/, /^\/api\/usage\/summary/, /^\/api\/settings$/];
 
 export function accessMiddleware(req, res, next) {
   if (PUBLIC.some((r) => r.test(req.path))) return next();
@@ -216,7 +216,7 @@ export function accessMiddleware(req, res, next) {
   if (role !== 'owner' && req.method !== 'GET' && OWNER_ONLY.some((r) => r.test(req.path))) {
     return res.status(403).json({ error: '초대받은 손님은 이 설정을 바꿀 수 없어요', code: 'OWNER_ONLY' });
   }
-  if (role !== 'owner' && OWNER_ONLY.slice(0, 2).some((r) => r.test(req.path))) {
+  if (role !== 'owner' && OWNER_ONLY.slice(0, 3).some((r) => r.test(req.path))) {
     return res.status(403).json({ error: '초대받은 손님은 볼 수 없는 화면이에요', code: 'OWNER_ONLY' });
   }
   next();

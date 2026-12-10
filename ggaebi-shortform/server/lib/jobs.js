@@ -1,4 +1,5 @@
 // 오래 걸리는 작업(분석·렌더링·내보내기)의 진행률·예상 시간·취소 관리
+import { withUsageContext } from './usage.js';
 import crypto from 'node:crypto';
 
 const jobs = new Map();
@@ -76,7 +77,7 @@ export function jobsForProject(projectId) {
 export function runJob(type, projectId, label, fn) {
   const job = createJob(type, projectId, label);
   Promise.resolve()
-    .then(() => fn(job, job.controller.signal))
+    .then(() => withUsageContext({ projectId }, () => fn(job, job.controller.signal)))
     .then((r) => finishJob(job, r))
     .catch((e) => {
       console.error(`[job ${type}]`, e?.stack || e);

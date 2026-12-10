@@ -432,3 +432,23 @@ pre.log { white-space: pre-wrap; word-break: break-all; font-size: 11px; max-hei
 @media (max-width: 600px) { .place-form .grid2 { grid-template-columns: minmax(0, 1fr); } }
 .voice-mode { margin: 6px 0; }
 .voice-mode > .small { flex-basis: 100%; }
+
+/* 💰 사용량·비용 */
+.usage-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
+.usage-tile { display: flex; flex-direction: column; gap: 4px; }
+.usage-big { font-size: 26px; font-weight: 800; letter-spacing: -0.5px; font-variant-numeric: tabular-nums; }
+.usage-page .card { margin-bottom: 16px; }
+.usage-page .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.usage-meter { height: 12px; background: var(--beige); border-radius: 999px; overflow: hidden; margin: 10px 0 6px; }
+.usage-meter.thin { height: 6px; margin: 4px 0 0; }
+.usage-meter > div { height: 100%; background: var(--green-d); border-radius: 999px; }
+.usage-meter.near > div { background: var(--warn); }
+.usage-meter.over > div { background: var(--danger); }
+.usage-chart svg { width: 100%; height: auto; display: block; touch-action: manipulation; }
+.usage-tip { min-height: 20px; margin-top: 4px; }
+.usage-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 12.5px; color: var(--muted); margin-top: 8px; }
+.usage-legend i, .usage-dot { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+.usage-note ul { margin: 0; padding-left: 18px; line-height: 1.7; }
+@media (max-width: 700px) { .usage-tiles { grid-template-columns: 1fr; } .usage-big { font-size: 22px; } }
+.usage-page .mini-table.nowrap td, .usage-page .mini-table.nowrap th { white-space: nowrap; }
+.usage-page .table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }

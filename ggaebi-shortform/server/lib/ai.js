@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import { getSecret, getSettings } from './config.js';
 import { analysisJpeg } from './media.js';
 import { containsBanned } from './ruleAnalysis.js';
+import { recordUsage } from './usage.js';
 
 // 가격 (USD / 100만 토큰) — 2026-11 기준 Anthropic 공식 가격. 변경될 수 있음.
 export const MODEL_PRICES = {
@@ -148,6 +149,7 @@ async function sendMessage(params, purpose) {
   const searches = u.server_tool_use?.web_search_requests || 0;
   const cost = ((u.input_tokens || 0) * price.in + (u.output_tokens || 0) * price.out + (u.cache_read_input_tokens || 0) * price.in * 0.1 + (u.cache_creation_input_tokens || 0) * price.in * 1.25) / 1e6 + searches * 0.01;
   usageLog.push({ at: new Date().toISOString(), purpose, model: res.model || model, inputTokens: u.input_tokens, outputTokens: u.output_tokens, webSearches: searches || undefined, costUsd: +cost.toFixed(4), ms: Date.now() - started });
+  recordUsage({ service: 'claude', purpose, model: res.model || model, inputTokens: (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0), outputTokens: u.output_tokens || 0, webSearches: searches || undefined, costUsd: cost });
   if (res.stop_reason === 'refusal') throw new Error('AI가 이 요청을 처리하지 않았어요 (안전 정책). 내용을 확인하거나 규칙 기반 분석을 사용해 주세요.');
   return { res, cost };
 }
