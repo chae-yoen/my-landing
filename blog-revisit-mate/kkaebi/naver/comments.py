@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import html
 import json
 import random
 import re
@@ -51,7 +52,9 @@ def parse_jsonp(text: str):
 
 def _iter_comment_dicts(obj):
     if isinstance(obj, dict):
-        if "commentNo" in obj or ("contents" in obj and any(k in obj for k in _NICK_KEYS + ("userIdNo",))):
+        # 실제 댓글 객체만: commentNo 와 함께 본문(contents)이나 작성자 정보가 있어야 한다.
+        # (첨부 이미지 객체 등도 commentNo 를 갖고 있어서 그것만으로는 판단하지 않음)
+        if "contents" in obj and any(k in obj for k in _NICK_KEYS + _ID_KEYS + ("userIdNo",)):
             yield obj
         for v in obj.values():
             if isinstance(v, (dict, list)):
@@ -59,6 +62,16 @@ def _iter_comment_dicts(obj):
     elif isinstance(obj, list):
         for v in obj:
             yield from _iter_comment_dicts(v)
+
+
+_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def html_to_text(s: str) -> str:
+    """네이버 댓글 본문(<br> 등 HTML 포함)을 일반 텍스트로."""
+    s = re.sub(r"(?i)<br\s*/?>", "\n", s or "")
+    s = _TAG_RE.sub("", s)
+    return html.unescape(s).strip()
 
 
 def comment_from_json(d: dict) -> Comment:
@@ -75,11 +88,16 @@ def comment_from_json(d: dict) -> Comment:
                 if bid:
                     break
     nick = next((str(d[k]) for k in _NICK_KEYS if d.get(k)), "")
-    deleted = bool(d.get("deleted")) or d.get("status") in (1, "1", "DELETED") or d.get("visible") is False
+    deleted = (
+        bool(d.get("deleted"))
+        or bool(d.get("blind"))
+        or d.get("status") in (1, "1", "DELETED")
+        or d.get("visible") is False
+    )
     return Comment(
         nickname=nick.strip(),
         blog_id=bid,
-        text=str(d.get("contents") or "").strip(),
+        text=html_to_text(str(d.get("contents") or "")),
         mine=bool(d.get("mine")),
         deleted=deleted,
         source="json",
@@ -243,8 +261,13 @@ def merge_comments(json_c: list[Comment], dom_c: list[Comment]) -> list[Comment]
     for c in json_c:
         if not c.blog_id and c.nickname in by_nick:
             c.blog_id = by_nick[c.nickname]
-    known = {(c.nickname, c.text[:20]) for c in json_c}
-    extra = [c for c in dom_c if (c.nickname, c.text[:20]) not in known and c.blog_id]
+    def key(c):
+        return (c.nickname, strip_ws(c.text)[:20])
+
+    known = {key(c) for c in json_c}
+    known_ids = {c.blog_id for c in json_c if c.blog_id}
+    # JSON 이 화면의 댓글을 모두 담고 있으면 DOM 은 보완용으로만 쓴다
+    extra = [c for c in dom_c if key(c) not in known and c.blog_id and c.blog_id not in known_ids]
     return json_c + extra
 
 

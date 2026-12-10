@@ -123,3 +123,24 @@ def test_settings_roundtrip(tmp_path):
     assert st2.get().model == "claude-haiku-5-5" and st2.get().daily_comment_limit == 5
     raw = json.loads((tmp_path / "s.json").read_text(encoding="utf-8"))
     assert "api_key" not in json.dumps(raw).lower()
+
+
+def test_real_cbox_json_shape():
+    """2026-12 실제 네이버 cbox(web_naver_list_json) 응답 모양: 이미지 첨부 객체·<br> 본문 처리."""
+    from kkaebi.naver.comments import comments_from_payload, merge_comments, Comment
+
+    payload = {"success": True, "result": {"commentList": [
+        {"commentNo": "1", "contents": "반갑습니다 <br>새이웃&amp;선물", "userName": "초코인",
+         "profileUserId": "uncleeshop", "mine": False, "deleted": False, "blind": False, "visible": True,
+         "status": 0, "imageList": [{"commentNo": "1", "url": "https://example.invalid/i.png"}]},
+        {"commentNo": "2", "contents": "가려진 댓글", "userName": "숨김", "profileUserId": "hidden1",
+         "blind": True, "visible": True, "status": 0},
+    ], "bestList": [{"commentNo": "1", "contents": "반갑습니다 <br>새이웃&amp;선물", "userName": "초코인",
+                     "profileUserId": "uncleeshop"}]}}
+    cs = comments_from_payload(payload)
+    assert len(cs) == 2
+    assert cs[0].text == "반갑습니다 \n새이웃&선물"
+    assert cs[0].blog_id == "uncleeshop"
+    assert cs[1].deleted
+    dom = [Comment("초코인", "uncleeshop", "반갑습니다\n새이웃&선물", source="dom")]
+    assert len(merge_comments(cs, dom)) == 2
