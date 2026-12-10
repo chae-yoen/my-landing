@@ -12,3 +12,11 @@ class LoginRequired(Exception):
 
 class BrowserUnavailable(Exception):
     pass
+
+
+def is_closed_error(e: BaseException) -> bool:
+    """브라우저 창/탭이 닫혀서 생긴 오류인지(이 경우 '글 없음' 등으로 잘못 판단하면 안 됨)."""
+    s = str(e).lower()
+    return ("has been closed" in s or "target closed" in s or "browser has been closed" in s
+            or "target page, context or browser" in s or "connection closed" in s
+            or "inside the asyncio loop" in s)

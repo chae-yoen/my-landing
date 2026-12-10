@@ -138,3 +138,34 @@ def test_full_demo_flow(env):
     before = len(db.list_visits(rid))
     eng._job_collect(DEMO_POST_URL)
     assert len(db.list_visits(rid)) == before
+
+
+def test_keeps_going_after_user_closes_browser(env):
+    """사용자가 브라우저 창을 닫아도 다시 열어서 하던 작업을 이어가야 한다."""
+    eng, db, store = env
+    alerts = []
+    eng.sig.alert.connect(lambda t, m: alerts.append((t, m)))
+    rid = db.list_runs()[0]["id"]
+    for v in db.list_visits(rid):
+        if v.blog_id in ("cafe_hopper", "forest_walk"):
+            db.update_visit(v.id, status="pending", error_reason=None)
+    eng._ensure_browser()
+    eng.run_id, eng.pipeline_on, eng.paused, eng._processed = rid, True, False, 0
+
+    eng.browser.ctx.close()  # ← 사용자가 브라우저 창을 닫음
+    for _ in range(6):
+        if db.next_pending(rid) is None:
+            break
+        eng._next_step_at = 0
+        eng._pipeline_step()
+    vs = _by_blog(db, rid)
+    assert vs["cafe_hopper"].status in ("generating", "review")
+    assert vs["forest_walk"].status in ("generating", "review")
+    assert not eng.paused and not alerts, alerts
+    assert eng.browser.alive
+
+    # 닫힌 뒤 사용자 작업(원본 글 열기 등)도 자동으로 다시 열어서 처리
+    eng.browser.ctx.close()
+    eng._run_job("open", (urls.blog_home_url("food_lover"),))
+    assert eng.browser.alive and not alerts, alerts
+    eng.pipeline_on = False

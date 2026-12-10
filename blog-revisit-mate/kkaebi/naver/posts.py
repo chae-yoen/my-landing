@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 
 from . import urls
-from .errors import BlockedByNaver, SkipVisit
+from .errors import BlockedByNaver, SkipVisit, is_closed_error
 
 
 @dataclass
@@ -181,8 +181,9 @@ class PostReader:
                     return refs
         except BlockedByNaver:
             raise
-        except Exception:
-            pass
+        except Exception as e:
+            if is_closed_error(e):
+                raise  # 창이 닫힌 것: '글 없음'으로 잘못 건너뛰지 않도록 그대로 올려 보냄
         # 2) 모바일 글 목록 JSON
         try:
             resp = self.b.goto(urls.post_list_api_url(blog_id), settle=False)
@@ -192,8 +193,9 @@ class PostReader:
                     return refs
         except BlockedByNaver:
             raise
-        except Exception:
-            pass
+        except Exception as e:
+            if is_closed_error(e):
+                raise  # 창이 닫힌 것: '글 없음'으로 잘못 건너뛰지 않도록 그대로 올려 보냄
         # 3) 모바일 홈 화면 링크
         try:
             self.b.goto(urls.mobile_home_url(blog_id))
@@ -216,8 +218,9 @@ class PostReader:
                 raise SkipVisit("블로그가 비공개이거나 존재하지 않아요")
         except (BlockedByNaver, SkipVisit):
             raise
-        except Exception:
-            pass
+        except Exception as e:
+            if is_closed_error(e):
+                raise
         raise SkipVisit("게시글이 없어서 답방 대상에서 제외했어요(글이 없거나 비공개 블로그)")
 
     # ---------------- 본문 ----------------

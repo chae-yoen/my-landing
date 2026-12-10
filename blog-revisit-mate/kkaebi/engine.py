@@ -24,7 +24,7 @@ from .db import Database, now
 from .naver import urls
 from .naver.browser import NaverBrowser
 from .naver.comments import CommentReader, find_my_comment, html_to_text, parse_jsonp, unique_commenters
-from .naver.errors import BlockedByNaver, BrowserUnavailable, SkipVisit
+from .naver.errors import BlockedByNaver, BrowserUnavailable, SkipVisit, is_closed_error
 from .naver.posts import PostReader, ref_url
 
 log = logging.getLogger("kkaebi")
@@ -48,8 +48,7 @@ class EngineSignals(QObject):
 
 
 def _is_closed_error(e: Exception) -> bool:
-    s = str(e).lower()
-    return "has been closed" in s or "target closed" in s or "browser has been closed" in s
+    return is_closed_error(e)
 
 
 class Engine(QThread):
@@ -154,8 +153,24 @@ class Engine(QThread):
             self.browser = NaverBrowser(s, demo=s.demo_mode, log=self._log)
         self.browser.settings = s
         if not self.browser.alive:
+            reopened = self.browser.ever_started
+            # 닫힌 브라우저의 탭은 더 이상 쓸 수 없으니 정리
+            self._watch = None
+            self._preload = None
             self.browser.start()
+            if reopened:
+                self._log("브라우저 창이 닫혀 있어서 다시 열었어요. (로그인 상태는 그대로예요) 하던 작업을 이어서 할게요.")
         return self.browser
+
+    def _browser_closed(self):
+        """사용자가 브라우저 창을 닫았을 때: 다음 작업 때 자동으로 다시 열리도록 표시만 한다."""
+        if self.browser is not None:
+            self.browser.mark_closed()
+        self._watch = None
+        self._preload = None
+        now_t = time.time()
+        self._closed_times = [t for t in getattr(self, "_closed_times", []) if now_t - t < 300] + [now_t]
+        return len(self._closed_times)
 
     def _pause_with_alert(self, title: str, msg: str):
         if self.pipeline_on:
@@ -189,7 +204,8 @@ class Engine(QThread):
                 log.error("engine loop error: %s", traceback.format_exc())
                 self.sig.busy.emit("")
                 if _is_closed_error(e):
-                    self._pause_with_alert("브라우저 종료", "브라우저 창이 닫혔어요. 다시 열려면 [네이버 로그인]을 눌러 주세요.")
+                    self._browser_closed()
+                    self._log("브라우저 창이 닫혔어요. 필요할 때 자동으로 다시 열게요.")
                 else:
                     self._log(f"내부 오류: {e}")
         try:
@@ -203,7 +219,14 @@ class Engine(QThread):
         if fn is None:
             return
         try:
-            fn(*args)
+            try:
+                fn(*args)
+            except Exception as e:
+                if not _is_closed_error(e):
+                    raise
+                # 브라우저가 닫혀 있었으면 다시 열고 한 번 더 시도
+                self._browser_closed()
+                fn(*args)
         except BrowserUnavailable as e:
             self.sig.alert.emit("브라우저 실행 실패", str(e))
         except BlockedByNaver as e:
@@ -211,8 +234,8 @@ class Engine(QThread):
         except Exception as e:
             log.error("job %s failed: %s", name, traceback.format_exc())
             if _is_closed_error(e):
-                self.browser = None if self.browser and not self.browser.alive else self.browser
-                self.sig.alert.emit("브라우저 종료", "브라우저 창이 닫혔어요. 다시 시도해 주세요.")
+                self._browser_closed()
+                self.sig.alert.emit("브라우저 종료", "브라우저 창이 닫혀서 이 작업을 하지 못했어요. 다시 한 번 눌러 주세요.")
             else:
                 self.sig.alert.emit("오류", f"{e}")
         finally:
@@ -571,8 +594,18 @@ class Engine(QThread):
             self.db.update_visit(v.id, status="pending" if closed else "error", error_reason=reason)
             log.error("pipeline error: %s", traceback.format_exc())
             if closed:
+                # 사용자가 브라우저를 닫아도 멈추지 않고, 다시 열어서 이 이웃부터 이어서 한다
                 self._processed -= 1
-                self._pause_with_alert("브라우저 종료", "브라우저 창이 닫혀서 일시정지했어요. [재개]를 누르면 다시 열어요.")
+                self.db.update_visit(v.id, status="pending", error_reason=None)
+                n = self._browser_closed()
+                if n >= 4:
+                    self._pause_with_alert(
+                        "브라우저가 자꾸 닫혀요",
+                        "5분 안에 브라우저가 여러 번 닫혀서 잠깐 멈췄어요. 브라우저를 그대로 두고 [재개]를 눌러 주세요.\n"
+                        "(브라우저 창은 최소화해 둬도 괜찮아요)")
+                else:
+                    self._log("브라우저 창이 닫혔어요. 다시 열어서 이어서 할게요.")
+                    self._next_step_at = time.time() + 1
             else:
                 self._consecutive_errors += 1
                 self._log(f"{v.nickname}님 처리 중 오류: {reason}")

@@ -53,6 +53,9 @@ class NaverBrowser:
 
     # ------------------------------------------------------------------
     def _channels(self) -> list[str]:
+        if self.channel_used:
+            # 다시 열 때는 처음 쓴 브라우저 그대로(다른 브라우저가 같은 프로필을 쓰면 안 됨)
+            return [self.channel_used]
         ch = (self.settings.browser_channel or "auto").lower()
         if ch != "auto":
             return [ch]
@@ -102,12 +105,16 @@ class NaverBrowser:
                     kwargs["executable_path"] = exe
             else:
                 kwargs["channel"] = ch
-            try:
-                self.ctx = self._pw.chromium.launch_persistent_context(**kwargs)
-                self.channel_used = ch
+            for attempt in range(3 if self.channel_used else 1):
+                try:
+                    self.ctx = self._pw.chromium.launch_persistent_context(**kwargs)
+                    self.channel_used = ch
+                    break
+                except Exception as e:  # 해당 브라우저가 없음 / 방금 닫힌 창이 아직 정리 중
+                    errors.append(f"{ch}: {str(e).splitlines()[0][:120]}")
+                    time.sleep(1.5)
+            if self.ctx is not None:
                 break
-            except Exception as e:  # 해당 브라우저가 설치되어 있지 않음
-                errors.append(f"{ch}: {str(e).splitlines()[0][:120]}")
         if self.ctx is None:
             raise BrowserUnavailable(
                 "브라우저를 실행하지 못했어요. Microsoft Edge 또는 Chrome 이 설치되어 있는지 확인해 주세요.\n"
@@ -130,6 +137,19 @@ class NaverBrowser:
         self._closed = True
         self.ctx = None
         self._work_page = None
+
+    def mark_closed(self):
+        """창이 닫혔다는 것을 확실히 표시(Playwright 자체는 유지해서 다음에 바로 다시 열 수 있게)."""
+        try:
+            if self.ctx is not None:
+                self.ctx.close()
+        except Exception:
+            pass
+        self._on_closed()
+
+    @property
+    def ever_started(self) -> bool:
+        return self.channel_used != ""
 
     def close(self):
         try:
