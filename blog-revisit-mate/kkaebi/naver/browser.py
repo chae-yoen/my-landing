@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import html
 import json
 import os
 import random
@@ -20,6 +21,18 @@ from . import urls
 from .errors import BlockedByNaver, BrowserUnavailable
 
 _SELECTORS_FILE = Path(__file__).with_name("selectors.json")
+
+
+_HOME_DEFAULT_MSG = "다음 '검토 대기' 이웃을 준비하고 있어요. 준비되면 그 이웃의 댓글 창이 자동으로 열려요."
+_HOME_HTML = """<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>깨비 답방 메이트</title>
+<style>body{font-family:'Malgun Gothic','Apple SD Gothic Neo',sans-serif;background:#fff;color:#222;
+display:flex;align-items:center;justify-content:center;height:100vh;margin:0}
+.box{max-width:560px;padding:36px 40px;border:2px solid #03C75A;border-radius:18px;text-align:center}
+h1{color:#03C75A;font-size:24px;margin:0 0 16px}p{font-size:16px;line-height:1.7;margin:8px 0}
+.sub{color:#888;font-size:13px}</style></head><body><div class="box">
+<h1>🧡 깨비의 블로그 답방 메이트</h1><p>{msg}</p>
+<p class="sub">맨 왼쪽 탭은 프로그램이 이웃 글을 읽는 분석용 탭이에요. 건너뛸 블로그도 지나가니 신경 쓰지 않아도 돼요.</p>
+</div></body></html>"""
 
 
 def _norm(s: str) -> str:
@@ -46,6 +59,7 @@ class NaverBrowser:
         self._pw = None
         self.ctx = None
         self._work_page = None
+        self._home_page = None  # 사용자에게 보여 주는 '안내 탭' (검토 대기 이웃이 없을 때 앞에 보임)
         self._closed = True
         self._last_nav = 0.0
         self.channel_used = ""
@@ -137,6 +151,7 @@ class NaverBrowser:
         self._closed = True
         self.ctx = None
         self._work_page = None
+        self._home_page = None
 
     def mark_closed(self):
         """창이 닫혔다는 것을 확실히 표시(Playwright 자체는 유지해서 다음에 바로 다시 열 수 있게)."""
@@ -241,9 +256,45 @@ class NaverBrowser:
         return "NID_AUT" in names and "NID_SES" in names
 
     def open_login(self):
-        p = self.page
+        # 로그인은 사진(보안 문자 등)이 다 보이는 일반 탭에서 한다
+        if not self.alive:
+            self.start()
+        p = self.ctx.new_page()
         p.goto(urls.LOGIN_URL, wait_until="domcontentloaded")
         p.bring_to_front()
+
+    def show_home(self, msg: str = "", front: bool = True):
+        """안내 탭을 보여 준다.
+
+        이웃 글을 읽는 '분석용 탭'은 건너뛸 블로그도 지나가므로, 사용자가 볼 탭은
+        이 안내 탭과 '검토 대기' 이웃의 댓글 창뿐이 되도록 앞에 세워 둔다.
+        """
+        if not self.alive:
+            return None
+        p = self._home_page
+        if p is None or p.is_closed():
+            p = self.ctx.new_page()
+            self._home_page = p
+        try:
+            p.set_content(_HOME_HTML.replace("{msg}", html.escape(msg or _HOME_DEFAULT_MSG)))
+        except Exception:
+            pass
+        if front:
+            try:
+                p.bring_to_front()
+            except Exception:
+                pass
+        return p
+
+    def has_home(self) -> bool:
+        return self._home_page is not None and not self._home_page.is_closed()
+
+    def reveal(self, url: str):
+        """보안 확인 화면처럼 사용자가 직접 봐야 하는 화면을 사진까지 다 보이는 탭으로 연다."""
+        try:
+            self.open_for_user(url)
+        except Exception:
+            pass
 
     def fetch_my_blog_id(self) -> str | None:
         if self.demo and self.demo_server:

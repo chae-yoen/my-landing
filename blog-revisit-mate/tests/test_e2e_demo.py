@@ -83,6 +83,12 @@ def test_full_demo_flow(env):
     assert vs["secret_nb"].status == "skipped"
     assert vs["nocomment_blog"].status == "skipped" and "댓글" in vs["nocomment_blog"].error_reason
     assert not alerts, alerts
+    # 분석용 탭 대신 보여 줄 안내 탭이 있어야 함
+    assert eng.browser.has_home()
+    # 건너뛴 블로그는 댓글 창을 띄우지 않음 (검토 대기만)
+    eng._job_preload(vs["hotel_note"].id)
+    eng._job_preload(vs["secret_nb"].id)
+    assert eng._preload is None
 
     # 3) 본문 추출: 광고/링크 미리보기/해시태그/프로필/다른 글 목록 제외
     body = vs["food_lover"].target_body

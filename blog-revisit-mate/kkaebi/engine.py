@@ -240,6 +240,7 @@ class Engine(QThread):
         except BrowserUnavailable as e:
             self.sig.alert.emit("브라우저 실행 실패", str(e))
         except BlockedByNaver as e:
+            self._reveal_block()
             self._pause_with_alert("네이버 보안 확인 감지", f"{e}\n\n프로그램은 보안 확인을 우회하지 않아요. 브라우저 창에서 직접 처리한 뒤 충분히 쉬었다가 다시 시도해 주세요.")
         except Exception as e:
             log.error("job %s failed: %s", name, traceback.format_exc())
@@ -294,6 +295,12 @@ class Engine(QThread):
             self.my_blog_id = bid
             self.store.update(my_blog_id=bid)
         self._log(f"로그인 확인 완료 (내 블로그: {self.my_blog_id or '확인 못 함'})")
+        try:
+            if self.browser and self.browser.alive and not self._user_tab_open():
+                self.browser.show_home("로그인 완료! 이제 프로그램에서 [댓글 작성자 불러오기] → [작업 시작]을 눌러 주세요. "
+                                       "'검토 대기' 이웃이 생기면 그 이웃의 댓글 창이 여기에 하나씩 열려요.", front=True)
+        except Exception:
+            pass
         self.sig.login_changed.emit(True, self.my_blog_id or "")
 
     def _job_open(self, url: str):
@@ -443,6 +450,30 @@ class Engine(QThread):
         try:
             if page is not None and not page.is_closed():
                 page.close()
+                self._show_home_if_free()
+        except Exception:
+            pass
+
+    def _user_tab_open(self) -> bool:
+        """사용자가 볼 탭(등록 중인 댓글 창, 다음 이웃 댓글 창)이 열려 있는지."""
+        if self._watch and not self._watch["closed"]:
+            return True
+        pre = self._preload
+        try:
+            return bool(pre) and not pre["page"].is_closed()
+        except Exception:
+            return False
+
+    def _show_home_if_free(self):
+        """보여 줄 '검토 대기' 댓글 창이 없으면 안내 탭을 앞에 세운다(분석용 탭이 보이지 않게)."""
+        if self.browser and self.browser.alive and not self._user_tab_open():
+            self.browser.show_home(front=True)
+
+    def _reveal_block(self):
+        """보안 확인 화면은 사용자가 직접 처리해야 하니, 사진까지 다 보이는 탭으로 앞에 띄운다."""
+        try:
+            if self.browser and self.browser.alive and self.browser._work_page is not None:
+                self.browser.reveal(self.browser._work_page.url)
         except Exception:
             pass
 
@@ -495,6 +526,7 @@ class Engine(QThread):
             ok = self._job_verify(vid, auto=True)
         except BlockedByNaver as ex:
             e["next"] = t + 1800
+            self._reveal_block()
             self._pause_with_alert("네이버 보안 확인 감지", f"{ex}\n\n프로그램은 보안 확인을 우회하지 않아요. 브라우저 창에서 직접 처리해 주세요.")
             return
         except Exception as ex:
@@ -540,6 +572,7 @@ class Engine(QThread):
             self._watch = None
             self._draft_pages.pop(v.id, None)
             self._bg_schedule(v.id, 2)
+            self._show_home_if_free()
             self._log(f"{v.nickname}님 댓글 창이 닫혔어요. 등록했는지는 뒤에서 알아서 확인할게요 👀")
             return
         if not posted:
@@ -555,6 +588,7 @@ class Engine(QThread):
             ok = self._job_verify(v.id, auto=True)
         except BlockedByNaver as e:
             self._watch = None
+            self._reveal_block()
             self._pause_with_alert("네이버 보안 확인 감지", f"{e}\n\n프로그램은 보안 확인을 우회하지 않아요. 브라우저 창에서 직접 처리해 주세요.")
             return
         except Exception as e:
@@ -644,6 +678,9 @@ class Engine(QThread):
         self.sig.busy.emit(f"{v.nickname}님 블로그 분석 중…")
         try:
             b = self._ensure_browser()
+            if not b.has_home():
+                # 분석용 탭(건너뛸 블로그도 지나감) 대신 안내 탭이 보이게
+                b.show_home(front=not self._user_tab_open())
             pr = PostReader(b)
             ref = pr.latest_ref(v.blog_id)
             if not v.is_test and self.db.target_already_done(ref_url(ref), exclude_visit=v.id):
@@ -674,6 +711,7 @@ class Engine(QThread):
         except BlockedByNaver as e:
             self.db.update_visit(v.id, status="pending")
             self._processed -= 1
+            self._reveal_block()
             self._pause_with_alert(
                 "네이버 보안 확인 감지",
                 f"{e}\n\n프로그램은 보안 확인을 우회하지 않고 작업을 멈췄어요. 브라우저 창에서 직접 처리하고, 충분히 쉬었다가 [재개]를 눌러 주세요.",
