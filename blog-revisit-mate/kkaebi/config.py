@@ -1,0 +1,155 @@
+"""앱 경로와 사용자 설정(JSON)을 관리한다.
+
+민감 정보(API 키)는 여기 저장하지 않는다 → secrets_store.py 참고.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import threading
+from dataclasses import asdict, dataclass, field, fields
+from pathlib import Path
+
+from .ai.prompts import DEFAULT_EXAMPLES, DEFAULT_RULES
+
+APP_NAME = "깨비의 블로그 답방 메이트"
+APP_ID = "KkaebiBlogMate"
+
+# 1M 토큰당 USD 가격 (2026-11 기준 공개 가격). 설정 파일에서 덮어쓸 수 있다.
+DEFAULT_PRICES = {
+    "claude-opus-5-5": {"input": 4.00, "output": 20.00, "cache_read": 0.20},
+    "claude-sonnet-5-5": {"input": 2.00, "output": 10.00, "cache_read": 0.10},
+    "claude-haiku-5-5": {"input": 0.10, "output": 0.50, "cache_read": 0.01},
+    # 서버 측 대체(fallback) 모델이 응답한 경우를 위한 가격
+    "claude-opus-5": {"input": 5.00, "output": 25.00, "cache_read": 0.50},
+    "claude-opus-4-8": {"input": 5.00, "output": 25.00, "cache_read": 0.50},
+    "claude-sonnet-5": {"input": 2.00, "output": 10.00, "cache_read": 0.20},
+}
+
+MODEL_CHOICES = [
+    ("claude-opus-5-5", "Claude Opus 5.5 (가장 자연스러움 · 기본값)"),
+    ("claude-sonnet-5-5", "Claude Sonnet 5.5 (품질/비용 균형)"),
+    ("claude-haiku-5-5", "Claude Haiku 5.5 (가장 저렴)"),
+]
+
+
+def data_dir() -> Path:
+    """사용자별 데이터 폴더 (DB, 브라우저 세션, 로그)."""
+    env = os.environ.get("KKAEBI_DATA_DIR")
+    if env:
+        p = Path(env)
+    elif sys.platform == "win32":
+        p = Path(os.environ.get("LOCALAPPDATA", str(Path.home() / "AppData" / "Local"))) / APP_ID
+    elif sys.platform == "darwin":
+        p = Path.home() / "Library" / "Application Support" / APP_ID
+    else:
+        p = Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local" / "share"))) / APP_ID
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def db_path() -> Path:
+    return data_dir() / "kkaebi.sqlite3"
+
+
+def browser_profile_dir(demo: bool = False) -> Path:
+    p = data_dir() / ("browser_profile_demo" if demo else "browser_profile")
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def logs_dir() -> Path:
+    p = data_dir() / "logs"
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def debug_dir() -> Path:
+    p = data_dir() / "debug"
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def settings_path() -> Path:
+    return data_dir() / "settings.json"
+
+
+@dataclass
+class Settings:
+    # --- AI ---
+    model: str = "claude-opus-5-5"
+    effort: str = "low"  # 짧은 댓글이라 low 로 충분. 설정에서 변경 가능
+    max_body_chars: int = 4000
+    auto_regenerate_on_violation: bool = True
+    similarity_threshold: float = 0.55
+    recent_compare_count: int = 30
+    style_rules: str = DEFAULT_RULES
+    style_examples: str = DEFAULT_EXAMPLES
+    prices: dict = field(default_factory=lambda: json.loads(json.dumps(DEFAULT_PRICES)))
+    usd_krw: float = 1400.0
+
+    # --- 안전 / 속도 제한 ---
+    min_delay_sec: float = 4.0  # 블로그와 블로그 사이 대기(최소)
+    max_delay_sec: float = 9.0  # 블로그와 블로그 사이 대기(최대)
+    nav_gap_sec: float = 2.5  # 페이지 이동 사이 최소 간격
+    max_blogs_per_run: int = 30  # '작업 시작' 1회당 분석할 최대 블로그 수
+    daily_comment_limit: int = 40  # 하루 최대 승인(등록) 댓글 수
+    min_comment_interval_sec: int = 40  # 댓글 승인 사이 최소 간격
+    max_consecutive_errors: int = 3  # 연속 오류 시 자동 일시정지
+    max_comment_pages: int = 15  # 댓글 '더보기'/페이지 최대 확인 횟수
+
+    # --- 모드 ---
+    test_mode: bool = False  # 실제 등록 없이 기록만 남김
+    demo_mode: bool = False  # 네이버 대신 내장 샘플 데이터 사용
+
+    # --- 브라우저 ---
+    browser_channel: str = "auto"  # auto / msedge / chrome / chromium
+    my_blog_id: str = ""
+
+    def price_for(self, model: str) -> dict | None:
+        return self.prices.get(model) or DEFAULT_PRICES.get(model)
+
+
+class SettingsStore:
+    """스레드 안전한 설정 저장소."""
+
+    def __init__(self, path: Path | None = None):
+        self.path = path or settings_path()
+        self._lock = threading.Lock()
+        self._settings = self._load()
+
+    def _load(self) -> Settings:
+        s = Settings()
+        if self.path.exists():
+            try:
+                raw = json.loads(self.path.read_text(encoding="utf-8"))
+                known = {f.name for f in fields(Settings)}
+                for k, v in raw.items():
+                    if k in known:
+                        setattr(s, k, v)
+            except Exception:
+                # 설정 파일이 깨졌으면 백업 후 기본값 사용
+                try:
+                    self.path.replace(self.path.with_suffix(".broken.json"))
+                except OSError:
+                    pass
+        # 새 모델 가격이 추가된 경우 병합
+        for m, p in DEFAULT_PRICES.items():
+            s.prices.setdefault(m, p)
+        return s
+
+    def get(self) -> Settings:
+        with self._lock:
+            return Settings(**json.loads(json.dumps(asdict(self._settings))))
+
+    def update(self, **changes) -> Settings:
+        with self._lock:
+            for k, v in changes.items():
+                if not hasattr(self._settings, k):
+                    raise AttributeError(k)
+                setattr(self._settings, k, v)
+            tmp = self.path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(asdict(self._settings), ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.replace(self.path)
+            return Settings(**json.loads(json.dumps(asdict(self._settings))))

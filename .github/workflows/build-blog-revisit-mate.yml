@@ -1,0 +1,80 @@
+name: Build blog-revisit-mate (깨비의 블로그 답방 메이트)
+
+on:
+  push:
+    paths:
+      - "blog-revisit-mate/**"
+      - ".github/workflows/build-blog-revisit-mate.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            artifact: KkaebiBlogMate-Windows
+          - os: macos-latest
+            artifact: KkaebiBlogMate-macOS
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: blog-revisit-mate
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt pyinstaller pytest
+
+      - name: Unit tests
+        run: python -m pytest -q tests/test_units.py tests/test_generator_http.py
+
+      - name: Build app
+        run: pyinstaller --noconfirm packaging/kkaebi.spec
+
+      - name: Self-test packaged app (Windows, demo data, headless)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          KKAEBI_HEADLESS: "1"
+        run: |
+          $exe = Get-ChildItem -Path dist -Recurse -Filter *.exe | Where-Object { $_.Name -like "*답방*" } | Select-Object -First 1
+          $p = Start-Process -FilePath $exe.FullName -ArgumentList "--selftest" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "selftest failed: $($p.ExitCode)" }
+
+      - name: Self-test packaged app (macOS, demo data, headless)
+        if: runner.os == 'macOS'
+        env:
+          KKAEBI_HEADLESS: "1"
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          APP_BIN=$(ls -d dist/*.app/Contents/MacOS/* | head -1)
+          "$APP_BIN" --selftest
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $dir = Get-ChildItem -Path dist -Directory | Select-Object -First 1
+          Copy-Item "사용설명서.md" $dir.FullName
+          Compress-Archive -Path $dir.FullName -DestinationPath "${{ matrix.artifact }}.zip"
+
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p pkg && cp -R dist/*.app pkg/ && cp 사용설명서.md pkg/
+          ditto -c -k --sequesterRsrc --keepParent pkg "${{ matrix.artifact }}.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: blog-revisit-mate/${{ matrix.artifact }}.zip
+          retention-days: 30

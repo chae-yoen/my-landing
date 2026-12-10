@@ -1,0 +1,110 @@
+"""실제 Anthropic SDK 로 요청을 만들어 로컬 가짜 서버에 보내 요청 형식/응답 처리를 검증한다(과금 없음)."""
+import json
+import os
+import sys
+import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+os.environ.setdefault("KKAEBI_DATA_DIR", tempfile.mkdtemp(prefix="kkaebi_gen_"))
+
+import anthropic  # noqa: E402
+
+from kkaebi.ai.generator import AIError, CommentGenerator  # noqa: E402
+from kkaebi.config import Settings  # noqa: E402
+
+REQUESTS = []
+RESPONSES = []
+
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_POST(self):
+        n = int(self.headers.get("content-length", 0))
+        REQUESTS.append({"path": self.path, "headers": dict(self.headers), "body": json.loads(self.rfile.read(n))})
+        status, payload = RESPONSES.pop(0)
+        data = json.dumps(payload).encode()
+        self.send_response(status)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+def _msg(text, model="claude-opus-5-5", stop="end_turn"):
+    return 200, {
+        "id": "msg_1", "type": "message", "role": "assistant", "model": model,
+        "content": [{"type": "text", "text": text}], "stop_reason": stop, "stop_sequence": None,
+        "usage": {"input_tokens": 2500, "output_tokens": 400, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0},
+    }
+
+
+def _gen(model="claude-opus-5-5"):
+    srv = HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    s = Settings(model=model)
+    g = CommentGenerator("sk-ant-test", s)
+    g._client = anthropic.Anthropic(api_key="sk-ant-test", base_url=f"http://127.0.0.1:{srv.server_port}", max_retries=0)
+    return g, srv
+
+
+GOOD = {"candidate_1": "옥수수 감자채전에 수란을 톡 터뜨려 먹으면 넘 맛있겠어용ㅎㅎ 진미채랑 크림치즈 조합도 신선하네요 😋",
+        "candidate_2": "가장자리가 과자처럼 바삭하다니 식감이 궁금해지네요! 저녁엔 웨이팅이 있다는 팁도 참고할게요 🥔",
+        "mentioned_details": ["옥수수 감자채전", "수란"]}
+
+
+def test_request_shape_and_parse():
+    REQUESTS.clear()
+    RESPONSES[:] = [_msg(json.dumps(GOOD, ensure_ascii=False))]
+    g, srv = _gen()
+    res = g.generate("성수동 감자전", "본문 내용 " * 10, ["예전 댓글 😊"])
+    srv.shutdown()
+    req = REQUESTS[0]
+    body = req["body"]
+    assert req["path"].startswith("/v1/messages")
+    assert body["model"] == "claude-opus-5-5"
+    assert body["fallbacks"] == "default"
+    assert "server-side-fallback-2026-07-01" in req["headers"].get("anthropic-beta", "")
+    assert body["output_config"]["format"]["type"] == "json_schema"
+    assert body["output_config"]["effort"] == "low"
+    assert "thinking" not in body and "temperature" not in body
+    assert "<post>" in body["messages"][0]["content"] and "예전 댓글" in body["messages"][0]["content"]
+    assert "데이터" in body["system"][0]["text"]
+    assert [c.text for c in res.candidates] == [GOOD["candidate_1"], GOOD["candidate_2"]]
+    assert all(not [w for w in c.warnings if not w.startswith("참고:")] for c in res.candidates), res.candidates
+    assert len(res.usage) == 1 and abs(res.usage[0].cost_usd - (2500 * 4 + 400 * 20) / 1e6) < 1e-9
+
+
+def test_haiku_no_fallback_and_auto_regenerate():
+    REQUESTS.clear()
+    bad = {"candidate_1": "정말 맛있어 보입니다ㅋㅋㅋ", "candidate_2": GOOD["candidate_2"], "mentioned_details": []}
+    RESPONSES[:] = [_msg(json.dumps(bad, ensure_ascii=False), "claude-haiku-5-5"),
+                    _msg(json.dumps(GOOD, ensure_ascii=False), "claude-haiku-5-5")]
+    g, srv = _gen("claude-haiku-5-5")
+    res = g.generate("t", "본문 " * 20, [])
+    srv.shutdown()
+    assert len(REQUESTS) == 2
+    assert "fallbacks" not in REQUESTS[0]["body"]
+    assert "revision_note" in REQUESTS[1]["body"]["messages"][0]["content"]
+    assert res.candidates[0].text == GOOD["candidate_1"]
+
+
+def test_refusal_and_auth_errors():
+    RESPONSES[:] = [_msg("", stop="refusal")]
+    g, srv = _gen()
+    try:
+        g.generate("t", "b" * 50, [])
+        raise AssertionError("should fail")
+    except AIError as e:
+        assert "거절" in str(e)
+    RESPONSES[:] = [(401, {"type": "error", "error": {"type": "authentication_error", "message": "invalid x-api-key"}})]
+    try:
+        g.generate("t", "b" * 50, [])
+        raise AssertionError("should fail")
+    except AIError as e:
+        assert "API 키" in str(e)
+    srv.shutdown()

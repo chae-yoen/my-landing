@@ -1,0 +1,452 @@
+"""작업 엔진.
+
+- 브라우저(Playwright)는 이 스레드 하나에서만 다룬다(Playwright 동기 API 규칙).
+- 화면(GUI)은 submit() 으로 작업을 맡기고, 결과는 Qt 시그널로 받는다.
+- 이웃 블로그 분석은 '파이프라인'으로 한 명씩 천천히(대기 시간 포함) 진행한다.
+- AI 생성은 별도 스레드 풀에서 처리해 브라우저 작업과 겹쳐 진행된다.
+"""
+from __future__ import annotations
+
+import logging
+import queue
+import random
+import time
+import traceback
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+
+from PySide6.QtCore import QObject, QThread, Signal
+
+from . import secrets_store
+from .ai.generator import AIError, CommentGenerator, MockGenerator
+from .config import SettingsStore
+from .db import Database, now
+from .naver import urls
+from .naver.browser import NaverBrowser
+from .naver.comments import CommentReader, find_my_comment, unique_commenters
+from .naver.errors import BlockedByNaver, BrowserUnavailable, SkipVisit
+from .naver.posts import PostReader
+
+log = logging.getLogger("kkaebi")
+
+MODE_REAL, MODE_TEST, MODE_DEMO = 0, 1, 2
+MODE_LABELS = {MODE_REAL: "실제", MODE_TEST: "테스트", MODE_DEMO: "데모"}
+
+
+class EngineSignals(QObject):
+    log = Signal(str)
+    visit_changed = Signal(int)
+    run_changed = Signal(int)
+    login_changed = Signal(bool, str)
+    alert = Signal(str, str)
+    state_changed = Signal(str)  # idle / running / paused
+    collect_done = Signal(int)
+    verify_result = Signal(int, bool, str)
+    usage_changed = Signal()
+    busy = Signal(str)  # 현재 하는 일 (빈 문자열이면 한가함)
+
+
+def _is_closed_error(e: Exception) -> bool:
+    s = str(e).lower()
+    return "has been closed" in s or "target closed" in s or "browser has been closed" in s
+
+
+class Engine(QThread):
+    def __init__(self, db: Database, store: SettingsStore):
+        super().__init__()
+        self.db = db
+        self.store = store
+        self.sig = EngineSignals()
+        self._q: queue.Queue = queue.Queue()
+        self._quit = False
+        self.browser: NaverBrowser | None = None
+        self.my_blog_id: str = store.get().my_blog_id
+        self.logged_in = False
+        self._waiting_login = False
+        self._last_login_poll = 0.0
+        # 파이프라인 상태
+        self.run_id: int | None = None
+        self.pipeline_on = False
+        self.paused = False
+        self._next_step_at = 0.0
+        self._processed = 0
+        self._consecutive_errors = 0
+        self._ai_errors = 0
+        self._pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="ai")
+
+    # ================= 외부(GUI)에서 호출 =================
+    def submit(self, name: str, *args):
+        self._q.put((name, args))
+
+    def shutdown(self):
+        self._quit = True
+        self._q.put(("noop", ()))
+
+    def start_pipeline(self, run_id: int) -> str | None:
+        s = self.store.get()
+        run = self.db.get_run(run_id)
+        if run is None:
+            return "작업을 찾을 수 없어요."
+        mode = run["is_test"]
+        if mode == MODE_REAL and not secrets_store.get_api_key():
+            return "AI API 키가 없어요. [설정 > AI API 키]에서 먼저 등록해 주세요.\n(키 없이 시험해 보려면 테스트 모드를 켜 주세요.)"
+        if mode == MODE_REAL and not self.logged_in:
+            return "먼저 [네이버 로그인]을 완료해 주세요."
+        self.run_id = run_id
+        self.pipeline_on = True
+        self.paused = False
+        self._processed = 0
+        self._consecutive_errors = 0
+        self._ai_errors = 0
+        self._next_step_at = 0.0
+        self._emit_state()
+        self._log(f"작업 시작 (최대 {s.max_blogs_per_run}개 블로그, {MODE_LABELS[mode]} 모드)")
+        return None
+
+    def pause(self):
+        if self.pipeline_on:
+            self.paused = True
+            self._emit_state()
+            self._log("일시정지했어요. 지금 하던 블로그까지만 마무리해요.")
+
+    def resume(self):
+        if self.pipeline_on and self.paused:
+            self.paused = False
+            self._consecutive_errors = 0
+            self._ai_errors = 0
+            self._next_step_at = time.time() + 1
+            self._emit_state()
+            self._log("다시 시작해요.")
+
+    def stop(self, silent: bool = False):
+        if self.pipeline_on:
+            self.pipeline_on = False
+            self.paused = False
+            self._emit_state()
+            if not silent:
+                self._log("작업을 종료했어요. 남은 이웃은 '대기'로 남아 있어 나중에 이어서 할 수 있어요.")
+
+    # ================= 내부 유틸 =================
+    def _log(self, msg: str):
+        log.info(msg)
+        self.sig.log.emit(f"[{datetime.now().strftime('%H:%M:%S')}] {msg}")
+
+    def _emit_state(self):
+        st = "idle"
+        if self.pipeline_on:
+            st = "paused" if self.paused else "running"
+        self.sig.state_changed.emit(st)
+
+    def _ensure_browser(self) -> NaverBrowser:
+        s = self.store.get()
+        if self.browser is not None and self.browser.demo != s.demo_mode:
+            self._log("모드가 바뀌어 브라우저를 다시 시작해요.")
+            self.browser.close()
+            self.browser = None
+            self.logged_in = False
+            self.sig.login_changed.emit(False, "")
+        if self.browser is None:
+            self.browser = NaverBrowser(s, demo=s.demo_mode, log=self._log)
+        self.browser.settings = s
+        if not self.browser.alive:
+            self.browser.start()
+        return self.browser
+
+    def _pause_with_alert(self, title: str, msg: str):
+        if self.pipeline_on:
+            self.paused = True
+            self._emit_state()
+        self._log(f"⚠ {title}: {msg}")
+        self.sig.alert.emit(title, msg)
+
+    # ================= 스레드 루프 =================
+    def run(self):
+        while not self._quit:
+            try:
+                job = self._q.get(timeout=0.25)
+            except queue.Empty:
+                job = None
+            if self._quit:
+                break
+            try:
+                if job:
+                    self._run_job(*job)
+                    continue
+                if self._waiting_login and time.time() - self._last_login_poll > 2.5:
+                    self._last_login_poll = time.time()
+                    self._poll_login()
+                if self.pipeline_on and not self.paused and time.time() >= self._next_step_at:
+                    self._pipeline_step()
+            except Exception as e:  # 루프는 절대 죽지 않게
+                log.error("engine loop error: %s", traceback.format_exc())
+                self.sig.busy.emit("")
+                if _is_closed_error(e):
+                    self._pause_with_alert("브라우저 종료", "브라우저 창이 닫혔어요. 다시 열려면 [네이버 로그인]을 눌러 주세요.")
+                else:
+                    self._log(f"내부 오류: {e}")
+        try:
+            if self.browser:
+                self.browser.close()
+        finally:
+            self._pool.shutdown(wait=False, cancel_futures=True)
+
+    def _run_job(self, name: str, args: tuple):
+        fn = getattr(self, f"_job_{name}", None)
+        if fn is None:
+            return
+        try:
+            fn(*args)
+        except BrowserUnavailable as e:
+            self.sig.alert.emit("브라우저 실행 실패", str(e))
+        except BlockedByNaver as e:
+            self._pause_with_alert("네이버 보안 확인 감지", f"{e}\n\n프로그램은 보안 확인을 우회하지 않아요. 브라우저 창에서 직접 처리한 뒤 충분히 쉬었다가 다시 시도해 주세요.")
+        except Exception as e:
+            log.error("job %s failed: %s", name, traceback.format_exc())
+            if _is_closed_error(e):
+                self.browser = None if self.browser and not self.browser.alive else self.browser
+                self.sig.alert.emit("브라우저 종료", "브라우저 창이 닫혔어요. 다시 시도해 주세요.")
+            else:
+                self.sig.alert.emit("오류", f"{e}")
+        finally:
+            self.sig.busy.emit("")
+
+    # ================= 작업들 =================
+    def _job_noop(self):
+        pass
+
+    def _job_login(self):
+        self.sig.busy.emit("브라우저를 여는 중…")
+        b = self._ensure_browser()
+        if b.is_logged_in():
+            self._on_logged_in()
+            return
+        b.open_login()
+        self._waiting_login = True
+        self._log("브라우저 창에서 네이버에 직접 로그인해 주세요. (2단계 인증·보안 확인도 직접 진행)")
+
+    def _job_check_login(self):
+        if self.browser and self.browser.alive:
+            if self.browser.is_logged_in():
+                self._on_logged_in()
+            else:
+                self.logged_in = False
+                self.sig.login_changed.emit(False, "")
+
+    def _poll_login(self):
+        if not (self.browser and self.browser.alive):
+            self._waiting_login = False
+            return
+        if self.browser.is_logged_in():
+            self._on_logged_in()
+
+    def _on_logged_in(self):
+        self._waiting_login = False
+        self.logged_in = True
+        bid = None
+        try:
+            bid = self.browser.fetch_my_blog_id()
+        except BlockedByNaver:
+            raise
+        except Exception:
+            pass
+        if bid:
+            self.my_blog_id = bid
+            self.store.update(my_blog_id=bid)
+        self._log(f"로그인 확인 완료 (내 블로그: {self.my_blog_id or '확인 못 함'})")
+        self.sig.login_changed.emit(True, self.my_blog_id or "")
+
+    def _job_open(self, url: str):
+        b = self._ensure_browser()
+        b.open_for_user(url)
+
+    # ---------------- 댓글 작성자 수집 ----------------
+    def _job_collect(self, url: str):
+        s = self.store.get()
+        mode = MODE_DEMO if s.demo_mode else (MODE_TEST if s.test_mode else MODE_REAL)
+        self.sig.busy.emit("댓글 작성자를 불러오는 중…")
+        b = self._ensure_browser()
+        if mode != MODE_DEMO and not b.is_logged_in():
+            self.sig.alert.emit("로그인 필요", "내 댓글을 정확히 구분하려면 먼저 [네이버 로그인]을 완료해 주세요.")
+            return
+        parsed = urls.parse_post_url(url)
+        if not parsed and "naver.me" in url:
+            b.goto(url)
+            parsed = urls.parse_post_url(b.page.url)
+        if not parsed:
+            self.sig.alert.emit("주소 확인", "네이버 블로그 게시글 주소가 아닌 것 같아요.\n예) https://blog.naver.com/내아이디/223123456789")
+            return
+        owner, log_no = parsed
+        if mode == MODE_DEMO:
+            self.my_blog_id = b.fetch_my_blog_id() or owner
+            self.logged_in = True
+            self.sig.login_changed.emit(True, self.my_blog_id)
+        my_id = self.my_blog_id or owner
+        if self.my_blog_id and owner != self.my_blog_id:
+            self._log(f"⚠ 입력한 글({owner})이 로그인한 계정({self.my_blog_id})의 글이 아닌 것 같아요. 두 계정 모두 목록에서 제외해요.")
+        self._log(f"댓글 목록을 읽는 중: {owner}/{log_no}")
+        page = CommentReader(b).read(owner, log_no, s.max_comment_pages, owner_is_me=True)
+        commenters, st = unique_commenters(page.comments, my_id)
+        commenters = [c for c in commenters if c.blog_id not in (owner, my_id)]
+        run_id = self.db.get_or_create_run(urls.canonical_post_url(owner, log_no), my_id, mode)
+        added = skipped = 0
+        for c in commenters:
+            if c.blog_id:
+                if self.db.add_visit(run_id, c.nickname, c.blog_id, c.blog_url):
+                    added += 1
+            else:
+                if self.db.add_visit(run_id, c.nickname, f"?{c.nickname}", "", status="skipped",
+                                     reason="블로그 주소를 확인할 수 없는 계정(비공개·탈퇴·익명 등)"):
+                    skipped += 1
+        self.db.touch_run(run_id)
+        self._log(
+            f"댓글 {st['comments']}개 확인(페이지 {page.pages_checked}개) → 새 이웃 {added}명 추가, "
+            f"내 댓글 {st['mine']}개·삭제 {st['deleted']}개 제외, 접근 불가 {skipped}명 건너뜀"
+        )
+        self.sig.collect_done.emit(run_id)
+
+    # ---------------- 파이프라인: 이웃 1명 분석 ----------------
+    def _pipeline_step(self):
+        s = self.store.get()
+        if self.run_id is None:
+            self.stop()
+            return
+        if self._processed >= s.max_blogs_per_run:
+            self._log(f"이번 작업 한도({s.max_blogs_per_run}개)에 도달해서 멈췄어요. 필요하면 다시 [작업 시작]을 눌러 주세요.")
+            self.stop(silent=True)
+            return
+        v = self.db.next_pending(self.run_id)
+        if v is None:
+            self._log("분석할 이웃을 모두 확인했어요. 검토 대기 중인 댓글을 확인해 주세요 🙌")
+            self.stop(silent=True)
+            return
+        self._processed += 1
+        self._next_step_at = time.time() + random.uniform(s.min_delay_sec, max(s.min_delay_sec, s.max_delay_sec))
+        self.db.update_visit(v.id, status="analyzing", error_reason=None)
+        self.sig.visit_changed.emit(v.id)
+        self.sig.busy.emit(f"{v.nickname}님 블로그 분석 중…")
+        try:
+            b = self._ensure_browser()
+            post = PostReader(b).latest_post(v.blog_id)
+            if not v.is_test and self.db.target_already_done(post.url, exclude_visit=v.id):
+                raise SkipVisit("이미 답방(댓글) 완료한 게시글이에요")
+            cpage = CommentReader(b).read(post.blog_id, post.log_no, s.max_comment_pages)
+            mine = find_my_comment(cpage, self.my_blog_id)
+            if mine:
+                raise SkipVisit("이미 내가 댓글을 단 게시글이에요")
+            if not cpage.can_write:
+                raise SkipVisit(f"댓글을 쓸 수 없는 게시글이에요({cpage.disabled_reason})")
+            self.db.update_visit(
+                v.id, status="generating", target_title=post.title, target_url=post.url,
+                target_log_no=post.log_no, target_body=post.body,
+            )
+            self.sig.visit_changed.emit(v.id)
+            self._log(f"{v.nickname}님 최신 글: 「{post.title}」 → AI 댓글 생성 중")
+            self._consecutive_errors = 0
+            self._pool.submit(self._generate, v.id)
+        except SkipVisit as e:
+            self.db.update_visit(v.id, status="skipped", error_reason=str(e), target_body=None)
+            self._log(f"{v.nickname}님 건너뜀: {e}")
+            self._consecutive_errors = 0
+        except BlockedByNaver as e:
+            self.db.update_visit(v.id, status="pending")
+            self._processed -= 1
+            self._pause_with_alert(
+                "네이버 보안 확인 감지",
+                f"{e}\n\n프로그램은 보안 확인을 우회하지 않고 작업을 멈췄어요. 브라우저 창에서 직접 처리하고, 충분히 쉬었다가 [재개]를 눌러 주세요.",
+            )
+        except Exception as e:
+            closed = _is_closed_error(e)
+            reason = "브라우저 창이 닫혔어요" if closed else f"{type(e).__name__}: {str(e).splitlines()[0][:150]}"
+            self.db.update_visit(v.id, status="pending" if closed else "error", error_reason=reason)
+            log.error("pipeline error: %s", traceback.format_exc())
+            if closed:
+                self._processed -= 1
+                self._pause_with_alert("브라우저 종료", "브라우저 창이 닫혀서 일시정지했어요. [재개]를 누르면 다시 열어요.")
+            else:
+                self._consecutive_errors += 1
+                self._log(f"{v.nickname}님 처리 중 오류: {reason}")
+                if self._consecutive_errors >= s.max_consecutive_errors:
+                    self._pause_with_alert("연속 오류", f"오류가 {self._consecutive_errors}번 연속 발생해서 안전을 위해 일시정지했어요.\n마지막 오류: {reason}")
+        finally:
+            self.sig.visit_changed.emit(v.id)
+            self.sig.run_changed.emit(self.run_id)
+            self.sig.busy.emit("")
+
+    # ---------------- AI 생성 (스레드 풀) ----------------
+    def _make_generator(self, mode: int):
+        s = self.store.get()
+        key = secrets_store.get_api_key()
+        if key:
+            return CommentGenerator(key, s)
+        if mode in (MODE_TEST, MODE_DEMO):
+            return MockGenerator(s)
+        raise AIError("AI API 키가 없어요. [설정 > AI API 키]에서 등록해 주세요.")
+
+    def _generate(self, visit_id: int):
+        v = self.db.get_visit(visit_id)
+        if v is None or not v.target_body:
+            return
+        run = self.db.get_run(v.run_id)
+        s = self.store.get()
+        self.db.update_visit(visit_id, status="generating")
+        self.sig.visit_changed.emit(visit_id)
+        try:
+            gen = self._make_generator(run["is_test"])
+            recent = self.db.recent_comments(s.recent_compare_count)
+            res = gen.generate(v.target_title or "", v.target_body, recent)
+            for u in res.usage:
+                self.db.add_usage(u, visit_id)
+            cands = [{"text": c.text, "warnings": c.warnings} for c in res.candidates]
+            self.db.update_visit(visit_id, status="review", candidates=cands, error_reason=res.note or None)
+            self._ai_errors = 0
+            cost = sum(u.cost_usd for u in res.usage)
+            self._log(f"{v.nickname}님 댓글 후보 준비 완료" + (f" (비용 약 ${cost:.4f})" if res.usage else " (모의 생성)"))
+        except AIError as e:
+            self.db.update_visit(visit_id, status="error", error_reason=str(e))
+            self._log(f"{v.nickname}님 AI 생성 실패: {e}")
+            self._ai_errors += 1
+            if self._ai_errors >= max(2, s.max_consecutive_errors):
+                self._pause_with_alert("AI 오류", f"AI 생성이 연속으로 실패해서 일시정지했어요.\n{e}")
+        except Exception as e:
+            log.error("generate error: %s", traceback.format_exc())
+            self.db.update_visit(visit_id, status="error", error_reason=f"AI 생성 오류: {e}")
+        finally:
+            self.sig.visit_changed.emit(visit_id)
+            self.sig.run_changed.emit(v.run_id)
+            self.sig.usage_changed.emit()
+
+    def regenerate(self, visit_id: int) -> str | None:
+        v = self.db.get_visit(visit_id)
+        if v is None:
+            return "항목을 찾을 수 없어요."
+        if not v.target_body:
+            return "게시글 본문 정보가 없어 다시 생성할 수 없어요. (건너뛴 항목은 '다시 분석'을 이용해 주세요.)"
+        if v.status in ("done", "approved"):
+            return "이미 승인한 댓글이에요."
+        self._pool.submit(self._generate, visit_id)
+        return None
+
+    # ---------------- 등록 확인 ----------------
+    def _job_verify(self, visit_id: int):
+        s = self.store.get()
+        v = self.db.get_visit(visit_id)
+        if v is None or not v.target_log_no:
+            return
+        self.sig.busy.emit("댓글 등록 여부 확인 중…")
+        b = self._ensure_browser()
+        cpage = CommentReader(b).read(v.blog_id, v.target_log_no, s.max_comment_pages)
+        mine = find_my_comment(cpage, self.my_blog_id)
+        if mine:
+            self.db.update_visit(
+                visit_id, status="done", completed_at=now(), verify_method="auto",
+                comment_text=mine.text or v.comment_text, target_body=None, error_reason=None,
+            )
+            self._log(f"✅ {v.nickname}님 글에 내 댓글이 등록된 것을 확인했어요. 답방 완료!")
+            self.sig.verify_result.emit(visit_id, True, "등록 확인 완료")
+        else:
+            self.sig.verify_result.emit(
+                visit_id, False,
+                "아직 내 댓글을 찾지 못했어요. 브라우저에서 댓글 [등록] 버튼을 눌렀는지 확인한 뒤 다시 확인해 주세요.",
+            )
+        self.sig.visit_changed.emit(visit_id)
+        self.sig.run_changed.emit(v.run_id)

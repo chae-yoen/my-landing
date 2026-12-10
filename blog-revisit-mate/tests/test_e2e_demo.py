@@ -1,0 +1,118 @@
+"""데모 모드 전체 흐름 검증 (실제 네이버 접속 없음, 실제 댓글 등록 없음).
+
+수집 → 최신글 분석 → (모의) AI 생성 → 승인 → 데모 페이지에 사람이 등록하는 동작 흉내 → 등록 확인
+"""
+import glob
+import os
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+os.environ["KKAEBI_DATA_DIR"] = tempfile.mkdtemp(prefix="kkaebi_e2e_")
+os.environ["KKAEBI_HEADLESS"] = "1"
+os.environ.pop("ANTHROPIC_API_KEY", None)
+_chromes = glob.glob("/opt/pw-browsers/chromium-*/chrome-linux*/chrome")
+if _chromes and not os.environ.get("KKAEBI_CHROMIUM_PATH"):
+    os.environ["KKAEBI_CHROMIUM_PATH"] = _chromes[0]
+
+from kkaebi import secrets_store  # noqa: E402
+from kkaebi.config import SettingsStore, settings_path  # noqa: E402
+from kkaebi.db import Database, now  # noqa: E402
+from kkaebi.demo.data import DEMO_POST_URL  # noqa: E402
+from kkaebi.engine import Engine  # noqa: E402
+from kkaebi.naver import urls  # noqa: E402
+
+
+@pytest.fixture(scope="module")
+def env():
+    secrets_store.get_api_key = lambda: ""  # 키 없음 → 모의 생성기 사용
+    store = SettingsStore(settings_path())
+    store.update(demo_mode=True, browser_channel="chromium", min_delay_sec=0.0, max_delay_sec=0.0, nav_gap_sec=0.5)
+    db = Database(Path(os.environ["KKAEBI_DATA_DIR"]) / "e2e.sqlite3")
+    eng = Engine(db, store)
+    yield eng, db, store
+    if eng.browser:
+        eng.browser.close()
+    eng._pool.shutdown(wait=True)
+    db.close()
+
+
+def _by_blog(db, rid):
+    return {v.blog_id: v for v in db.list_visits(rid)}
+
+
+def test_full_demo_flow(env):
+    eng, db, store = env
+    alerts = []
+    eng.sig.alert.connect(lambda t, m: alerts.append((t, m)))
+
+    # 1) 댓글 작성자 수집 (2페이지 '더보기' 포함)
+    eng._job_collect(DEMO_POST_URL)
+    runs = db.list_runs()
+    assert len(runs) == 1 and runs[0]["is_test"] == 2
+    rid = runs[0]["id"]
+    vs = _by_blog(db, rid)
+    assert set(k for k in vs if not k.startswith("?")) == {
+        "food_lover", "cafe_hopper", "forest_walk", "hotel_note", "secret_nb", "review_bear", "nocomment_blog"
+    }, vs.keys()
+    assert "kkaebi_demo" not in vs  # 내 계정 제외
+    assert vs["?익명손님"].status == "skipped"
+
+    # 2) 파이프라인 실행
+    assert eng.start_pipeline(rid) is None
+    for _ in range(30):
+        if not eng.pipeline_on:
+            break
+        eng._next_step_at = 0
+        eng._pipeline_step()
+    deadline = time.time() + 20
+    while time.time() < deadline and any(v.status == "generating" for v in db.list_visits(rid)):
+        time.sleep(0.2)
+    vs = _by_blog(db, rid)
+    st = {k: (v.status, v.error_reason) for k, v in vs.items()}
+    print(st)
+    assert vs["food_lover"].status == "review"
+    assert vs["cafe_hopper"].status == "review"
+    assert vs["forest_walk"].status == "review" and "전나무" in vs["forest_walk"].target_title  # 공지 건너뛰고 다음 글
+    assert vs["review_bear"].status == "review"
+    assert vs["hotel_note"].status == "skipped" and "이미" in vs["hotel_note"].error_reason
+    assert vs["secret_nb"].status == "skipped"
+    assert vs["nocomment_blog"].status == "skipped" and "댓글" in vs["nocomment_blog"].error_reason
+    assert not alerts, alerts
+
+    # 3) 본문 추출: 광고/링크 미리보기/해시태그/프로필/다른 글 목록 제외
+    body = vs["food_lover"].target_body
+    assert "옥수수 감자채전" in body and "노릇노릇" in body
+    for junk in ("광고 배너", "쿠폰", "#성수맛집", "이웃추가", "다른 글", "성수동 감자전 맛집"):
+        assert junk not in body, junk
+    assert len(vs["food_lover"].candidates) == 2
+
+    # 4) 승인 → (사람이 하는 동작 흉내) 데모 댓글창에 붙여넣고 등록 → 등록 확인
+    v = vs["food_lover"]
+    text = "바삭한 옥수수 감자채전에 수란 조합이라니 넘 맛있겠어용ㅎㅎ 😋"
+    db.update_visit(v.id, status="approved", comment_text=text, approved_at=now())
+    results = []
+    eng.sig.verify_result.connect(lambda vid, ok, msg: results.append(ok))
+    eng._job_verify(v.id)  # 아직 등록 전 → 실패해야 함
+    assert results[-1] is False and db.get_visit(v.id).status == "approved"
+
+    page = eng.browser.open_for_user(urls.comment_list_url(v.blog_id, v.target_log_no))
+    page.fill("textarea.u_cbox_text", text)
+    page.click("#demoUpload")
+    page.wait_for_timeout(800)
+    page.close()
+
+    eng._job_verify(v.id)
+    assert results[-1] is True
+    done = db.get_visit(v.id)
+    assert done.status == "done" and done.verify_method == "auto" and done.completed_at
+    assert done.target_body is None  # 완료 후 본문 삭제(개인정보 최소화)
+
+    # 5) 재수집해도 중복 추가 없음
+    before = len(db.list_visits(rid))
+    eng._job_collect(DEMO_POST_URL)
+    assert len(db.list_visits(rid)) == before

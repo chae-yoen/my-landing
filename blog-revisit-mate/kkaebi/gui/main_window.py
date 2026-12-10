@@ -1,0 +1,895 @@
+"""메인 대시보드 화면."""
+from __future__ import annotations
+
+import json
+
+from PySide6.QtCore import Qt, QTimer, QUrl
+from PySide6.QtGui import QDesktopServices, QGuiApplication
+from PySide6.QtWidgets import (
+    QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, QHeaderView,
+    QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QRadioButton,
+    QScrollArea, QSizePolicy, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+)
+
+from .. import secrets_store
+from ..ai.style_check import check_comment
+from ..config import APP_NAME, MODEL_CHOICES, SettingsStore
+from ..db import Database, Visit, now
+from ..demo.data import DEMO_POST_URL
+from ..engine import MODE_DEMO, MODE_LABELS, MODE_REAL, MODE_TEST, Engine
+from ..naver import urls
+from . import style
+from .dialogs import AddNeighborsDialog, HistoryDialog, SettingsDialog
+from .icon import app_icon
+
+FILTERS = [
+    ("전체", None),
+    ("검토 대기", ("review",)),
+    ("진행 중", ("pending", "analyzing", "generating", "approved")),
+    ("답방 완료", ("done",)),
+    ("건너뜀", ("skipped",)),
+    ("오류", ("error",)),
+]
+
+
+def card(obj_name: str = "card") -> QFrame:
+    f = QFrame()
+    f.setObjectName(obj_name)
+    return f
+
+
+class StatCard(QFrame):
+    def __init__(self, title: str, color: str):
+        super().__init__()
+        self.setObjectName("statCard")
+        v = QVBoxLayout(self)
+        v.setContentsMargins(14, 6, 14, 6)
+        v.setSpacing(0)
+        t = QLabel(title)
+        t.setObjectName("muted")
+        self.value = QLabel("0")
+        self.value.setStyleSheet(f"font-size: 21px; font-weight: 800; color: {color};")
+        v.addWidget(t)
+        v.addWidget(self.value)
+
+    def set(self, n: int):
+        self.value.setText(str(n))
+
+
+class CandidateCard(QFrame):
+    def __init__(self, idx: int, group: QButtonGroup, on_select):
+        super().__init__()
+        self.setObjectName("candCard")
+        self.idx = idx
+        v = QVBoxLayout(self)
+        v.setContentsMargins(10, 8, 10, 8)
+        h = QHBoxLayout()
+        self.radio = QRadioButton(f"후보 {idx + 1}")
+        self.radio.setStyleSheet("font-weight: 700;")
+        group.addButton(self.radio, idx)
+        self.counter = QLabel("")
+        self.counter.setObjectName("muted")
+        h.addWidget(self.radio)
+        h.addStretch()
+        h.addWidget(self.counter)
+        v.addLayout(h)
+        self.edit = QPlainTextEdit()
+        self.edit.setFixedHeight(66)
+        self.edit.setPlaceholderText("AI 댓글 후보가 여기에 표시돼요. 직접 고쳐 쓸 수도 있어요.")
+        self.edit.textChanged.connect(self._changed)
+        v.addWidget(self.edit)
+        self.warn = QLabel("")
+        self.warn.setWordWrap(True)
+        self.warn.setStyleSheet(f"color: {style.ORANGE}; font-size: 12px;")
+        v.addWidget(self.warn)
+        self._on_select = on_select
+        self.radio.toggled.connect(lambda on: on and on_select(idx))
+
+    def _changed(self):
+        self.counter.setText(f"{len(self.edit.toPlainText())}자")
+
+    def mousePressEvent(self, e):
+        self.radio.setChecked(True)
+        super().mousePressEvent(e)
+
+    def set_selected(self, on: bool):
+        self.setProperty("selected", "true" if on else "false")
+        self.style().unpolish(self)
+        self.style().polish(self)
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, db: Database, store: SettingsStore, engine: Engine):
+        super().__init__()
+        self.db = db
+        self.store = store
+        self.engine = engine
+        self.run_id: int | None = None
+        self.visits: list[Visit] = []
+        self.current: Visit | None = None
+        self._shown_sig = None
+        self._guide_shown = False
+        self._verify_failed: set[int] = set()
+        self.setWindowTitle(APP_NAME)
+        self.setWindowIcon(app_icon())
+        self.resize(1320, 900)
+        self._build()
+        self._connect()
+        self.reset_count = self.db.reset_interrupted()
+        self._reload_runs(select_latest=True)
+        self._apply_mode_ui()
+        QTimer.singleShot(300, self._startup_notice)
+
+    # ================================================================ UI
+    def _build(self):
+        central = QWidget()
+        central.setObjectName("central")
+        self.setCentralWidget(central)
+        root = QVBoxLayout(central)
+        root.setContentsMargins(18, 12, 18, 12)
+        root.setSpacing(10)
+
+        # ---- 헤더 ----
+        header = QHBoxLayout()
+        logo = QLabel()
+        logo.setPixmap(app_icon().pixmap(34, 34))
+        title = QLabel(f"깨비의 블로그 <span style='color:{style.GREEN}'>답방 메이트</span>")
+        title.setObjectName("appTitle")
+        title.setTextFormat(Qt.RichText)
+        self.mode_chip = QLabel()
+        self.mode_chip.setObjectName("chip")
+        header.addWidget(logo)
+        header.addWidget(title)
+        header.addSpacing(8)
+        header.addWidget(self.mode_chip)
+        header.addStretch()
+        self.login_chip = QLabel("● 로그인 확인 전")
+        self.login_chip.setObjectName("chip")
+        self.btn_login = QPushButton("네이버 로그인")
+        self.btn_login.setObjectName("primary")
+        self.btn_history = QPushButton("답방 기록")
+        self.btn_settings = QPushButton("설정")
+        self.btn_api = QPushButton("AI API 키")
+        for w in (self.login_chip, self.btn_login, self.btn_history, self.btn_api, self.btn_settings):
+            header.addWidget(w)
+        root.addLayout(header)
+
+        # ---- URL 입력 ----
+        url_card = card()
+        uc = QGridLayout(url_card)
+        uc.setContentsMargins(14, 12, 14, 12)
+        lab = QLabel("내 블로그 게시글 주소")
+        lab.setObjectName("sectionTitle")
+        self.url_edit = QLineEdit()
+        self.url_edit.setPlaceholderText("댓글을 받은 내 게시글 주소를 붙여넣어 주세요  예) https://blog.naver.com/내아이디/223123456789")
+        self.btn_collect = QPushButton("댓글 작성자 불러오기")
+        self.btn_collect.setObjectName("primary")
+        self.btn_add = QPushButton("이웃 직접 추가")
+        uc.addWidget(lab, 0, 0)
+        uc.addWidget(self.url_edit, 0, 1)
+        uc.addWidget(self.btn_collect, 0, 2)
+        uc.addWidget(self.btn_add, 0, 3)
+        self.run_combo = QComboBox()
+        self.run_combo.setMinimumWidth(420)
+        self.cb_test = QCheckBox("테스트 모드 (실제 등록 없이 기록만)")
+        self.cb_demo = QCheckBox("데모 모드 (네이버 대신 샘플 데이터)")
+        lab2 = QLabel("작업 목록")
+        lab2.setObjectName("muted")
+        uc.addWidget(lab2, 1, 0)
+        uc.addWidget(self.run_combo, 1, 1)
+        modes = QHBoxLayout()
+        modes.addWidget(self.cb_test)
+        modes.addWidget(self.cb_demo)
+        uc.addLayout(modes, 1, 2, 1, 2)
+        uc.setColumnStretch(1, 1)
+        root.addWidget(url_card)
+
+        # ---- 통계 ----
+        stats = QHBoxLayout()
+        self.st_total = StatCard("전체 수집 계정", style.TEXT)
+        self.st_done = StatCard("답방 완료", style.GREEN)
+        self.st_wait = StatCard("답방 대기", style.ORANGE)
+        self.st_skip = StatCard("건너뛴 계정", "#9CA3AF")
+        self.st_err = StatCard("오류 발생", style.RED)
+        for c in (self.st_total, self.st_done, self.st_wait, self.st_skip, self.st_err):
+            stats.addWidget(c)
+        prog_card = card("statCard")
+        pv = QVBoxLayout(prog_card)
+        pv.setContentsMargins(14, 10, 14, 10)
+        self.prog_label = QLabel("진행률 0%")
+        self.prog_label.setObjectName("muted")
+        self.progress = QProgressBar()
+        self.progress.setTextVisible(False)
+        self.progress.setFixedHeight(12)
+        pv.addWidget(self.prog_label)
+        pv.addWidget(self.progress)
+        prog_card.setMinimumWidth(220)
+        stats.addWidget(prog_card, 2)
+        root.addLayout(stats)
+
+        # ---- 작업 제어 ----
+        ctl = QHBoxLayout()
+        self.btn_start = QPushButton("▶  작업 시작")
+        self.btn_start.setObjectName("primary")
+        self.btn_pause = QPushButton("⏸  일시정지")
+        self.btn_resume = QPushButton("⏵  재개")
+        self.btn_stop = QPushButton("⏹  종료")
+        self.btn_stop.setObjectName("danger")
+        for b in (self.btn_start, self.btn_pause, self.btn_resume, self.btn_stop):
+            ctl.addWidget(b)
+        ctl.addSpacing(12)
+        self.state_label = QLabel("준비됨")
+        self.state_label.setObjectName("muted")
+        ctl.addWidget(self.state_label)
+        ctl.addStretch()
+        self.busy_label = QLabel("")
+        self.busy_label.setStyleSheet(f"color: {style.BLUE}; font-weight: 600;")
+        ctl.addWidget(self.busy_label)
+        root.addLayout(ctl)
+
+        # ---- 본문: 목록 + 상세 ----
+        split = QSplitter(Qt.Horizontal)
+        left = card()
+        lv = QVBoxLayout(left)
+        lv.setContentsMargins(12, 12, 12, 12)
+        lh = QHBoxLayout()
+        lt = QLabel("이웃 블로그 목록")
+        lt.setObjectName("sectionTitle")
+        self.filter = QComboBox()
+        for name, _ in FILTERS:
+            self.filter.addItem(name)
+        lh.addWidget(lt)
+        lh.addStretch()
+        lh.addWidget(self.filter)
+        lv.addLayout(lh)
+        self.table = QTableWidget(0, 4)
+        self.table.setHorizontalHeaderLabels(["닉네임", "블로그 아이디", "상태", "최신 게시글"])
+        self.table.verticalHeader().setVisible(False)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        hh = self.table.horizontalHeader()
+        hh.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(3, QHeaderView.Stretch)
+        lv.addWidget(self.table)
+        split.addWidget(left)
+
+        right_card = card()
+        rv0 = QVBoxLayout(right_card)
+        rv0.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        inner = QWidget()
+        rv = QVBoxLayout(inner)
+        rv.setContentsMargins(16, 14, 16, 14)
+        rv.setSpacing(8)
+        self.lbl_neighbor = QLabel("왼쪽 목록에서 이웃을 선택해 주세요")
+        self.lbl_neighbor.setStyleSheet("font-size: 16px; font-weight: 800;")
+        self.lbl_status = QLabel("")
+        self.lbl_status.setObjectName("chip")
+        nh = QHBoxLayout()
+        nh.addWidget(self.lbl_neighbor)
+        nh.addWidget(self.lbl_status)
+        nh.addStretch()
+        self.btn_blog = QPushButton("블로그 열기")
+        nh.addWidget(self.btn_blog)
+        rv.addLayout(nh)
+        self.lbl_reason = QLabel("")
+        self.lbl_reason.setWordWrap(True)
+        self.lbl_reason.setObjectName("muted")
+        rv.addWidget(self.lbl_reason)
+
+        pt = QLabel("최신 게시글")
+        pt.setObjectName("sectionTitle")
+        rv.addWidget(pt)
+        self.btn_post_link = QPushButton("-")
+        self.btn_post_link.setObjectName("link")
+        self.btn_post_link.setCursor(Qt.PointingHandCursor)
+        self.btn_post_link.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        rv.addWidget(self.btn_post_link)
+
+        ct = QLabel("AI 댓글 후보")
+        ct.setObjectName("sectionTitle")
+        rv.addWidget(ct)
+        self.cand_group = QButtonGroup(self)
+        self.cands = [CandidateCard(i, self.cand_group, self._on_cand_selected) for i in range(2)]
+        for c in self.cands:
+            rv.addWidget(c)
+
+        bt = QLabel("AI에 전달한 게시글 본문 (광고·해시태그·프로필 등 제외)")
+        bt.setObjectName("muted")
+        rv.addWidget(bt)
+        self.body_view = QPlainTextEdit()
+        self.body_view.setReadOnly(True)
+        self.body_view.setMinimumHeight(90)
+        self.body_view.setPlaceholderText("분석이 끝나면 AI에 전달한 본문 내용이 여기에 표시돼요.")
+        rv.addWidget(self.body_view, 1)
+        inner.setStyleSheet("background: #FFFFFF;")
+        scroll.setWidget(inner)
+        rv0.addWidget(scroll, 1)
+
+        # 하단 고정 버튼 영역 (스크롤해도 항상 보임)
+        actions = QFrame()
+        actions.setStyleSheet(f"QFrame {{ border-top: 1px solid {style.BORDER}; background: #FFFFFF; border-bottom-left-radius: 12px; border-bottom-right-radius: 12px; }}")
+        av = QVBoxLayout(actions)
+        av.setContentsMargins(16, 10, 16, 12)
+        av.setSpacing(8)
+        self.guide = QLabel("")
+        self.guide.setWordWrap(True)
+        self.guide.setStyleSheet(f"background: {style.GREEN_LIGHT}; border: none; border-radius: 8px; padding: 8px 10px; color: #14532D;")
+        av.addWidget(self.guide)
+        r1 = QHBoxLayout()
+        self.btn_regen = QPushButton("🔄 다시 생성")
+        self.btn_copy = QPushButton("📋 댓글 복사")
+        self.btn_open_post = QPushButton("🔗 원본 게시글 열기")
+        self.btn_skip = QPushButton("⏭ 건너뛰기")
+        self.btn_requeue = QPushButton("↺ 다시 분석")
+        for b in (self.btn_regen, self.btn_copy, self.btn_open_post, self.btn_skip, self.btn_requeue):
+            r1.addWidget(b)
+        r1.addStretch()
+        av.addLayout(r1)
+        r2 = QHBoxLayout()
+        self.btn_approve = QPushButton("✅ 승인하고 등록하러 가기")
+        self.btn_approve.setObjectName("primary")
+        self.btn_verify = QPushButton("🔍 등록 확인")
+        self.btn_manual = QPushButton("직접 확인했어요")
+        for b in (self.btn_approve, self.btn_verify, self.btn_manual):
+            r2.addWidget(b)
+        r2.addStretch()
+        av.addLayout(r2)
+        rv0.addWidget(actions)
+        split.addWidget(right_card)
+        split.setStretchFactor(0, 5)
+        split.setStretchFactor(1, 6)
+        root.addWidget(split, 1)
+
+        # ---- 로그 / 사용량 ----
+        bottom = QHBoxLayout()
+        self.log_view = QPlainTextEdit()
+        self.log_view.setReadOnly(True)
+        self.log_view.setFixedHeight(84)
+        self.log_view.setMaximumBlockCount(500)
+        self.log_view.setStyleSheet("font-size: 12px; background: #FAFAFA;")
+        bottom.addWidget(self.log_view, 4)
+        self.usage_label = QLabel("")
+        self.usage_label.setObjectName("muted")
+        self.usage_label.setWordWrap(True)
+        self.usage_label.setAlignment(Qt.AlignTop)
+        self.usage_label.setMinimumWidth(260)
+        bottom.addWidget(self.usage_label, 1)
+        root.addLayout(bottom)
+        self._update_usage()
+        self._show_visit(None)
+
+    def _connect(self):
+        sig = self.engine.sig
+        sig.log.connect(self._append_log)
+        sig.visit_changed.connect(self._on_visit_changed)
+        sig.run_changed.connect(lambda rid: rid == self.run_id and self._refresh_run())
+        sig.login_changed.connect(self._on_login_changed)
+        sig.alert.connect(lambda t, m: QMessageBox.warning(self, t, m))
+        sig.state_changed.connect(self._on_state)
+        sig.collect_done.connect(self._on_collect_done)
+        sig.verify_result.connect(self._on_verify_result)
+        sig.usage_changed.connect(self._update_usage)
+        sig.busy.connect(self.busy_label.setText)
+
+        self.btn_login.clicked.connect(lambda: self.engine.submit("login"))
+        self.btn_settings.clicked.connect(lambda: self._open_settings(2))
+        self.btn_api.clicked.connect(lambda: self._open_settings(0))
+        self.btn_history.clicked.connect(lambda: HistoryDialog(self.db, self).exec())
+        self.btn_collect.clicked.connect(self._collect)
+        self.url_edit.returnPressed.connect(self._collect)
+        self.btn_add.clicked.connect(self._add_manual)
+        self.run_combo.currentIndexChanged.connect(self._on_run_selected)
+        self.cb_test.toggled.connect(self._on_test_toggled)
+        self.cb_demo.toggled.connect(self._on_demo_toggled)
+        self.btn_start.clicked.connect(self._start)
+        self.btn_pause.clicked.connect(self.engine.pause)
+        self.btn_resume.clicked.connect(self.engine.resume)
+        self.btn_stop.clicked.connect(self.engine.stop)
+        self.filter.currentIndexChanged.connect(lambda _: self._refresh_table())
+        self.table.itemSelectionChanged.connect(self._on_table_select)
+        self.btn_blog.clicked.connect(lambda: self.current and self._open_in_browser(urls.blog_home_url(self.current.blog_id)))
+        self.btn_post_link.clicked.connect(self._open_post)
+        self.btn_open_post.clicked.connect(self._open_post)
+        self.btn_regen.clicked.connect(self._regen)
+        self.btn_copy.clicked.connect(self._copy)
+        self.btn_skip.clicked.connect(self._skip)
+        self.btn_requeue.clicked.connect(self._requeue)
+        self.btn_approve.clicked.connect(self._approve)
+        self.btn_verify.clicked.connect(self._verify)
+        self.btn_manual.clicked.connect(self._manual_confirm)
+        self._on_state("idle")
+
+    # ================================================================ 시작 안내
+    def _startup_notice(self):
+        if self.reset_count:
+            self._append_log(f"이전에 중단된 작업 {self.reset_count}건을 '대기'로 되돌렸어요. [작업 시작]으로 이어서 할 수 있어요.")
+        if not secrets_store.get_api_key():
+            self._append_log("AI API 키가 아직 없어요. [AI API 키] 버튼에서 등록해 주세요. (테스트/데모 모드는 키 없이 모의 댓글로 동작)")
+        self._append_log("시작하려면 [네이버 로그인] → 내 게시글 주소 입력 → [댓글 작성자 불러오기] → [작업 시작] 순서로 진행해 주세요.")
+
+    # ================================================================ 모드
+    def _apply_mode_ui(self):
+        s = self.store.get()
+        self.cb_test.blockSignals(True)
+        self.cb_demo.blockSignals(True)
+        self.cb_test.setChecked(s.test_mode or s.demo_mode)
+        self.cb_test.setEnabled(not s.demo_mode)
+        self.cb_demo.setChecked(s.demo_mode)
+        self.cb_test.blockSignals(False)
+        self.cb_demo.blockSignals(False)
+        if s.demo_mode:
+            txt, bg, fg = "🧪 데모 모드", "#EEF2FF", "#4338CA"
+        elif s.test_mode:
+            txt, bg, fg = "🧪 테스트 모드 · 실제 등록 안 함", "#FFF7E6", "#B45309"
+        else:
+            txt, bg, fg = "실제 모드", style.GREEN_LIGHT, style.GREEN_DARK
+        self.mode_chip.setText(txt)
+        self.mode_chip.setStyleSheet(f"background:{bg}; color:{fg};")
+
+    def _on_test_toggled(self, on: bool):
+        self.store.update(test_mode=on)
+        self._apply_mode_ui()
+        self._append_log("테스트 모드를 켰어요. 승인한 댓글은 실제로 등록하지 않고 기록만 남겨요." if on else "테스트 모드를 껐어요.")
+
+    def _on_demo_toggled(self, on: bool):
+        if self.engine.pipeline_on:
+            QMessageBox.information(self, "모드 변경", "작업을 종료한 뒤에 모드를 바꿀 수 있어요.")
+            self._apply_mode_ui()
+            return
+        self.store.update(demo_mode=on)
+        self._apply_mode_ui()
+        if on:
+            self.url_edit.setText(DEMO_POST_URL)
+            self._append_log("데모 모드: 실제 네이버 대신 내장 샘플 블로그로 전체 흐름을 체험해요. [댓글 작성자 불러오기]를 눌러 보세요!")
+        else:
+            self.url_edit.clear()
+            self._append_log("데모 모드를 껐어요. 다음 작업부터 실제 네이버를 사용해요.")
+        self._on_login_changed(False, "")
+
+    # ================================================================ 작업 목록
+    def _reload_runs(self, select_latest=False, select_id=None):
+        runs = self.db.list_runs()
+        self.run_combo.blockSignals(True)
+        self.run_combo.clear()
+        if not runs:
+            self.run_combo.addItem("아직 작업이 없어요 — 게시글 주소를 넣고 [댓글 작성자 불러오기]를 눌러 주세요", None)
+        for r in runs:
+            mode = MODE_LABELS.get(r["is_test"], "")
+            self.run_combo.addItem(
+                f"[{mode}] {r['source_url']} · 이웃 {r['total']}명 · 대기 {r['waiting']}명 · {r['updated_at'][:16].replace('T', ' ')}",
+                r["id"],
+            )
+        self.run_combo.blockSignals(False)
+        target = select_id
+        if target is None and select_latest and runs:
+            pending = [r for r in runs if r["waiting"]]
+            target = (pending or runs)[0]["id"]
+        if target is not None:
+            idx = self.run_combo.findData(target)
+            if idx >= 0:
+                self.run_combo.setCurrentIndex(idx)
+        self._on_run_selected()
+
+    def _on_run_selected(self, *_):
+        rid = self.run_combo.currentData()
+        if self.engine.pipeline_on and rid != self.engine.run_id:
+            QMessageBox.information(self, "작업 진행 중", "진행 중인 작업을 종료한 뒤에 다른 작업을 선택해 주세요.")
+            idx = self.run_combo.findData(self.engine.run_id)
+            self.run_combo.blockSignals(True)
+            self.run_combo.setCurrentIndex(idx)
+            self.run_combo.blockSignals(False)
+            return
+        self.run_id = rid
+        self._refresh_run()
+
+    def _refresh_run(self):
+        if self.run_id is None:
+            self.visits = []
+            self._refresh_table()
+            self._update_stats({"total": 0, "done": 0, "waiting": 0, "skipped": 0, "error": 0})
+            return
+        self.visits = self.db.list_visits(self.run_id)
+        self._refresh_table()
+        self._update_stats(self.db.stats(self.run_id))
+
+    def _update_stats(self, st: dict):
+        self.st_total.set(st["total"])
+        self.st_done.set(st["done"])
+        self.st_wait.set(st["waiting"])
+        self.st_skip.set(st["skipped"])
+        self.st_err.set(st["error"])
+        total = st["total"] or 0
+        finished = st["done"] + st["skipped"] + st["error"]
+        pct = int(finished * 100 / total) if total else 0
+        self.progress.setValue(pct)
+        review = st.get("review", 0)
+        self.prog_label.setText(f"진행률 {pct}%  ({finished}/{total})" + (f" · 검토 대기 {review}건" if review else ""))
+
+    def _refresh_table(self):
+        allowed = FILTERS[self.filter.currentIndex()][1]
+        rows = [v for v in self.visits if allowed is None or v.status in allowed]
+        keep = self.current.id if self.current else None
+        self.table.blockSignals(True)
+        self.table.setRowCount(len(rows))
+        select_row = -1
+        for i, v in enumerate(rows):
+            items = [
+                QTableWidgetItem(v.nickname or ""),
+                QTableWidgetItem("" if v.blog_id.startswith("?") else v.blog_id),
+                QTableWidgetItem(v.status_label),
+                QTableWidgetItem(v.target_title or (v.error_reason or "")),
+            ]
+            items[0].setData(Qt.UserRole, v.id)
+            items[2].setForeground(Qt.white)
+            items[2].setBackground(self._qcolor(style.STATUS_COLORS.get(v.status, "#999")))
+            items[2].setTextAlignment(Qt.AlignCenter)
+            if not v.target_title and v.error_reason:
+                items[3].setForeground(self._qcolor("#9CA3AF"))
+            for j, it in enumerate(items):
+                it.setToolTip(v.error_reason or v.target_title or "")
+                self.table.setItem(i, j, it)
+            if v.id == keep:
+                select_row = i
+        self.table.blockSignals(False)
+        if select_row >= 0:
+            self.table.blockSignals(True)
+            self.table.selectRow(select_row)
+            self.table.blockSignals(False)
+            self._show_visit(self.db.get_visit(keep))
+        elif self.current is not None and keep not in [v.id for v in rows]:
+            self._show_visit(None)
+
+    @staticmethod
+    def _qcolor(hexstr):
+        from PySide6.QtGui import QColor
+
+        return QColor(hexstr)
+
+    # ================================================================ 이벤트
+    def _append_log(self, msg: str):
+        self.log_view.appendPlainText(msg)
+
+    def _on_login_changed(self, ok: bool, my_id: str):
+        if ok:
+            self.login_chip.setText(f"● 로그인됨 · {my_id or '아이디 확인 중'}")
+            self.login_chip.setStyleSheet(f"background:{style.GREEN_LIGHT}; color:{style.GREEN_DARK};")
+            self.btn_login.setText("로그인 상태 확인")
+        else:
+            self.login_chip.setText("● 로그인 필요")
+            self.login_chip.setStyleSheet("background:#F3F4F6; color:#6B7280;")
+            self.btn_login.setText("네이버 로그인")
+
+    def _on_state(self, st: str):
+        running, paused = st == "running", st == "paused"
+        self.btn_start.setEnabled(st == "idle")
+        self.btn_pause.setEnabled(running)
+        self.btn_resume.setEnabled(paused)
+        self.btn_stop.setEnabled(running or paused)
+        self.btn_collect.setEnabled(st == "idle")
+        self.cb_demo.setEnabled(st == "idle")
+        self.state_label.setText({"idle": "준비됨", "running": "🟢 분석 진행 중", "paused": "🟡 일시정지됨"}[st])
+
+    def _on_collect_done(self, run_id: int):
+        self._reload_runs(select_id=run_id)
+        st = self.db.stats(run_id)
+        if st["waiting"]:
+            self._append_log(f"대기 중인 이웃 {st['waiting']}명 — [작업 시작]을 누르면 최신 글 분석과 AI 댓글 생성을 시작해요.")
+
+    def _on_visit_changed(self, vid: int):
+        if self.run_id is None:
+            return
+        self._refresh_run()
+
+    def _on_table_select(self):
+        rows = self.table.selectionModel().selectedRows()
+        if not rows:
+            return
+        vid = self.table.item(rows[0].row(), 0).data(Qt.UserRole)
+        self._shown_sig = None
+        self._show_visit(self.db.get_visit(vid))
+
+    def _update_usage(self):
+        s = self.store.get()
+        u = self.db.usage_summary()
+        t, m = u["today"], u["month"]
+        model = dict(MODEL_CHOICES).get(s.model, s.model)
+        self.usage_label.setText(
+            f"<b>AI 사용량</b> · {model.split(' (')[0]}<br>"
+            f"오늘 {t['calls']}회 · ${t['cost']:.3f} (약 {t['cost'] * s.usd_krw:,.0f}원)<br>"
+            f"이번 달 ${m['cost']:.3f} (약 {m['cost'] * s.usd_krw:,.0f}원)"
+        )
+
+    # ================================================================ 상세 패널
+    def _show_visit(self, v: Visit | None):
+        self.current = v
+        has = v is not None
+        for b in (self.btn_blog, self.btn_regen, self.btn_copy, self.btn_open_post, self.btn_skip,
+                  self.btn_approve, self.btn_verify, self.btn_manual, self.btn_requeue):
+            b.setEnabled(False)
+        self.btn_manual.setVisible(False)
+        self.btn_requeue.setVisible(False)
+        if not has:
+            self.lbl_neighbor.setText("왼쪽 목록에서 이웃을 선택해 주세요")
+            self.lbl_status.setText("")
+            self.lbl_status.setStyleSheet("")
+            self.lbl_reason.setText("")
+            self.btn_post_link.setText("-")
+            self.body_view.setPlainText("")
+            for c in self.cands:
+                c.edit.setPlainText("")
+                c.warn.setText("")
+            self.guide.setText("💡 [작업 시작]을 누르면 이웃의 최신 글을 하나씩 천천히 분석하고 AI 댓글 후보를 만들어요. "
+                               "'검토 대기' 항목을 골라 댓글을 고른 뒤 승인해 주세요.")
+            self._shown_sig = None
+            return
+
+        self.lbl_neighbor.setText(f"{v.nickname or '(이름 없음)'}  ·  {'' if v.blog_id.startswith('?') else v.blog_id}")
+        color = style.STATUS_COLORS.get(v.status, "#999")
+        self.lbl_status.setText(v.status_label)
+        self.lbl_status.setStyleSheet(f"background:{color}; color:white;")
+        reason = v.error_reason or ""
+        if v.status == "done":
+            how = {"auto": "자동 확인", "user": "직접 확인", "test": "테스트(실제 미등록)"}.get(v.verify_method or "", "")
+            reason = f"완료 일시 {(v.completed_at or '').replace('T', ' ')} · {how}"
+        self.lbl_reason.setText(reason)
+        self.btn_post_link.setText(v.target_title or "(아직 분석 전이에요)")
+        self.body_view.setPlainText(v.target_body or ("" if v.status != "done" else "(완료된 항목은 개인정보 보호를 위해 본문을 저장하지 않아요)"))
+
+        sig = (v.id, json.dumps(v.candidates, ensure_ascii=False), v.status, v.comment_text)
+        if sig != self._shown_sig:
+            self._shown_sig = sig
+            texts = [c.get("text", "") for c in v.candidates] + ["", ""]
+            warns = [c.get("warnings", []) for c in v.candidates] + [[], []]
+            if v.status in ("approved", "done") and v.comment_text:
+                texts = [v.comment_text, ""]
+                warns = [[], []]
+            single = v.status in ("approved", "done") and bool(v.comment_text)
+            self.cands[1].setVisible(not single)
+            for i, c in enumerate(self.cands):
+                c.edit.setPlainText(texts[i])
+                c.warn.setText(("⚠ " + " / ".join(warns[i])) if warns[i] else "")
+            self.cands[0].radio.setChecked(True)
+            self._on_cand_selected(0)
+
+        busy = v.status in ("analyzing", "generating")
+        editable = v.status in ("review", "error") and bool(v.candidates)
+        for c in self.cands:
+            c.edit.setReadOnly(not editable)
+        self.btn_blog.setEnabled(not v.blog_id.startswith("?"))
+        self.btn_open_post.setEnabled(bool(v.target_url))
+        self.btn_post_link.setEnabled(bool(v.target_url))
+        self.btn_copy.setEnabled(bool(v.candidates) or bool(v.comment_text))
+        self.btn_regen.setEnabled(v.status in ("review", "error") and bool(v.target_body))
+        self.btn_skip.setEnabled(v.status in ("pending", "review", "error", "approved"))
+        self.btn_approve.setEnabled(v.status == "review" and bool(v.candidates))
+        self.btn_verify.setEnabled(v.status == "approved")
+        if v.status in ("skipped", "error") and not v.blog_id.startswith("?"):
+            self.btn_requeue.setVisible(True)
+            self.btn_requeue.setEnabled(True)
+        if v.status == "approved":
+            self.btn_manual.setVisible(True)
+            self.btn_manual.setEnabled(v.id in self._verify_failed)
+
+        run = self.db.get_run(v.run_id)
+        mode = run["is_test"] if run else MODE_REAL
+        if busy:
+            g = "⏳ 분석 중이에요. 잠시만 기다려 주세요."
+        elif v.status == "review":
+            g = ("📝 마음에 드는 후보를 고르고 필요하면 직접 고친 뒤 [승인하고 등록하러 가기]를 눌러 주세요.\n"
+                 + ("테스트 모드라 승인해도 실제 등록하지 않고 기록만 남겨요." if mode == MODE_TEST else
+                    "승인하면 댓글이 복사되고 브라우저에 댓글 창이 열려요. 붙여넣기(Ctrl+V) 후 직접 [등록]을 눌러 주세요."))
+        elif v.status == "approved":
+            g = ("1) 브라우저 댓글 창에 붙여넣기(Ctrl+V 또는 ⌘+V)\n2) 내용을 확인하고 직접 [등록] 클릭\n"
+                 "3) 여기로 돌아와 [🔍 등록 확인] → 실제로 등록된 게 확인되면 답방 완료로 기록돼요.")
+        elif v.status == "done":
+            g = "🎉 답방 완료! 다음 '검토 대기' 이웃으로 넘어가 볼까요?"
+        elif v.status == "pending":
+            g = "대기 중이에요. [작업 시작]을 누르면 순서대로 분석해요."
+        elif v.status == "skipped":
+            g = "건너뛴 이웃이에요. 사유를 확인하고, 필요하면 [다시 분석]을 눌러 주세요."
+        else:
+            g = "오류가 발생했어요. [다시 생성] 또는 [다시 분석]을 시도하거나 건너뛰어 주세요."
+        self.guide.setText(g)
+
+    def _on_cand_selected(self, idx: int):
+        for i, c in enumerate(self.cands):
+            c.set_selected(i == idx)
+
+    def _selected_text(self) -> str:
+        idx = max(0, self.cand_group.checkedId())
+        return self.cands[idx].edit.toPlainText().strip()
+
+    # ================================================================ 버튼 동작
+    def _open_settings(self, tab: int):
+        dlg = SettingsDialog(self.store, self.db, self, tab)
+        if dlg.exec():
+            self._append_log("설정을 저장했어요.")
+        self._update_usage()
+
+    def _collect(self):
+        url = self.url_edit.text().strip()
+        if not url:
+            QMessageBox.information(self, "게시글 주소", "댓글을 받은 내 블로그 게시글 주소를 입력해 주세요.")
+            return
+        if not urls.parse_post_url(url) and "naver.me" not in url:
+            QMessageBox.warning(self, "주소 확인", "네이버 블로그 게시글 주소가 아닌 것 같아요.\n예) https://blog.naver.com/내아이디/223123456789")
+            return
+        self.engine.submit("collect", url)
+
+    def _add_manual(self):
+        s = self.store.get()
+        if self.run_id is None:
+            url = self.url_edit.text().strip()
+            parsed = urls.parse_post_url(url)
+            if not parsed:
+                QMessageBox.information(self, "이웃 직접 추가", "먼저 내 게시글 주소를 입력해 주세요. 그 게시글의 작업 목록에 이웃이 추가돼요.")
+                return
+            mode = MODE_DEMO if s.demo_mode else (MODE_TEST if s.test_mode else MODE_REAL)
+            self.run_id = self.db.get_or_create_run(urls.canonical_post_url(*parsed), self.engine.my_blog_id or parsed[0], mode)
+        dlg = AddNeighborsDialog(self)
+        if not dlg.exec():
+            return
+        n = 0
+        for bid in dlg.blog_ids():
+            if bid == self.engine.my_blog_id:
+                continue
+            if self.db.add_visit(self.run_id, bid, bid, urls.blog_home_url(bid)):
+                n += 1
+        self._append_log(f"이웃 {n}명을 직접 추가했어요.")
+        self._reload_runs(select_id=self.run_id)
+
+    def _start(self):
+        if self.run_id is None:
+            QMessageBox.information(self, "작업 시작", "먼저 [댓글 작성자 불러오기]로 이웃 목록을 만들어 주세요.")
+            return
+        err = self.engine.start_pipeline(self.run_id)
+        if err:
+            QMessageBox.warning(self, "작업을 시작할 수 없어요", err)
+
+    def _open_in_browser(self, url: str):
+        self.engine.submit("open", url)
+
+    def _open_post(self):
+        if self.current and self.current.target_url:
+            self._open_in_browser(self.current.target_url)
+
+    def _copy(self):
+        if not self.current:
+            return
+        text = self.current.comment_text if self.current.status in ("approved", "done") else self._selected_text()
+        if text:
+            QGuiApplication.clipboard().setText(text)
+            self._append_log("댓글을 클립보드에 복사했어요.")
+
+    def _regen(self):
+        if not self.current:
+            return
+        err = self.engine.regenerate(self.current.id)
+        if err:
+            QMessageBox.information(self, "다시 생성", err)
+        else:
+            self._shown_sig = None
+            self._append_log(f"{self.current.nickname}님 댓글을 다시 생성하는 중이에요…")
+
+    def _skip(self):
+        if not self.current:
+            return
+        self.db.update_visit(self.current.id, status="skipped", error_reason="사용자가 건너뜀", target_body=None)
+        self._append_log(f"{self.current.nickname}님을 건너뛰었어요.")
+        self._select_next_review()
+
+    def _requeue(self):
+        if not self.current:
+            return
+        self.db.update_visit(self.current.id, status="pending", error_reason=None, candidates=None)
+        self._append_log(f"{self.current.nickname}님을 다시 분석 대기열에 넣었어요. [작업 시작]을 눌러 주세요.")
+        self._refresh_run()
+
+    def _approve(self):
+        v = self.current
+        if not v or v.status != "review":
+            return
+        text = self._selected_text()
+        if not text:
+            QMessageBox.information(self, "승인", "등록할 댓글 내용이 비어 있어요.")
+            return
+        s = self.store.get()
+        chk = check_comment(text, self.db.recent_comments(s.recent_compare_count), s.similarity_threshold)
+        if text.startswith("[모의]"):
+            chk.hard.append("모의 댓글이에요(실제 AI 아님)")
+        if chk.hard:
+            r = QMessageBox.question(self, "규칙 확인", "아래 항목이 감지됐어요. 그래도 승인할까요?\n\n- " + "\n- ".join(chk.hard))
+            if r != QMessageBox.Yes:
+                return
+        run = self.db.get_run(v.run_id)
+        mode = run["is_test"]
+        if mode == MODE_TEST:
+            self.db.update_visit(v.id, status="done", comment_text=text, approved_at=now(), completed_at=now(),
+                                 verify_method="test", target_body=None)
+            self._append_log(f"[테스트] {v.nickname}님 댓글을 승인했어요(실제 등록 안 함, 기록만 저장).")
+            self._select_next_review()
+            return
+        if mode == MODE_REAL:
+            if self.db.approvals_today() >= s.daily_comment_limit:
+                QMessageBox.warning(self, "하루 한도", f"오늘 승인 한도({s.daily_comment_limit}개)에 도달했어요.\n스팸으로 보이지 않도록 내일 이어서 해 주세요. (설정에서 변경 가능)")
+                return
+            last = self.db.last_approval_time()
+            if last is not None:
+                from datetime import datetime
+
+                gap = (datetime.now() - last).total_seconds()
+                if gap < s.min_comment_interval_sec:
+                    QMessageBox.information(self, "잠깐만요", f"댓글을 너무 빠르게 연달아 달면 스팸으로 보일 수 있어요.\n{int(s.min_comment_interval_sec - gap)}초 후에 다시 승인해 주세요.")
+                    return
+        if self.db.target_already_done(v.target_url, exclude_visit=v.id) and mode == MODE_REAL:
+            QMessageBox.warning(self, "중복 방지", "이미 답방(댓글) 처리한 게시글이에요. 건너뛰기를 권장해요.")
+            return
+        self.db.update_visit(v.id, status="approved", comment_text=text, approved_at=now())
+        QGuiApplication.clipboard().setText(text)
+        self.engine.submit("open", urls.comment_list_url(v.blog_id, v.target_log_no))
+        self._append_log(f"{v.nickname}님 댓글을 승인하고 복사했어요. 브라우저 댓글 창에 붙여넣고 직접 [등록]을 눌러 주세요.")
+        self._shown_sig = None
+        self._refresh_run()
+        if not self._guide_shown:
+            self._guide_shown = True
+            QMessageBox.information(
+                self, "직접 등록 안내",
+                "댓글이 클립보드에 복사됐고, 브라우저에 댓글 창을 열었어요.\n\n"
+                "1) 댓글 입력칸에 붙여넣기 (Ctrl+V / ⌘+V)\n2) 내용 확인 후 직접 [등록] 클릭\n3) 이 창으로 돌아와 [🔍 등록 확인] 클릭\n\n"
+                "※ 네이버 정책상 프로그램이 댓글을 대신 등록하지 않아요.",
+            )
+
+    def _verify(self):
+        if self.current and self.current.status == "approved":
+            self.engine.submit("verify", self.current.id)
+
+    def _on_verify_result(self, vid: int, ok: bool, msg: str):
+        if ok:
+            self._verify_failed.discard(vid)
+            self._append_log(msg)
+            self._refresh_run()
+            if self.current and self.current.id == vid:
+                self._select_next_review()
+        else:
+            self._verify_failed.add(vid)
+            QMessageBox.information(self, "등록 확인", msg + "\n\n화면에서 직접 확인했다면 [직접 확인했어요]를 눌러도 돼요.")
+            if self.current and self.current.id == vid:
+                self._shown_sig = None
+                self._show_visit(self.db.get_visit(vid))
+
+    def _manual_confirm(self):
+        v = self.current
+        if not v or v.status != "approved":
+            return
+        r = QMessageBox.question(self, "직접 확인", "브라우저에서 내 댓글이 실제로 등록된 것을 직접 확인하셨나요?\n(확인하지 않았다면 '아니요'를 눌러 주세요)")
+        if r == QMessageBox.Yes:
+            self.db.update_visit(v.id, status="done", completed_at=now(), verify_method="user", target_body=None)
+            self._append_log(f"✅ {v.nickname}님 답방 완료(직접 확인)로 기록했어요.")
+            self._select_next_review()
+
+    def _select_next_review(self):
+        self._refresh_run()
+        for i in range(self.table.rowCount()):
+            vid = self.table.item(i, 0).data(Qt.UserRole)
+            v = next((x for x in self.visits if x.id == vid), None)
+            if v and v.status == "review":
+                self.table.selectRow(i)
+                return
+        self._show_visit(self.db.get_visit(self.current.id) if self.current else None)
+
+    # ================================================================ 종료
+    def closeEvent(self, e):
+        if self.engine.pipeline_on:
+            r = QMessageBox.question(self, "종료", "분석 작업이 진행 중이에요. 종료할까요?\n(남은 작업은 다음 실행 때 이어서 할 수 있어요)")
+            if r != QMessageBox.Yes:
+                e.ignore()
+                return
+        self.engine.stop()
+        self.engine.shutdown()
+        self.engine.wait(8000)
+        e.accept()

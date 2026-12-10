@@ -1,0 +1,213 @@
+"""이웃 블로그의 최신 공개 게시글 찾기 + 본문 추출.
+
+최신 글 찾기 순서
+1) 네이버가 공식 제공하는 RSS (rss.blog.naver.com/{아이디}.xml) — 공개 글만 포함
+2) 모바일 블로그 글 목록 응답(JSON)
+3) 모바일 블로그 홈 화면의 글 링크
+"""
+from __future__ import annotations
+
+import re
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass
+
+from . import urls
+from .errors import BlockedByNaver, SkipVisit
+
+
+@dataclass
+class PostRef:
+    blog_id: str
+    log_no: str
+    title: str = ""
+    category: str = ""
+
+
+@dataclass
+class Post:
+    blog_id: str
+    log_no: str
+    title: str
+    body: str
+
+    @property
+    def url(self) -> str:
+        return urls.canonical_post_url(self.blog_id, self.log_no)
+
+
+def parse_rss(xml_text: str, blog_id: str) -> list[PostRef]:
+    try:
+        root = ET.fromstring(xml_text.strip().encode("utf-8"))
+    except ET.ParseError:
+        return []
+    out = []
+    for item in root.iter("item"):
+        link = (item.findtext("link") or item.findtext("guid") or "").strip()
+        parsed = urls.parse_post_url(link)
+        if not parsed:
+            continue
+        bid, log_no = parsed
+        out.append(PostRef(bid, log_no, (item.findtext("title") or "").strip(), (item.findtext("category") or "").strip()))
+    return out
+
+
+def parse_post_list_json(data, blog_id: str) -> list[PostRef]:
+    out = []
+
+    def walk(o):
+        if isinstance(o, dict):
+            ln = o.get("logNo")
+            if ln and re.match(r"^\d{6,}$", str(ln)):
+                if not (o.get("notice") or o.get("isNotice") or o.get("noticePost")):
+                    title = o.get("titleWithInspectMessage") or o.get("title") or ""
+                    out.append(PostRef(blog_id, str(ln), re.sub(r"<[^>]+>", "", str(title)).strip(), str(o.get("categoryName") or "")))
+                return
+            for v in o.values():
+                walk(v)
+        elif isinstance(o, list):
+            for v in o:
+                walk(v)
+
+    walk(data)
+    return out
+
+
+def is_notice(ref: PostRef, keywords: list[str]) -> bool:
+    t = f"{ref.title} {ref.category}".lower()
+    return any(k.lower() in t for k in keywords) or bool(re.match(r"^\s*[\[(【<]?\s*공지", ref.title))
+
+
+_EXTRACT_JS = r"""
+(sel) => {
+  const pick = (list) => { for (const s of list) { try { const e = document.querySelector(s); if (e) return e; } catch (e) {} } return null; };
+  let title = '';
+  for (const s of sel.post_title) {
+    try {
+      const e = document.querySelector(s);
+      if (e) { title = ((e.getAttribute && e.getAttribute('content')) || e.innerText || '').trim(); if (title) break; }
+    } catch (e) {}
+  }
+  const c = pick(sel.post_content);
+  const pageText = document.body ? document.body.innerText.slice(0, 4000) : '';
+  if (!c) return {title, body: null, pageText};
+  const skip = (el) => sel.post_remove.some(s => { try { return el.matches(s); } catch (e) { return false; } });
+  const BLOCK = new Set(['P','DIV','LI','BR','H1','H2','H3','H4','H5','H6','TR','SECTION','ARTICLE','BLOCKQUOTE','UL','OL','TABLE','FIGCAPTION','DD','DT']);
+  const out = [];
+  const walk = (node) => {
+    if (node.nodeType === 3) { out.push(node.nodeValue); return; }
+    if (node.nodeType !== 1) return;
+    if (skip(node)) return;
+    const st = window.getComputedStyle(node);
+    if (st && (st.display === 'none' || st.visibility === 'hidden')) return;
+    if (node.tagName === 'BR') { out.push('\n'); return; }
+    for (const ch of node.childNodes) walk(ch);
+    if (BLOCK.has(node.tagName)) out.push('\n');
+  };
+  walk(c);
+  return {title, body: out.join(''), pageText};
+}
+"""
+
+_HASHTAG_LINE = re.compile(r"^(#[^\s#]+\s*)+$")
+_JUNK_LINES = {"공감", "댓글", "공유하기", "이웃추가", "URL 복사", "본문 기타 기능", "신고하기", "번역보기", "​"}
+
+
+def clean_body(raw: str) -> str:
+    lines = []
+    prev = None
+    for ln in (raw or "").replace("​", "").replace("\xa0", " ").splitlines():
+        ln = re.sub(r"[ \t]+", " ", ln).strip()
+        if not ln or ln in _JUNK_LINES or _HASHTAG_LINE.match(ln):
+            continue
+        if ln == prev:
+            continue
+        lines.append(ln)
+        prev = ln
+    return "\n".join(lines)
+
+
+class PostReader:
+    def __init__(self, browser):
+        self.b = browser
+
+    # ---------------- 최신 글 목록 ----------------
+    def list_recent(self, blog_id: str) -> list[PostRef]:
+        page = self.b.page
+        # 1) RSS
+        try:
+            resp = self.b.goto(urls.rss_url(blog_id), settle=False)
+            if resp is not None and resp.status == 200:
+                refs = parse_rss(resp.text(), blog_id)
+                if refs:
+                    return refs
+        except BlockedByNaver:
+            raise
+        except Exception:
+            pass
+        # 2) 모바일 글 목록 JSON
+        try:
+            resp = self.b.goto(urls.post_list_api_url(blog_id), settle=False)
+            if resp is not None and resp.status == 200:
+                refs = parse_post_list_json(resp.json(), blog_id)
+                if refs:
+                    return refs
+        except BlockedByNaver:
+            raise
+        except Exception:
+            pass
+        # 3) 모바일 홈 화면 링크
+        try:
+            self.b.goto(urls.mobile_home_url(blog_id))
+            hrefs = page.evaluate(
+                """(bid) => Array.from(document.querySelectorAll('a[href]'))
+                     .filter(a => !a.closest('[class*="notice"]'))
+                     .map(a => a.href)"""
+                , blog_id)
+            seen, refs = set(), []
+            for h in hrefs:
+                p = urls.parse_post_url(h)
+                if p and p[0] == blog_id and p[1] not in seen:
+                    seen.add(p[1])
+                    refs.append(PostRef(blog_id, p[1]))
+            if refs:
+                return refs
+            self.b.check_block_text(page)
+            body = page.evaluate("() => document.body ? document.body.innerText.slice(0,3000) : ''")
+            if any(t in body for t in self.b.sel["unavailable_texts"]):
+                raise SkipVisit("블로그가 비공개이거나 존재하지 않아요")
+        except (BlockedByNaver, SkipVisit):
+            raise
+        except Exception:
+            pass
+        raise SkipVisit("공개된 게시글을 찾지 못했어요(비공개 블로그이거나 글이 없음)")
+
+    # ---------------- 본문 ----------------
+    def read_post(self, ref: PostRef) -> Post:
+        page = self.b.page
+        self.b.goto(urls.mobile_post_url(ref.blog_id, ref.log_no))
+        try:
+            page.wait_for_selector(",".join(self.b.sel["post_content"]), timeout=6000)
+        except Exception:
+            pass
+        data = page.evaluate(_EXTRACT_JS, self.b.sel)
+        if data.get("body") is None:
+            self.b.check_block_text(page)
+            if any(t in data.get("pageText", "") for t in self.b.sel["unavailable_texts"]):
+                raise SkipVisit("비공개이거나 삭제된 게시글이에요")
+            path = self.b.save_snapshot(page, f"post_{ref.blog_id}_{ref.log_no}")
+            raise SkipVisit("본문 영역을 찾지 못했어요" + (f" (진단 파일: {path.name})" if path else ""))
+        body = clean_body(data["body"])
+        title = (data.get("title") or ref.title or "").strip()
+        title = re.sub(r"\s*:\s*네이버 블로그\s*$", "", title)
+        if len(re.sub(r"\s", "", body)) < 20:
+            raise SkipVisit("본문 글이 거의 없어 내용을 확인할 수 없어요(사진/영상 위주 게시글)")
+        return Post(ref.blog_id, ref.log_no, title or "(제목 없음)", body)
+
+    def latest_post(self, blog_id: str) -> Post:
+        refs = self.list_recent(blog_id)
+        kw = self.b.sel["notice_keywords"]
+        for ref in refs[:6]:
+            if is_notice(ref, kw):
+                continue
+            return self.read_post(ref)
+        raise SkipVisit("최근 글이 모두 공지사항이에요")

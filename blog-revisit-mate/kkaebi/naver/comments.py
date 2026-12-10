@@ -1,0 +1,290 @@
+"""게시글 댓글 목록 읽기.
+
+두 가지 방법을 함께 쓴다.
+1) 페이지가 스스로 불러오는 네이버 댓글(cbox) 응답(JSON)을 '엿듣기'
+2) 화면(DOM)에 그려진 댓글 목록 읽기
+둘 중 얻은 정보를 합쳐 작성자 닉네임/블로그 아이디/내 댓글 여부를 판단한다.
+"""
+from __future__ import annotations
+
+import json
+import random
+import re
+import time
+from dataclasses import dataclass, field
+
+from . import urls
+from .errors import SkipVisit
+
+_ID_KEYS = ("profileUserId", "userBlogId", "blogId", "userId", "writerId")
+_NICK_KEYS = ("userName", "nickname", "userNickname", "nickName", "writerName")
+
+
+@dataclass
+class Comment:
+    nickname: str = ""
+    blog_id: str | None = None
+    text: str = ""
+    mine: bool = False
+    deleted: bool = False
+    source: str = ""
+
+
+@dataclass
+class CommentPage:
+    comments: list[Comment] = field(default_factory=list)
+    can_write: bool = True
+    disabled_reason: str = ""
+    pages_checked: int = 1
+
+
+# ----------------------------------------------------------------------
+def parse_jsonp(text: str):
+    text = text.strip()
+    if text.startswith("{") or text.startswith("["):
+        return json.loads(text)
+    s, e = text.find("("), text.rfind(")")
+    if s == -1 or e == -1:
+        raise ValueError("JSONP 형식 아님")
+    return json.loads(text[s + 1 : e])
+
+
+def _iter_comment_dicts(obj):
+    if isinstance(obj, dict):
+        if "commentNo" in obj or ("contents" in obj and any(k in obj for k in _NICK_KEYS + ("userIdNo",))):
+            yield obj
+        for v in obj.values():
+            if isinstance(v, (dict, list)):
+                yield from _iter_comment_dicts(v)
+    elif isinstance(obj, list):
+        for v in obj:
+            yield from _iter_comment_dicts(v)
+
+
+def comment_from_json(d: dict) -> Comment:
+    bid = None
+    for k in _ID_KEYS:
+        v = d.get(k)
+        if isinstance(v, str) and urls.is_valid_blog_id(v):
+            bid = v
+            break
+    if not bid:
+        for v in d.values():
+            if isinstance(v, str) and "blog.naver.com" in v:
+                bid = urls.blog_id_from_text(v)
+                if bid:
+                    break
+    nick = next((str(d[k]) for k in _NICK_KEYS if d.get(k)), "")
+    deleted = bool(d.get("deleted")) or d.get("status") in (1, "1", "DELETED") or d.get("visible") is False
+    return Comment(
+        nickname=nick.strip(),
+        blog_id=bid,
+        text=str(d.get("contents") or "").strip(),
+        mine=bool(d.get("mine")),
+        deleted=deleted,
+        source="json",
+    )
+
+
+def comments_from_payload(payload) -> list[Comment]:
+    out, seen = [], set()
+    for d in _iter_comment_dicts(payload):
+        key = d.get("commentNo") or id(d)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(comment_from_json(d))
+    return out
+
+
+_DOM_JS = r"""
+(sel) => {
+  const first = (root, list) => { for (const s of list) { try { const e = root.querySelector(s); if (e) return e; } catch (e) {} } return null; };
+  let nodes = [];
+  for (const s of sel.comment_item) { nodes = Array.from(document.querySelectorAll(s)); if (nodes.length) break; }
+  const out = [];
+  for (const li of nodes) {
+    const cls = (li.className || '') + '';
+    const nickEl = first(li, sel.comment_nick);
+    const linkEl = first(li, sel.comment_link);
+    const textEl = first(li, sel.comment_text);
+    const links = Array.from(li.querySelectorAll('a[href]')).map(a => a.href).slice(0, 6);
+    out.push({
+      nick: nickEl ? nickEl.innerText.trim() : '',
+      href: linkEl ? linkEl.href : '',
+      links,
+      text: textEl ? textEl.innerText.trim() : '',
+      mine: sel.comment_mine_class.some(c => cls.includes(c)),
+      hasDel: sel.comment_delete_btn.some(s => { try { return !!li.querySelector(s); } catch (e) { return false; } }),
+      deleted: sel.comment_deleted_class.some(c => cls.includes(c)),
+    });
+  }
+  const body = document.body ? document.body.innerText : '';
+  const hasContainer = sel.comment_container.some(s => { try { return !!document.querySelector(s); } catch (e) { return false; } });
+  const hasWrite = sel.comment_write_area.some(s => { try { return !!document.querySelector(s); } catch (e) { return false; } });
+  return {items: out, bodyText: body.slice(0, 6000), hasContainer, hasWrite};
+}
+"""
+
+_CLICK_MORE_JS = r"""
+(list) => {
+  for (const s of list) {
+    let els = [];
+    try { els = Array.from(document.querySelectorAll(s)); } catch (e) { continue; }
+    for (const el of els) {
+      const st = window.getComputedStyle(el);
+      if (st.display === 'none' || st.visibility === 'hidden' || el.offsetParent === null) continue;
+      el.scrollIntoView({block: 'center'});
+      el.click();
+      return true;
+    }
+  }
+  return false;
+}
+"""
+
+
+class CommentReader:
+    def __init__(self, browser):
+        self.b = browser
+
+    def read(self, blog_id: str, log_no: str, max_pages: int, owner_is_me: bool = False) -> CommentPage:
+        """댓글 목록 페이지를 열어 댓글 전체(접근 가능한 범위)를 읽는다."""
+        page = self.b.page
+        captured: list = []
+
+        def on_response(resp):
+            try:
+                u = resp.url
+                if ("commentBox" in u or "cbox" in u.lower()) and "list" in u.lower() and resp.status == 200:
+                    captured.append(resp)
+            except Exception:
+                pass
+
+        page.on("response", on_response)
+        try:
+            self.b.goto(urls.comment_list_url(blog_id, log_no), page=page)
+            self.b.check_block_url(page)
+            try:
+                page.wait_for_selector(",".join(self.b.sel["comment_item"] + self.b.sel["comment_write_area"]), timeout=8000)
+            except Exception:
+                pass
+            pages = 1
+            for _ in range(max(0, max_pages - 1)):
+                clicked = page.evaluate(_CLICK_MORE_JS, self.b.sel["more_button"])
+                if not clicked:
+                    clicked = page.evaluate(_CLICK_MORE_JS, self.b.sel["next_page"])
+                if not clicked:
+                    break
+                pages += 1
+                time.sleep(random.uniform(1.2, 2.4))
+                try:
+                    page.wait_for_load_state("networkidle", timeout=5000)
+                except Exception:
+                    pass
+            dom = page.evaluate(_DOM_JS, self.b.sel)
+            bodies = []
+            for resp in captured:
+                try:
+                    bodies.append(resp.text())
+                except Exception:
+                    pass
+        finally:
+            page.remove_listener("response", on_response)
+
+        result = CommentPage(pages_checked=pages)
+        json_comments: list[Comment] = []
+        for text in bodies:
+            try:
+                json_comments.extend(comments_from_payload(parse_jsonp(text)))
+            except Exception:
+                pass
+
+        dom_comments: list[Comment] = []
+        for it in dom["items"]:
+            bid = urls.blog_id_from_href(it.get("href")) or next(
+                (urls.blog_id_from_href(h) for h in it.get("links", []) if urls.blog_id_from_href(h)), None
+            )
+            mine = it.get("mine") or (it.get("hasDel") and not owner_is_me)
+            dom_comments.append(Comment(it.get("nick", ""), bid, it.get("text", ""), bool(mine), bool(it.get("deleted")), "dom"))
+
+        result.comments = merge_comments(json_comments, dom_comments)
+
+        body = dom.get("bodyText", "")
+        for t in self.b.sel["comment_disabled_texts"]:
+            if t in body:
+                result.can_write = False
+                result.disabled_reason = t
+                break
+        if result.can_write and not dom.get("hasWrite"):
+            if not dom.get("hasContainer") and not dom["items"]:
+                # 댓글 영역 자체가 없음: 차단 화면인지 먼저 확인
+                self.b.check_block_text(page)
+                if any(t in body for t in self.b.sel["unavailable_texts"]):
+                    raise SkipVisit("비공개이거나 삭제된 게시글이에요")
+                path = self.b.save_snapshot(page, f"comments_{blog_id}_{log_no}")
+                raise SkipVisit(
+                    "댓글 영역을 찾지 못했어요" + (f" (진단 파일: {path.name})" if path else "")
+                )
+            result.can_write = False
+            result.disabled_reason = "댓글 입력창이 없음"
+        return result
+
+
+def merge_comments(json_c: list[Comment], dom_c: list[Comment]) -> list[Comment]:
+    """JSON 결과를 우선하고, JSON 이 비었으면 DOM 결과를 쓴다. 같은 작성자 정보는 서로 보완."""
+    if not json_c:
+        return dom_c
+    # DOM 에만 있는 블로그 아이디를 닉네임으로 보완
+    by_nick = {}
+    for c in dom_c:
+        if c.nickname and c.blog_id:
+            by_nick.setdefault(c.nickname, c.blog_id)
+    for c in json_c:
+        if not c.blog_id and c.nickname in by_nick:
+            c.blog_id = by_nick[c.nickname]
+    known = {(c.nickname, c.text[:20]) for c in json_c}
+    extra = [c for c in dom_c if (c.nickname, c.text[:20]) not in known and c.blog_id]
+    return json_c + extra
+
+
+@dataclass
+class Commenter:
+    nickname: str
+    blog_id: str | None
+    blog_url: str
+
+
+def unique_commenters(comments: list[Comment], my_blog_id: str) -> tuple[list[Commenter], dict]:
+    """중복 제거 + 내 계정 제외 + 접근 불가 계정 분리."""
+    stats = {"comments": len(comments), "mine": 0, "deleted": 0, "no_blog": 0}
+    seen: dict[str, Commenter] = {}
+    no_blog: dict[str, Commenter] = {}
+    for c in comments:
+        if c.deleted:
+            stats["deleted"] += 1
+            continue
+        if c.mine or (c.blog_id and c.blog_id == my_blog_id):
+            stats["mine"] += 1
+            continue
+        if not c.blog_id:
+            stats["no_blog"] += 1
+            nick = c.nickname or "(이름 없음)"
+            no_blog.setdefault(nick, Commenter(nick, None, ""))
+            continue
+        if c.blog_id not in seen:
+            seen[c.blog_id] = Commenter(c.nickname or c.blog_id, c.blog_id, urls.blog_home_url(c.blog_id))
+    return list(seen.values()) + list(no_blog.values()), stats
+
+
+def find_my_comment(page: CommentPage, my_blog_id: str) -> Comment | None:
+    for c in page.comments:
+        if c.deleted:
+            continue
+        if c.mine or (my_blog_id and c.blog_id == my_blog_id):
+            return c
+    return None
+
+
+def strip_ws(s: str) -> str:
+    return re.sub(r"\s+", "", s or "")

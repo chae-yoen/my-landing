@@ -1,0 +1,125 @@
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+os.environ.setdefault("KKAEBI_DATA_DIR", tempfile.mkdtemp(prefix="kkaebi_unit_"))
+
+from kkaebi.ai.generator import Usage, _to_candidates, calc_cost  # noqa: E402
+from kkaebi.ai.style_check import check_comment, count_emoji  # noqa: E402
+from kkaebi.db import Database  # noqa: E402
+from kkaebi.export import export_csv, export_xlsx  # noqa: E402
+from kkaebi.naver import urls  # noqa: E402
+from kkaebi.naver.comments import Comment, comments_from_payload, parse_jsonp, unique_commenters  # noqa: E402
+from kkaebi.naver.posts import PostRef, clean_body, is_notice, parse_rss  # noqa: E402
+
+
+def test_parse_post_url_variants():
+    assert urls.parse_post_url("https://blog.naver.com/abc_12/223123456789") == ("abc_12", "223123456789")
+    assert urls.parse_post_url("m.blog.naver.com/abc/223123456789?x=1") == ("abc", "223123456789")
+    assert urls.parse_post_url("https://blog.naver.com/PostView.naver?blogId=abc&logNo=223123456789") == ("abc", "223123456789")
+    assert urls.parse_post_url("https://m.blog.naver.com/PostView.nhn?blogId=abc&logNo=223123456789&proxyReferer=") == ("abc", "223123456789")
+    assert urls.parse_post_url("https://blog.naver.com/abc") is None
+    assert urls.parse_post_url("https://example.com/abc/223123456789") is None
+
+
+def test_blog_id_from_href():
+    assert urls.blog_id_from_href("https://blog.naver.com/neighbor01") == "neighbor01"
+    assert urls.blog_id_from_href("https://m.blog.naver.com/neighbor01/223000000000") == "neighbor01"
+    assert urls.blog_id_from_href("https://blog.naver.com/PostList.naver?blogId=nb_2") == "nb_2"
+    assert urls.blog_id_from_href("https://blog.naver.com/MyBlog.naver") is None
+    assert urls.blog_id_from_href("https://cafe.naver.com/abc") is None
+
+
+def test_style_check_rules():
+    ok = check_comment("바삭한 감자전에 수란이라니 넘 맛있겠어용ㅎㅎ 진미채 조합도 신선하네요 😋", [])
+    assert ok.ok, ok.all_messages()
+    bad = check_comment("정말 맛있어 보입니다ㅋㅋㅋ", [])
+    assert any("습니다" in m for m in bad.hard)
+    assert any("ㅋㅋㅋ" in m for m in bad.hard)
+    assert any("이모지" in m for m in bad.hard)
+    many = check_comment("좋네요 😋😋😋", [])
+    assert any("이모지 3개" in m for m in many.hard)
+    sim = check_comment("바삭한 감자전에 수란이라니 넘 맛있겠어용ㅎㅎ 😋", ["바삭한 감자전에 수란이라니 넘 맛있겠어요ㅎㅎ 😊"])
+    assert any("비슷" in m for m in sim.hard)
+    fab = check_comment("저도 가봤는데 넘 좋았어요 😊", [])
+    assert any("지어낸" in m for m in fab.hard)
+    assert count_emoji("🐿️ 귀여워요 🥐") == 2
+
+
+def test_candidates_parse_and_dedupe():
+    data = {"candidate_1": "\"전나무숲길 산책 넘 힐링이겠어용ㅎㅎ 다람쥐도 귀엽네요 🐿️\"", "candidate_2": "전나무숲길 산책 넘 힐링이겠어용ㅎㅎ 다람쥐도 귀엽네요 🐿️", "mentioned_details": []}
+    c = _to_candidates(data, [], 0.55)
+    assert not c[0].text.startswith('"')
+    assert any("비슷" in w for w in c[1].warnings)  # 두 후보가 서로 너무 비슷함
+
+
+def test_cost():
+    u = Usage(model="claude-opus-5-5", input_tokens=1_000_000, output_tokens=100_000)
+    assert abs(calc_cost({"input": 4, "output": 20, "cache_read": 0.2}, u) - 6.0) < 1e-9
+
+
+def test_jsonp_and_commenters():
+    payload = parse_jsonp('/**/cb({"result":{"commentList":[{"commentNo":1,"userName":"A","profileUserId":"aaa","contents":"x"},'
+                          '{"commentNo":2,"userName":"A","profileUserId":"aaa","contents":"y"},'
+                          '{"commentNo":3,"userName":"me","profileUserId":"myid","contents":"z","mine":true},'
+                          '{"commentNo":4,"userName":"M","maskedUserId":"mm****","contents":"w"},'
+                          '{"commentNo":5,"userName":"","contents":"del","deleted":true}]}});')
+    cs = comments_from_payload(payload)
+    assert len(cs) == 5
+    people, st = unique_commenters(cs, "myid")
+    ids = [p.blog_id for p in people]
+    assert ids == ["aaa", None]
+    assert st["mine"] == 1 and st["deleted"] == 1 and st["no_blog"] == 1
+
+
+def test_rss_and_notice_and_clean():
+    xml = """<?xml version="1.0"?><rss><channel><item><title>[공지] 안내</title><link>https://blog.naver.com/x1/223000000001?fromRss=true</link><category>공지사항</category></item>
+    <item><title>맛집</title><link>https://blog.naver.com/x1/223000000002?fromRss=true</link><category>맛집</category></item></channel></rss>"""
+    refs = parse_rss(xml, "x1")
+    assert [r.log_no for r in refs] == ["223000000001", "223000000002"]
+    assert is_notice(refs[0], ["공지"]) and not is_notice(refs[1], ["공지"])
+    assert is_notice(PostRef("a", "1", "공지 드려요"), [])
+    body = clean_body("첫 줄\n\n#태그1 #태그2\n첫 줄\n 둘째 줄 \n공감\n")
+    assert body == "첫 줄\n둘째 줄"
+
+
+def test_db_flow_and_export(tmp_path):
+    db = Database(tmp_path / "t.sqlite3")
+    rid = db.get_or_create_run("https://blog.naver.com/me/223000000001", "me", 0)
+    assert db.get_or_create_run("https://blog.naver.com/me/223000000001", "me", 0) == rid
+    assert db.add_visit(rid, "이웃", "nb1", "https://blog.naver.com/nb1")
+    assert not db.add_visit(rid, "이웃(새닉)", "nb1", "https://blog.naver.com/nb1")
+    v = db.next_pending(rid)
+    db.update_visit(v.id, status="generating", target_url="https://blog.naver.com/nb1/2231", candidates=[{"text": "a", "warnings": []}])
+    assert db.reset_interrupted() == 1
+    db.update_visit(v.id, status="done", comment_text="좋네요 😊", approved_at="2026-12-10T10:00:00", completed_at="2026-12-10T10:01:00", verify_method="auto")
+    assert db.target_already_done("https://blog.naver.com/nb1/2231")
+    assert not db.target_already_done("https://blog.naver.com/nb1/2231", exclude_visit=v.id)
+    assert db.recent_comments() == ["좋네요 😊"]
+    st = db.stats(rid)
+    assert st["total"] == 1 and st["done"] == 1
+    rows = db.search_visits()
+    export_csv(rows, tmp_path / "a.csv")
+    export_xlsx(rows, tmp_path / "a.xlsx")
+    assert (tmp_path / "a.csv").read_text(encoding="utf-8-sig").startswith("답방 시작한 내 게시글")
+    # 테스트 run 의 완료 기록은 실제 중복 검사에 영향 없음
+    tid = db.get_or_create_run("https://blog.naver.com/me/223000000001", "me", 1)
+    db.add_visit(tid, "t", "nb9", "")
+    tv = db.next_pending(tid)
+    db.update_visit(tv.id, status="done", target_url="https://blog.naver.com/nb9/1", verify_method="test", approved_at="2026-12-10T11:00:00")
+    assert not db.target_already_done("https://blog.naver.com/nb9/1")
+    db.close()
+
+
+def test_settings_roundtrip(tmp_path):
+    from kkaebi.config import SettingsStore
+
+    st = SettingsStore(tmp_path / "s.json")
+    st.update(model="claude-haiku-5-5", daily_comment_limit=5)
+    st2 = SettingsStore(tmp_path / "s.json")
+    assert st2.get().model == "claude-haiku-5-5" and st2.get().daily_comment_limit == 5
+    raw = json.loads((tmp_path / "s.json").read_text(encoding="utf-8"))
+    assert "api_key" not in json.dumps(raw).lower()
