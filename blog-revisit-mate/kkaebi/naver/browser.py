@@ -268,8 +268,11 @@ class NaverBrowser:
         p.bring_to_front()
         return p
 
-    def preload_page(self, url: str):
-        """사용자가 곧 쓸 댓글 창을 미리 열어 둔다(로딩만 시작하고 바로 돌아옴, 입력은 하지 않음)."""
+    def preload_page(self, url: str, front: bool = True):
+        """다음에 답방할 이웃의 댓글 창을 미리 열어 둔다(입력은 하지 않음).
+
+        front=True 면 이 탭을 맨 앞에 보여 준다(사용자가 바로 볼 수 있게).
+        """
         if not self.alive:
             self.start()
         p = self.ctx.new_page()
@@ -278,11 +281,13 @@ class NaverBrowser:
         except Exception:
             pass
         try:
-            # 새 탭이 앞으로 튀어나오지 않게 원래 보던 탭을 다시 앞으로
-            for other in reversed(self.ctx.pages):
-                if other is not p and other is not self._work_page and not other.is_closed():
-                    other.bring_to_front()
-                    break
+            if front:
+                p.bring_to_front()
+            else:
+                for other in reversed(self.ctx.pages):
+                    if other is not p and other is not self._work_page and not other.is_closed():
+                        other.bring_to_front()
+                        break
         except Exception:
             pass
         return p

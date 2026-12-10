@@ -110,6 +110,9 @@ class MainWindow(QMainWindow):
         self._shown_sig = None
         self._guide_shown = False
         self._verify_failed: set[int] = set()
+        # 답방을 끝냈는데 다음 '검토 대기' 이웃이 아직 없으면, 준비되는 대로 자동으로 다음 이웃을 연다
+        self._await_next = False
+        self._prog_select = False
         self.setWindowTitle(APP_NAME)
         self.setWindowIcon(app_icon())
         self.resize(1320, 900)
@@ -593,12 +596,18 @@ class MainWindow(QMainWindow):
         if self.run_id is None:
             return
         self._refresh_run()
+        if self._await_next and (self.current is None or self.current.status in ("done", "skipped")):
+            v = self.db.get_visit(vid)
+            if v is not None and v.run_id == self.run_id and v.status == "review":
+                self._select_next_review()
 
     def _on_table_select(self):
         rows = self.table.selectionModel().selectedRows()
         if not rows:
             return
         vid = self.table.item(rows[0].row(), 0).data(Qt.UserRole)
+        if not self._prog_select:
+            self._await_next = False  # 사용자가 직접 고른 항목이 우선
         self._shown_sig = None
         self._show_visit(self.db.get_visit(vid))
 
@@ -697,12 +706,12 @@ class MainWindow(QMainWindow):
         elif v.status == "review":
             g = ("📝 마음에 드는 후보를 고르고 필요하면 직접 고친 뒤 [승인하고 등록하러 가기]를 눌러 주세요.\n"
                  + ("테스트 모드라 승인해도 실제 등록하지 않고 기록만 남겨요." if mode == MODE_TEST else
-                    "승인하면 브라우저 댓글 창이 열리고 입력칸에 댓글이 미리 써져요. 확인 후 [등록]만 직접 눌러 주세요."))
+                    "이 이웃의 댓글 창은 브라우저에 미리 열어 뒀어요. 승인하면 입력칸에 댓글이 바로 써져요. 확인 후 [등록]만 직접 눌러 주세요."))
         elif v.status == "approved":
             g = ("1) 브라우저 댓글 칸에 미리 써 둔 내용을 확인하고 (비어 있으면 Ctrl+V / ⌘+V 로 붙여넣기)\n"
                  "2) 빨간 테두리 [등록] 버튼을 직접 클릭\n"
-                 "3) 등록되면 자동으로 확인해서 답방 완료로 기록하고 다음 이웃으로 넘어가요. "
-                 "(자동 확인이 안 되면 [🔍 등록 확인])")
+                 "3) 등록되면 자동으로 확인해서 답방 완료로 기록하고, 그 탭은 닫고 다음 이웃 댓글 창을 열어요.\n"
+                 "탭을 닫아 버려도 괜찮아요. 등록했는지는 뒤에서 알아서 다시 확인해요. (바로 확인하려면 [🔍 등록 확인])")
         elif v.status == "done":
             g = "🎉 답방 완료! 다음 '검토 대기' 이웃으로 넘어가 볼까요?"
         elif v.status == "pending":
@@ -903,8 +912,14 @@ class MainWindow(QMainWindow):
             vid = self.table.item(i, 0).data(Qt.UserRole)
             v = next((x for x in self.visits if x.id == vid), None)
             if v and v.status == "review":
-                self.table.selectRow(i)
+                self._await_next = False
+                self._prog_select = True
+                try:
+                    self.table.selectRow(i)
+                finally:
+                    self._prog_select = False
                 return
+        self._await_next = True
         self._show_visit(self.db.get_visit(self.current.id) if self.current else None)
 
     # ================================================================ 종료

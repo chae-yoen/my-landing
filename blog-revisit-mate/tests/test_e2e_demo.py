@@ -132,6 +132,7 @@ def test_full_demo_flow(env):
     assert time.time() - t0 < 5
     done = db.get_visit(v.id)
     assert done.status == "done" and done.verify_method == "auto" and done.completed_at
+    assert page.is_closed()  # 등록 확인된 이웃의 탭은 자동으로 닫힘
     assert done.target_body is None  # 완료 후 본문 삭제(개인정보 최소화)
 
     # 5) 재수집해도 중복 추가 없음
@@ -169,3 +170,55 @@ def test_keeps_going_after_user_closes_browser(env):
     eng._run_job("open", (urls.blog_home_url("food_lover"),))
     assert eng.browser.alive and not alerts, alerts
     eng.pipeline_on = False
+
+
+def test_notices_comment_after_tab_closed(env):
+    """댓글 탭을 닫아 버려도(또는 다른 기기에서 등록해도) 뒤에서 알아서 등록을 알아채야 한다."""
+    eng, db, store = env
+    rid = db.list_runs()[0]["id"]
+    eng.logged_in = True
+    v = _by_blog(db, rid)["review_bear"]
+    text = "곰돌이 리뷰 넘 귀엽고 꼼꼼해서 저도 사보고 싶어졌어용ㅎㅎ"
+    db.update_visit(v.id, status="approved", comment_text=text, approved_at=now())
+    eng._job_draft(v.id)
+    w = eng._watch
+    logs = []
+    eng.sig.log.connect(logs.append)
+
+    w["page"].close()  # ← 사용자가 등록하지 않고 탭을 닫음
+    w["last"] = 0
+    eng._poll_draft()
+    assert eng._watch is None and db.get_visit(v.id).status == "approved"
+    assert any("뒤에서 알아서 확인" in m for m in logs), logs
+    assert v.id in eng._bg
+
+    # 아직 등록 안 했으니 뒤에서 확인해도 완료로 바뀌면 안 됨
+    eng._bg[v.id]["next"] = 0
+    eng._bg_last = 0
+    eng._bg_verify_tick()
+    assert db.get_visit(v.id).status == "approved"
+    assert eng._bg[v.id]["next"] > time.time()
+
+    # 나중에 다른 탭(또는 휴대폰)에서 직접 등록
+    other = eng.browser.ctx.new_page()
+    other.goto(urls.comment_list_url(v.blog_id, v.target_log_no))
+    other.wait_for_selector("#naverComment__write_textarea")
+    other.click(".u_cbox_guide", timeout=2000) if other.query_selector(".u_cbox_guide") else None
+    other.focus("#naverComment__write_textarea")
+    other.keyboard.insert_text(text)
+    other.click("#demoUpload")
+    other.wait_for_timeout(800)
+    other.close()
+
+    eng._bg[v.id]["next"] = 0
+    eng._bg_last = 0
+    eng._bg_verify_tick()
+    done = db.get_visit(v.id)
+    assert done.status == "done" and done.verify_method == "auto"
+    assert v.id not in eng._bg
+
+    # 다음 이웃 댓글 창은 앞쪽 탭으로 미리 열림
+    nxt = _by_blog(db, rid)["forest_walk"]
+    if nxt.status == "review":
+        eng._job_preload(nxt.id)
+        assert eng._preload and not eng._preload["page"].is_closed()

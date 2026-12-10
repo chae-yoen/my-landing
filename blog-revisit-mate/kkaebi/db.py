@@ -262,6 +262,14 @@ class Database:
         )
         return row["c"]
 
+    def approved_unconfirmed(self) -> list[tuple[int, str]]:
+        """승인했지만 아직 등록 확인이 안 된 항목 (테스트 모드 제외)."""
+        rows = self._all(
+            """SELECT v.id, v.approved_at FROM visits v JOIN runs r ON r.id=v.run_id
+               WHERE v.status='approved' AND r.is_test != 1 ORDER BY v.id"""
+        )
+        return [(r["id"], r["approved_at"] or "") for r in rows]
+
     def last_approval_time(self) -> datetime | None:
         row = self._one(
             """SELECT MAX(v.approved_at) t FROM visits v JOIN runs r ON r.id=v.run_id WHERE r.is_test=0"""

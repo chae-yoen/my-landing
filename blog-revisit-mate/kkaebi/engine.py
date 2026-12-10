@@ -77,6 +77,12 @@ class Engine(QThread):
         self._watch: dict | None = None
         # 검토 중인 이웃의 댓글 창을 미리 열어 둔 탭 {"visit_id", "page", "t"}
         self._preload: dict | None = None
+        # 승인했지만 아직 등록 확인이 안 된 항목을 뒤에서 가끔 다시 확인하는 일정 {visit_id: {...}}
+        self._bg: dict[int, dict] = {}
+        self._bg_sync_at = 0.0
+        self._bg_last = 0.0
+        # 미리 써 둔 댓글 탭 (등록 확인되면 자동으로 닫음) {visit_id: page}
+        self._draft_pages: dict = {}
 
     # ================= 외부(GUI)에서 호출 =================
     def submit(self, name: str, *args):
@@ -157,6 +163,7 @@ class Engine(QThread):
             # 닫힌 브라우저의 탭은 더 이상 쓸 수 없으니 정리
             self._watch = None
             self._preload = None
+            self._draft_pages.clear()
             self.browser.start()
             if reopened:
                 self._log("브라우저 창이 닫혀 있어서 다시 열었어요. (로그인 상태는 그대로예요) 하던 작업을 이어서 할게요.")
@@ -168,6 +175,7 @@ class Engine(QThread):
             self.browser.mark_closed()
         self._watch = None
         self._preload = None
+        self._draft_pages.clear()
         now_t = time.time()
         self._closed_times = [t for t in getattr(self, "_closed_times", []) if now_t - t < 300] + [now_t]
         return len(self._closed_times)
@@ -197,6 +205,8 @@ class Engine(QThread):
                     self._poll_login()
                 if self._watch and time.time() - self._watch["last"] > 0.7:
                     self._poll_draft()
+                if not self._user_is_posting():
+                    self._bg_verify_tick()
                 if (self.pipeline_on and not self.paused and time.time() >= self._next_step_at
                         and not self._user_is_posting()):
                     self._pipeline_step()
@@ -333,6 +343,7 @@ class Engine(QThread):
         self.sig.busy.emit("댓글 창을 여는 중…")
         b = self._ensure_browser()
         self._stop_watch()
+        self._bg.pop(visit_id, None)
         pre = None
         if self._preload and self._preload["visit_id"] == visit_id and time.time() - self._preload["t"] < 600:
             pre = self._preload["page"]
@@ -359,6 +370,7 @@ class Engine(QThread):
         page.on("response", on_response)
         page.on("close", on_close)
         self._watch = w
+        self._draft_pages[visit_id] = page
         if filled:
             self._log(f"{v.nickname}님 글 댓글 칸에 미리 써 뒀어요. 내용 확인 후 브라우저에서 빨간 테두리 [등록]만 눌러 주세요!")
         else:
@@ -381,11 +393,7 @@ class Engine(QThread):
             )
             self._log(f"✅ {v.nickname}님 글에 댓글이 등록됐어요(네이버 등록 성공 응답 확인). 답방 완료!")
             self._watch = None
-            try:
-                if not w["closed"]:
-                    w["page"].close()
-            except Exception:
-                pass
+            self._close_draft_page(v.id)
             self.sig.verify_result.emit(v.id, True, "등록 확인 완료")
             self.sig.visit_changed.emit(v.id)
             self.sig.run_changed.emit(v.run_id)
@@ -397,6 +405,10 @@ class Engine(QThread):
         if self._watch:  # 사용자가 다른 댓글을 등록하는 중이면 방해하지 않음
             return
         if self._preload and self._preload["visit_id"] == visit_id and not self._preload["page"].is_closed():
+            try:
+                self._preload["page"].bring_to_front()
+            except Exception:
+                pass
             return
         v = self.db.get_visit(visit_id)
         if v is None or v.status != "review" or not v.target_log_no:
@@ -406,7 +418,7 @@ class Engine(QThread):
             return  # 테스트 모드는 실제 댓글 창이 필요 없음
         b = self._ensure_browser()
         self._drop_preload()
-        page = b.preload_page(urls.comment_list_url(v.blog_id, v.target_log_no))
+        page = b.preload_page(urls.comment_list_url(v.blog_id, v.target_log_no), front=True)
         self._preload = {"visit_id": visit_id, "page": page, "t": time.time()}
 
     def _drop_preload(self):
@@ -419,8 +431,83 @@ class Engine(QThread):
                 pass
 
     def _stop_watch(self):
-        # 이전에 지켜보던 댓글 창은 그대로 두고(사용자가 아직 쓰는 중일 수 있음) 지켜보기만 멈춘다
-        self._watch = None
+        # 이전에 지켜보던 댓글 창은 그대로 두고(사용자가 아직 쓰는 중일 수 있음) 지켜보기만 멈춘다.
+        # 그 댓글은 뒤에서 가끔 등록 여부를 확인한다.
+        w, self._watch = self._watch, None
+        if w:
+            self._bg_schedule(w["visit_id"], 15)
+
+    def _close_draft_page(self, visit_id: int):
+        """등록이 확인된 이웃의 댓글 탭을 닫는다."""
+        page = self._draft_pages.pop(visit_id, None)
+        try:
+            if page is not None and not page.is_closed():
+                page.close()
+        except Exception:
+            pass
+
+    # ---------------- 뒤에서 등록 여부 확인 (탭을 닫아도 알아챔) ----------------
+    # 확인 간격(초): 처음엔 자주, 점점 드물게. 24시간이 지나면 프로그램을 켤 때 한 번만 확인.
+    _BG_DELAYS = (3, 8, 15, 30, 60, 120, 300, 600, 1200, 1800)
+    _BG_MIN_GAP = 4.0
+
+    def _bg_schedule(self, visit_id: int, delay: float = 3.0):
+        self._bg[visit_id] = {"next": time.time() + delay, "n": 0, "old": False}
+
+    @staticmethod
+    def _age_sec(ts: str) -> float:
+        try:
+            return (datetime.now() - datetime.fromisoformat(ts)).total_seconds()
+        except Exception:
+            return 0.0
+
+    def _bg_sync(self):
+        t = time.time()
+        approved = dict(self.db.approved_unconfirmed())
+        for vid in list(self._bg):
+            if vid not in approved:
+                del self._bg[vid]
+        for vid, at in approved.items():
+            if vid not in self._bg:
+                self._bg[vid] = {"next": t + 3, "n": 0, "old": self._age_sec(at) > 86400}
+
+    def _bg_verify_tick(self):
+        t = time.time()
+        if t - self._bg_sync_at > 5:
+            self._bg_sync_at = t
+            self._bg_sync()
+        if not self._bg or not self.logged_in or t - self._bg_last < self._BG_MIN_GAP:
+            return
+        watched = self._watch["visit_id"] if self._watch else None
+        due = [(e["next"], vid) for vid, e in self._bg.items() if vid != watched and e["next"] <= t]
+        if not due:
+            return
+        _, vid = min(due)
+        e = self._bg[vid]
+        e["n"] += 1
+        v = self.db.get_visit(vid)
+        if v is None:
+            self._bg.pop(vid, None)
+            return
+        too_old = e["old"] or self._age_sec(v.approved_at or "") > 86400
+        e["next"] = float("inf") if too_old else t + self._BG_DELAYS[min(e["n"], len(self._BG_DELAYS) - 1)]
+        try:
+            ok = self._job_verify(vid, auto=True)
+        except BlockedByNaver as ex:
+            e["next"] = t + 1800
+            self._pause_with_alert("네이버 보안 확인 감지", f"{ex}\n\n프로그램은 보안 확인을 우회하지 않아요. 브라우저 창에서 직접 처리해 주세요.")
+            return
+        except Exception as ex:
+            if _is_closed_error(ex):
+                raise  # 루프가 브라우저를 다시 열 준비를 한다
+            log.error("bg verify failed: %s", traceback.format_exc())
+            return
+        finally:
+            self._bg_last = time.time()
+            self.sig.busy.emit("")
+        if ok:
+            self._bg.pop(vid, None)
+            self._close_draft_page(vid)
 
     def _poll_draft(self, allow_reread: bool = True):
         w = self._watch
@@ -431,7 +518,8 @@ class Engine(QThread):
             return
         if time.time() - w["started"] > 20 * 60:
             self._watch = None
-            self._log(f"{v.nickname}님 댓글 등록을 20분 동안 감지하지 못해서 지켜보기를 멈췄어요. 등록했다면 [🔍 등록 확인]을 눌러 주세요.")
+            self._bg_schedule(v.id, 60)
+            self._log(f"{v.nickname}님 댓글이 20분째 등록되지 않았어요. 탭은 그대로 둘게요. 등록하면 뒤에서 알아서 확인할게요.")
             return
         posted = w["created"]
         if not w["closed"]:
@@ -450,7 +538,9 @@ class Engine(QThread):
                 posted = w["created"]
         if w["closed"] and not posted:
             self._watch = None
-            self._log(f"{v.nickname}님 댓글 창이 닫혔어요. 등록했다면 [🔍 등록 확인]을 눌러 주세요.")
+            self._draft_pages.pop(v.id, None)
+            self._bg_schedule(v.id, 2)
+            self._log(f"{v.nickname}님 댓글 창이 닫혔어요. 등록했는지는 뒤에서 알아서 확인할게요 👀")
             return
         if not posted:
             return
@@ -468,22 +558,22 @@ class Engine(QThread):
             self._pause_with_alert("네이버 보안 확인 감지", f"{e}\n\n프로그램은 보안 확인을 우회하지 않아요. 브라우저 창에서 직접 처리해 주세요.")
             return
         except Exception as e:
+            if _is_closed_error(e):
+                raise
             log.error("auto verify failed: %s", traceback.format_exc())
             self._watch = None
-            self._log(f"{v.nickname}님 등록 자동 확인 중 문제가 생겼어요({e}). [🔍 등록 확인]을 눌러 주세요.")
+            self._bg_schedule(v.id, 10)
+            self._log(f"{v.nickname}님 등록 자동 확인 중 문제가 생겼어요({e}). 잠시 뒤 다시 확인해 볼게요.")
             return
         finally:
             self.sig.busy.emit("")
         if ok:
             self._watch = None
-            try:
-                if not w["closed"]:
-                    w["page"].close()
-            except Exception:
-                pass
+            self._close_draft_page(v.id)
         elif w["checks"] >= 4:
             self._watch = None
-            self._log(f"{v.nickname}님 댓글 등록 신호는 받았는데 목록에서 아직 못 찾았어요. 잠시 뒤 [🔍 등록 확인]을 눌러 주세요.")
+            self._bg_schedule(v.id, 10)
+            self._log(f"{v.nickname}님 댓글 등록 신호는 받았는데 목록에서 아직 못 찾았어요. 잠시 뒤 다시 확인해 볼게요.")
         else:
             w["last"] = time.time() + 2  # 조금 기다렸다가 다시 확인
 
@@ -687,8 +777,11 @@ class Engine(QThread):
             )
             self._log(f"✅ {v.nickname}님 글에 내 댓글이 등록된 것을 확인했어요. 답방 완료!")
             self.sig.verify_result.emit(visit_id, True, "등록 확인 완료")
+            self._bg.pop(visit_id, None)
             if self._watch and self._watch["visit_id"] == visit_id and not auto:
                 self._watch = None
+            if not (self._watch and self._watch["visit_id"] == visit_id):
+                self._close_draft_page(visit_id)
         elif not auto:
             self.sig.verify_result.emit(
                 visit_id, False,
