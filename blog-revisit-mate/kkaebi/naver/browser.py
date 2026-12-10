@@ -248,7 +248,26 @@ class NaverBrowser:
         p.bring_to_front()
         return p
 
-    def open_comment_draft(self, url: str, text: str):
+    def preload_page(self, url: str):
+        """사용자가 곧 쓸 댓글 창을 미리 열어 둔다(로딩만 시작하고 바로 돌아옴, 입력은 하지 않음)."""
+        if not self.alive:
+            self.start()
+        p = self.ctx.new_page()
+        try:
+            p.goto(url, wait_until="commit", timeout=15000)
+        except Exception:
+            pass
+        try:
+            # 새 탭이 앞으로 튀어나오지 않게 원래 보던 탭을 다시 앞으로
+            for other in reversed(self.ctx.pages):
+                if other is not p and other is not self._work_page and not other.is_closed():
+                    other.bring_to_front()
+                    break
+        except Exception:
+            pass
+        return p
+
+    def open_comment_draft(self, url: str, text: str, page=None):
         """댓글 창을 새 탭으로 열고 입력칸에 댓글을 '미리 써 두기'만 한다.
 
         [등록] 버튼은 절대 누르지 않는다. 사용자가 내용을 보고 직접 누른다.
@@ -256,8 +275,11 @@ class NaverBrowser:
         """
         if not self.alive:
             self.start()
-        p = self.ctx.new_page()
-        p.goto(url, wait_until="domcontentloaded")
+        if page is not None and not page.is_closed():
+            p = page  # 미리 열어 둔 탭 사용(이미 로딩돼 있어서 빠름)
+        else:
+            p = self.ctx.new_page()
+            p.goto(url, wait_until="domcontentloaded")
         p.bring_to_front()
         filled = False
         try:
@@ -270,13 +292,13 @@ class NaverBrowser:
                 gl = p.locator(g).first
                 try:
                     if gl.count() and gl.is_visible():
-                        gl.click(timeout=3000)
+                        gl.click(timeout=1500)
                         p.wait_for_timeout(300)
                         break
                 except Exception:
                     pass
             try:
-                box.click(timeout=4000)
+                box.click(timeout=1500)
             except Exception:
                 # 안내 문구 등이 덮고 있어 클릭이 안 되면 입력칸에 직접 포커스만 준다
                 box.evaluate("e => e.focus()")
@@ -286,7 +308,7 @@ class NaverBrowser:
             p.keyboard.press("Backspace")
             p.keyboard.insert_text(text)
             # 입력 직후 페이지가 내용을 지우는 경우(로그인 풀림 등)도 있어 잠시 뒤 한 번 더 확인
-            p.wait_for_timeout(1200)
+            p.wait_for_timeout(600)
             got = box.evaluate("e => (e.value !== undefined ? e.value : e.innerText) || ''")
             filled = _norm(text)[:30] in _norm(got)
             if not filled:

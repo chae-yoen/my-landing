@@ -94,6 +94,8 @@ def test_full_demo_flow(env):
     # 4) 승인 → (사람이 하는 동작 흉내) 데모 댓글창에 붙여넣고 등록 → 등록 확인
     v = vs["food_lover"]
     text = "바삭한 옥수수 감자채전에 수란 조합이라니 넘 맛있겠어용ㅎㅎ 😋"
+    eng._job_preload(v.id)  # 검토 화면을 보는 동안 댓글 창을 미리 열어 둠
+    pre_page = eng._preload["page"]
     db.update_visit(v.id, status="approved", comment_text=text, approved_at=now())
     results = []
     eng.sig.verify_result.connect(lambda vid, ok, msg: results.append(ok))
@@ -107,6 +109,7 @@ def test_full_demo_flow(env):
     assert drafts == [True]
     w = eng._watch
     page = w["page"]
+    assert page is pre_page and eng._preload is None  # 미리 열어 둔 탭을 그대로 사용
     assert text[:10] in page.inner_text("#naverComment__write_textarea")
     for _ in range(3):  # 사용자가 누르기 전에는 등록 감지가 일어나면 안 됨
         w["last"] = 0

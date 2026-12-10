@@ -616,6 +616,10 @@ class MainWindow(QMainWindow):
     # ================================================================ 상세 패널
     def _show_visit(self, v: Visit | None):
         self.current = v
+        if v is not None and v.status == "review" and v.target_log_no and v.id != getattr(self, "_preloaded_id", None):
+            # 승인하면 바로 쓸 수 있게 이 이웃의 댓글 창을 브라우저 뒤에서 미리 열어 둔다
+            self._preloaded_id = v.id
+            self.engine.submit("preload", v.id)
         has = v is not None
         for b in (self.btn_blog, self.btn_regen, self.btn_copy, self.btn_open_post, self.btn_skip,
                   self.btn_approve, self.btn_verify, self.btn_manual, self.btn_requeue):

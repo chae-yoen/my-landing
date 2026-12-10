@@ -168,7 +168,7 @@ class CommentReader:
         self.b = browser
 
     def read(self, blog_id: str, log_no: str, max_pages: int, owner_is_me: bool = False,
-             extract_post: bool = False) -> CommentPage:
+             extract_post: bool = False, hook=None) -> CommentPage:
         """댓글 목록 페이지를 열어 댓글 전체(접근 가능한 범위)를 읽는다."""
         page = self.b.page
         captured: list = []
@@ -185,14 +185,25 @@ class CommentReader:
         try:
             self.b.goto(urls.comment_list_url(blog_id, log_no), page=page, settle=False)
             self.b.check_block_url(page)
-            try:
-                page.wait_for_selector(",".join(self.b.sel["comment_item"] + self.b.sel["comment_write_area"]), timeout=10000)
-            except Exception:
-                pass
+            ready_sel = ",".join(self.b.sel["comment_item"] + self.b.sel["comment_write_area"])
+
+            def tick():
+                page.wait_for_timeout(120)
+                if hook:
+                    hook()  # 기다리는 동안 사용자 작업(댓글 창 열기 등)을 먼저 처리
+
+            deadline = time.time() + 10
+            while time.time() < deadline:
+                try:
+                    if page.query_selector(ready_sel):
+                        break
+                except Exception:
+                    pass
+                tick()
             # 댓글 목록 응답이 도착할 때까지만 잠깐 기다린다(최대 3초)
             deadline = time.time() + 3
             while not captured and time.time() < deadline:
-                page.wait_for_timeout(100)
+                tick()
             page.wait_for_timeout(200)
             pages = 1
             for _ in range(max(0, max_pages - 1)):

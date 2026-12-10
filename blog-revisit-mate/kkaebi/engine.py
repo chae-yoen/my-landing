@@ -76,6 +76,8 @@ class Engine(QThread):
         self._pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="ai")
         # 댓글 '미리 써 두기' 후 사용자의 [등록] 클릭을 지켜보는 상태
         self._watch: dict | None = None
+        # 검토 중인 이웃의 댓글 창을 미리 열어 둔 탭 {"visit_id", "page", "t"}
+        self._preload: dict | None = None
 
     # ================= 외부(GUI)에서 호출 =================
     def submit(self, name: str, *args):
@@ -180,7 +182,8 @@ class Engine(QThread):
                     self._poll_login()
                 if self._watch and time.time() - self._watch["last"] > 0.7:
                     self._poll_draft()
-                if self.pipeline_on and not self.paused and time.time() >= self._next_step_at:
+                if (self.pipeline_on and not self.paused and time.time() >= self._next_step_at
+                        and not self._user_is_posting()):
                     self._pipeline_step()
             except Exception as e:  # 루프는 절대 죽지 않게
                 log.error("engine loop error: %s", traceback.format_exc())
@@ -264,6 +267,37 @@ class Engine(QThread):
         b = self._ensure_browser()
         b.open_for_user(url)
 
+    # ---------------- 사용자 작업 우선 처리 ----------------
+    _USER_JOBS = ("draft", "open", "verify", "check_login", "preload")
+    _LIGHT_JOBS = ("draft", "open", "preload")
+
+    def _user_is_posting(self) -> bool:
+        """사용자가 막 댓글 창을 열고 등록하는 중(최대 60초)에는 이웃 분석을 잠깐 쉬어 반응을 빠르게 한다."""
+        w = self._watch
+        return bool(w) and time.time() - w["started"] < 60
+
+    def _service_user(self, light: bool = False):
+        """이웃 분석 도중에도 사용자 작업(댓글 창 열기, 등록 확인)을 먼저 처리한다.
+
+        light=True 는 분석이 작업 탭을 쓰는 중일 때: 새 탭만 쓰는 작업만 처리하고,
+        작업 탭을 이동해야 하는 '목록 다시 읽기' 확인은 하지 않는다.
+        """
+        allowed = self._LIGHT_JOBS if light else self._USER_JOBS
+        later = []
+        while True:
+            try:
+                job = self._q.get_nowait()
+            except queue.Empty:
+                break
+            if job[0] in allowed:
+                self._run_job(*job)
+            else:
+                later.append(job)
+        for job in later:
+            self._q.put(job)
+        if self._watch and time.time() - self._watch["last"] > 0.7:
+            self._poll_draft(allow_reread=not light)
+
     # ---------------- 댓글 미리 써 두기 + 등록 감지 ----------------
     def _job_draft(self, visit_id: int):
         """승인한 댓글을 이웃 글 댓글 입력칸에 미리 써 두고, 사용자가 [등록]을 누르는지 지켜본다.
@@ -276,7 +310,14 @@ class Engine(QThread):
         self.sig.busy.emit("댓글 창을 여는 중…")
         b = self._ensure_browser()
         self._stop_watch()
-        page, filled = b.open_comment_draft(urls.comment_list_url(v.blog_id, v.target_log_no), v.comment_text or "")
+        pre = None
+        if self._preload and self._preload["visit_id"] == visit_id and time.time() - self._preload["t"] < 600:
+            pre = self._preload["page"]
+            self._preload = None
+        else:
+            self._drop_preload()
+        page, filled = b.open_comment_draft(
+            urls.comment_list_url(v.blog_id, v.target_log_no), v.comment_text or "", page=pre)
         w = {"visit_id": visit_id, "page": page, "created": False, "last": time.time(),
              "started": time.time(), "checks": 0, "closed": False, "create_resps": []}
 
@@ -328,11 +369,37 @@ class Engine(QThread):
             return True
         return False
 
+    def _job_preload(self, visit_id: int):
+        """검토 중인 이웃의 댓글 창을 뒤에서 미리 열어 둔다 → [승인]하면 바로 써 둘 수 있음."""
+        if self._watch:  # 사용자가 다른 댓글을 등록하는 중이면 방해하지 않음
+            return
+        if self._preload and self._preload["visit_id"] == visit_id and not self._preload["page"].is_closed():
+            return
+        v = self.db.get_visit(visit_id)
+        if v is None or v.status != "review" or not v.target_log_no:
+            return
+        run = self.db.get_run(v.run_id)
+        if run is None or run["is_test"] == MODE_TEST:
+            return  # 테스트 모드는 실제 댓글 창이 필요 없음
+        b = self._ensure_browser()
+        self._drop_preload()
+        page = b.preload_page(urls.comment_list_url(v.blog_id, v.target_log_no))
+        self._preload = {"visit_id": visit_id, "page": page, "t": time.time()}
+
+    def _drop_preload(self):
+        pre, self._preload = self._preload, None
+        if pre:
+            try:
+                if not pre["page"].is_closed():
+                    pre["page"].close()
+            except Exception:
+                pass
+
     def _stop_watch(self):
         # 이전에 지켜보던 댓글 창은 그대로 두고(사용자가 아직 쓰는 중일 수 있음) 지켜보기만 멈춘다
         self._watch = None
 
-    def _poll_draft(self):
+    def _poll_draft(self, allow_reread: bool = True):
         w = self._watch
         w["last"] = time.time()
         v = self.db.get_visit(w["visit_id"])
@@ -367,6 +434,8 @@ class Engine(QThread):
         # 1) 네이버 서버가 '댓글 등록 성공'이라고 응답했으면 그걸로 바로 확인(가장 빠름)
         if self._confirm_by_create_response(v, w):
             return
+        if not allow_reread:
+            return  # 분석이 작업 탭을 쓰는 중: 목록 다시 읽기는 잠시 뒤에
         # 2) 아니면 댓글 목록을 다시 읽어서 내 댓글이 있는지 확인
         w["checks"] += 1
         try:
@@ -466,8 +535,11 @@ class Engine(QThread):
             ref = pr.latest_ref(v.blog_id)
             if not v.is_test and self.db.target_already_done(ref_url(ref), exclude_visit=v.id):
                 raise SkipVisit("이미 답방(댓글) 완료한 게시글이에요")
+            self._service_user()
             # 댓글 창 화면에서 본문까지 한 번에 읽고, 안 되면 게시글 화면을 따로 연다
-            cpage = CommentReader(b).read(ref.blog_id, ref.log_no, s.max_comment_pages, extract_post=True)
+            cpage = CommentReader(b).read(ref.blog_id, ref.log_no, s.max_comment_pages, extract_post=True,
+                                          hook=lambda: self._service_user(light=True))
+            self._service_user()
             post = pr.post_from_data(ref, cpage.post_data) if cpage.post_data else pr.read_post(ref)
             mine = find_my_comment(cpage, self.my_blog_id)
             if mine:
