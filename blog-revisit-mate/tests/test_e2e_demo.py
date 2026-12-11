@@ -228,3 +228,26 @@ def test_notices_comment_after_tab_closed(env):
     if nxt.status == "review":
         eng._job_preload(nxt.id)
         assert eng._preload and not eng._preload["page"].is_closed()
+
+
+def test_fill_survives_closed_sheet_and_late_reset(env):
+    """미리 열어 둔 댓글 창을 사용자가 닫아 버렸거나, 페이지가 늦게 초기화되며 입력칸을 지워도 결국 써 둬야 한다."""
+    eng, db, store = env
+    b = eng._ensure_browser()
+    url = urls.comment_list_url("cafe_hopper", "223200000021")
+    text = "빵 사진 보니까 바로 달려가고 싶어지네용ㅎㅎ"
+
+    # 1) 미리 열어 둔 탭에서 댓글 시트가 사라진 경우 → 댓글 창을 새로 열어서 써 둠
+    pre = b.preload_page(url)
+    pre.wait_for_selector("#naverComment__write_textarea")
+    pre.evaluate("document.querySelector('#naverComment__write_textarea').remove()")
+    page, filled = b.open_comment_draft(url, text, page=pre)
+    assert filled and text[:10] in page.inner_text("#naverComment__write_textarea")
+
+    # 2) 써 넣은 직후 페이지가 입력칸을 한 번 지우는 경우 → 다시 써 넣음
+    page.evaluate("""() => { const e = document.querySelector('#naverComment__write_textarea');
+        e.innerText = ''; let once = true;
+        e.addEventListener('input', () => { if (once) { once = false; setTimeout(() => { e.innerText = ''; }, 150); } }); }""")
+    ok = b._fill_comment(page, text)
+    assert ok and text[:10] in page.inner_text("#naverComment__write_textarea")
+    page.close()

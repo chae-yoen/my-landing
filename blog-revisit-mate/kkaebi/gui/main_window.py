@@ -338,7 +338,11 @@ class MainWindow(QMainWindow):
         self.btn_approve.setObjectName("primary")
         self.btn_verify = QPushButton("🔍 등록 확인")
         self.btn_manual = QPushButton("직접 확인했어요")
-        for b in (self.btn_approve, self.btn_verify, self.btn_manual):
+        self.btn_refill = QPushButton("✍ 다시 써 넣기")
+        self.btn_refill.setToolTip("브라우저 댓글 칸에 댓글이 안 써졌으면 눌러 주세요. 같은 탭에 다시 써 넣어요.")
+        self.btn_unapprove = QPushButton("↩ 승인 취소")
+        self.btn_unapprove.setToolTip("다른 후보를 고르거나 내용을 고치고 싶을 때. 검토 대기로 되돌려요.")
+        for b in (self.btn_approve, self.btn_refill, self.btn_verify, self.btn_unapprove, self.btn_manual):
             r2.addWidget(b)
         r2.addStretch()
         av.addLayout(r2)
@@ -405,6 +409,9 @@ class MainWindow(QMainWindow):
         self.btn_approve.clicked.connect(self._approve)
         self.btn_verify.clicked.connect(self._verify)
         self.btn_manual.clicked.connect(self._manual_confirm)
+        self.btn_refill.clicked.connect(self._refill)
+        self.btn_unapprove.clicked.connect(self._unapprove)
+        sig.draft_opened.connect(self._on_draft_opened)
         self._on_state("idle")
 
     # ================================================================ 시작 안내
@@ -631,9 +638,12 @@ class MainWindow(QMainWindow):
             self.engine.submit("preload", v.id)
         has = v is not None
         for b in (self.btn_blog, self.btn_regen, self.btn_copy, self.btn_open_post, self.btn_skip,
-                  self.btn_approve, self.btn_verify, self.btn_manual, self.btn_requeue):
+                  self.btn_approve, self.btn_verify, self.btn_manual, self.btn_requeue,
+                  self.btn_refill, self.btn_unapprove):
             b.setEnabled(False)
         self.btn_manual.setVisible(False)
+        self.btn_refill.setVisible(False)
+        self.btn_unapprove.setVisible(False)
         self.btn_requeue.setVisible(False)
         if not has:
             self.lbl_neighbor.setText("왼쪽 목록에서 이웃을 선택해 주세요")
@@ -698,6 +708,12 @@ class MainWindow(QMainWindow):
         if v.status == "approved":
             self.btn_manual.setVisible(True)
             self.btn_manual.setEnabled(v.id in self._verify_failed)
+            self.btn_approve.setVisible(False)
+            for b in (self.btn_refill, self.btn_unapprove):
+                b.setVisible(True)
+                b.setEnabled(True)
+        else:
+            self.btn_approve.setVisible(True)
 
         run = self.db.get_run(v.run_id)
         mode = run["is_test"] if run else MODE_REAL
@@ -708,7 +724,7 @@ class MainWindow(QMainWindow):
                  + ("테스트 모드라 승인해도 실제 등록하지 않고 기록만 남겨요." if mode == MODE_TEST else
                     "이 이웃의 댓글 창은 브라우저에 미리 열어 뒀어요. 승인하면 입력칸에 댓글이 바로 써져요. 확인 후 [등록]만 직접 눌러 주세요."))
         elif v.status == "approved":
-            g = ("1) 브라우저 댓글 칸에 미리 써 둔 내용을 확인하고 (비어 있으면 Ctrl+V / ⌘+V 로 붙여넣기)\n"
+            g = ("1) 브라우저 댓글 칸에 미리 써 둔 내용을 확인하고 (비어 있으면 [✍ 다시 써 넣기], 다른 후보로 바꾸려면 [↩ 승인 취소])\n"
                  "2) 빨간 테두리 [등록] 버튼을 직접 클릭\n"
                  "3) 등록되면 자동으로 확인해서 답방 완료로 기록하고, 그 탭은 닫고 다음 이웃 댓글 창을 열어요.\n"
                  "탭을 닫아 버려도 괜찮아요. 등록했는지는 뒤에서 알아서 다시 확인해요. (바로 확인하려면 [🔍 등록 확인])")
@@ -816,17 +832,33 @@ class MainWindow(QMainWindow):
         self._append_log(f"{self.current.nickname}님을 다시 분석 대기열에 넣었어요. [작업 시작]을 눌러 주세요.")
         self._refresh_run()
 
-    def _approve(self):
+    def _approve(self, auto: bool = False):
+        """auto=True: 답방을 끝내고 다음 이웃으로 넘어갈 때 후보 1을 자동으로 써 두기(확인 창 없이)."""
         v = self.current
         if not v or v.status != "review":
             return
         text = self._selected_text()
         if not text:
-            QMessageBox.information(self, "승인", "등록할 댓글 내용이 비어 있어요.")
+            if not auto:
+                QMessageBox.information(self, "승인", "등록할 댓글 내용이 비어 있어요.")
             return
         s = self.store.get()
+        run = self.db.get_run(v.run_id)
+        if auto and (run is None or run["is_test"] == MODE_TEST):
+            return  # 테스트 모드는 승인 = 완료라서 자동으로 줄줄이 넘어가지 않게
         chk = check_comment(text, self.db.recent_comments(s.recent_compare_count), s.similarity_threshold)
-        if text.startswith("[모의]"):
+        if auto:
+            if chk.hard:
+                self._append_log(f"{v.nickname}님 댓글에 확인할 점이 있어서 자동으로 써 두지 않았어요: "
+                                 + " / ".join(chk.hard) + " → 내용을 보고 [승인]을 눌러 주세요.")
+                return
+            if run["is_test"] == MODE_REAL and self.db.approvals_today() >= s.daily_comment_limit:
+                self._append_log(f"오늘 승인 한도({s.daily_comment_limit}개)에 도달해서 자동으로 써 두지 않았어요.")
+                return
+            if run["is_test"] == MODE_REAL and self.db.target_already_done(v.target_url, exclude_visit=v.id):
+                self._append_log(f"{v.nickname}님 글은 이미 답방한 글이라 자동으로 써 두지 않았어요.")
+                return
+        if text.startswith("[모의]") and not auto:
             chk.hard.append("모의 댓글이에요(실제 AI 아님)")
         if chk.hard:
             r = QMessageBox.question(self, "규칙 확인", "아래 항목이 감지됐어요. 그래도 승인할까요?\n\n- " + "\n- ".join(chk.hard))
@@ -843,6 +875,8 @@ class MainWindow(QMainWindow):
         wait_sec = 0
         if mode == MODE_REAL:
             if self.db.approvals_today() >= s.daily_comment_limit:
+                if auto:
+                    return
                 QMessageBox.warning(self, "하루 한도", f"오늘 승인 한도({s.daily_comment_limit}개)에 도달했어요.\n스팸으로 보이지 않도록 내일 이어서 해 주세요. (설정에서 변경 가능)")
                 return
             last = self.db.last_approval_time()
@@ -854,20 +888,23 @@ class MainWindow(QMainWindow):
                     # 다시 누르게 하지 않고, 남은 시간만큼 기다렸다가 알아서 댓글 창을 연다
                     wait_sec = int(s.min_comment_interval_sec - gap) + 1
         if self.db.target_already_done(v.target_url, exclude_visit=v.id) and mode == MODE_REAL:
-            QMessageBox.warning(self, "중복 방지", "이미 답방(댓글) 처리한 게시글이에요. 건너뛰기를 권장해요.")
+            if not auto:
+                QMessageBox.warning(self, "중복 방지", "이미 답방(댓글) 처리한 게시글이에요. 건너뛰기를 권장해요.")
             return
         self.db.update_visit(v.id, status="approved", comment_text=text, approved_at=now())
         QGuiApplication.clipboard().setText(text)
+        who = f"다음 이웃 {v.nickname}님 댓글(지금 고른 후보)을 자동으로" if auto else f"{v.nickname}님 댓글을 승인했어요. 브라우저 댓글 칸에"
         if wait_sec:
             vid = v.id
             QTimer.singleShot(wait_sec * 1000, lambda: self.engine.submit("draft", vid))
-            self._append_log(f"{v.nickname}님 댓글을 승인했어요. 스팸으로 보이지 않게 {wait_sec}초 뒤에 댓글 창을 열어 미리 써 둘게요.")
+            self._append_log(f"{who} 써 둘게요. 스팸으로 보이지 않게 {wait_sec}초 뒤에 써요.")
         else:
             self.engine.submit("draft", v.id)
-            self._append_log(f"{v.nickname}님 댓글을 승인했어요. 브라우저 댓글 칸에 미리 써 둘게요(복사도 해 뒀어요).")
+            self._append_log(f"{who} 미리 써 둘게요(복사도 해 뒀어요)."
+                             + (" 다른 후보로 바꾸려면 [↩ 승인 취소]를 눌러 주세요." if auto else ""))
         self._shown_sig = None
         self._refresh_run()
-        if not self._guide_shown:
+        if not self._guide_shown and not auto:
             self._guide_shown = True
             QMessageBox.information(
                 self, "등록 안내",
@@ -896,6 +933,33 @@ class MainWindow(QMainWindow):
                 self._shown_sig = None
                 self._show_visit(self.db.get_visit(vid))
 
+    def _refill(self):
+        v = self.current
+        if v and v.status == "approved":
+            if v.comment_text:
+                QGuiApplication.clipboard().setText(v.comment_text)
+            self.engine.submit("draft", v.id)
+            self._append_log(f"{v.nickname}님 댓글 칸에 다시 써 넣을게요(복사도 해 뒀어요).")
+
+    def _unapprove(self):
+        v = self.current
+        if not v or v.status != "approved":
+            return
+        self.db.update_visit(v.id, status="review", comment_text=None, approved_at=None)
+        self._verify_failed.discard(v.id)
+        self._append_log(f"{v.nickname}님 승인을 취소했어요. 후보를 고르거나 고친 뒤 다시 [승인]을 눌러 주세요. (브라우저 탭은 그대로 다시 써요)")
+        self._shown_sig = None
+        self._refresh_run()
+
+    def _on_draft_opened(self, vid: int, filled: bool):
+        if filled:
+            return
+        v = self.db.get_visit(vid)
+        if v and v.comment_text:
+            QGuiApplication.clipboard().setText(v.comment_text)
+            self._append_log(f"⚠ {v.nickname}님 댓글 칸에 자동으로 못 써서 댓글을 복사해 뒀어요. "
+                             "[✍ 다시 써 넣기]를 누르거나, 브라우저 댓글 칸에 붙여넣기(Ctrl+V) 해 주세요.")
+
     def _manual_confirm(self):
         v = self.current
         if not v or v.status != "approved":
@@ -918,6 +982,8 @@ class MainWindow(QMainWindow):
                     self.table.selectRow(i)
                 finally:
                     self._prog_select = False
+                if self.store.get().auto_fill_next and self.current and self.current.id == v.id:
+                    self._approve(auto=True)
                 return
         self._await_next = True
         self._show_visit(self.db.get_visit(self.current.id) if self.current else None)

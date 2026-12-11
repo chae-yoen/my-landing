@@ -152,6 +152,9 @@ class SettingsDialog(QDialog):
         f3.addRow("연속 오류 시 자동 일시정지", self.max_err)
         f3.addRow("댓글 더보기 최대 확인 횟수", self.max_pages)
         f3.addRow("최신 글이 이보다 오래되면 제외", self.post_age)
+        self.auto_fill = QCheckBox("답방을 끝내면 다음 '검토 대기' 이웃 댓글 칸에 후보 1을 바로 써 두기")
+        self.auto_fill.setChecked(s.auto_fill_next)
+        f3.addRow("다음 이웃 자동으로 써 두기", self.auto_fill)
         f3.addRow("", _muted(
             "네이버 보안 확인(자동입력 방지 등)이나 접근 제한이 감지되면 프로그램은 즉시 멈추고, 절대 우회하지 않아요.\n"
             "댓글은 입력칸에 미리 써 두기까지만 하고, [등록]은 사용자가 직접 눌러야 올라가요(자동 등록 없음).\n"
@@ -288,6 +291,7 @@ class SettingsDialog(QDialog):
             max_consecutive_errors=self.max_err.value(),
             max_comment_pages=self.max_pages.value(),
             max_post_age_days=self.post_age.value(),
+            auto_fill_next=self.auto_fill.isChecked(),
             browser_channel=self.channel.currentData(),
             usd_krw=self.krw.value(),
         )

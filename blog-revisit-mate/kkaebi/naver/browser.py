@@ -344,52 +344,46 @@ class NaverBrowser:
         return p
 
     def open_comment_draft(self, url: str, text: str, page=None):
-        """댓글 창을 새 탭으로 열고 입력칸에 댓글을 '미리 써 두기'만 한다.
+        """댓글 창을 열고 입력칸에 댓글을 '미리 써 두기'만 한다.
 
         [등록] 버튼은 절대 누르지 않는다. 사용자가 내용을 보고 직접 누른다.
-        반환: (page, filled) — 입력칸을 못 찾으면 filled=False (클립보드 붙여넣기로 안내)
+        반환: (page, filled) — 끝내 못 쓰면 filled=False (클립보드 붙여넣기로 안내)
         """
         if not self.alive:
             self.start()
         if page is not None and not page.is_closed():
-            p = page  # 미리 열어 둔 탭 사용(이미 로딩돼 있어서 빠름)
+            p = page  # 미리 열어 둔 탭(또는 전에 써 두던 탭) 다시 사용
         else:
             p = self.ctx.new_page()
-            p.goto(url, wait_until="domcontentloaded")
-        p.bring_to_front()
-        filled = False
-        try:
-            sel = ", ".join(self.sel["comment_input"])
-            p.wait_for_selector(sel, state="attached", timeout=15000)
-            box = p.locator(sel).first
-            box.scroll_into_view_if_needed(timeout=5000)
-            # 입력칸 위를 덮는 안내 문구가 있으면 그걸 눌러 입력칸을 활성화
-            for g in self.sel.get("comment_input_guide", []):
-                gl = p.locator(g).first
-                try:
-                    if gl.count() and gl.is_visible():
-                        gl.click(timeout=1500)
-                        p.wait_for_timeout(300)
-                        break
-                except Exception:
-                    pass
             try:
-                box.click(timeout=1500)
+                p.goto(url, wait_until="domcontentloaded")
             except Exception:
-                # 안내 문구 등이 덮고 있어 클릭이 안 되면 입력칸에 직접 포커스만 준다
-                box.evaluate("e => e.focus()")
-            # 이전에 남아 있던 글자는 지우고 새로 입력
-            p.keyboard.press("Control+A")
-            p.keyboard.press("Meta+A")
-            p.keyboard.press("Backspace")
-            p.keyboard.insert_text(text)
-            # 입력 직후 페이지가 내용을 지우는 경우(로그인 풀림 등)도 있어 잠시 뒤 한 번 더 확인
-            p.wait_for_timeout(600)
-            got = box.evaluate("e => (e.value !== undefined ? e.value : e.innerText) || ''")
-            filled = _norm(text)[:30] in _norm(got)
-            if not filled:
-                self.log("댓글 칸에 미리 써 두지 못했어요. 로그인 상태를 확인하고 붙여넣기(Ctrl+V)로 입력해 주세요.")
+                pass
+        try:
+            p.bring_to_front()
+        except Exception:
+            pass
+        filled = False
+        last_err = ""
+        for attempt in range(3):
+            if attempt:
+                # 댓글 창이 닫혔거나(바깥을 눌러 시트가 내려감 등) 화면이 바뀌었으면 댓글 창을 새로 연다
+                try:
+                    p.goto(url, wait_until="domcontentloaded")
+                except Exception as e:
+                    last_err = type(e).__name__
+                    continue
+            try:
+                filled = self._fill_comment(p, text, wait_ms=6000 if attempt == 0 and page is not None else 15000)
+            except Exception as e:
+                if "closed" in str(e).lower():
+                    raise
+                last_err = type(e).__name__
+                filled = False
             if filled:
+                break
+        if filled:
+            try:
                 # 사용자가 찾기 쉽도록 [등록] 버튼을 화면에 보이게 하고 강조만 한다(클릭하지 않음)
                 p.evaluate(
                     """(sels) => { for (const s of sels) { const b = document.querySelector(s);
@@ -397,9 +391,87 @@ class NaverBrowser:
                                  b.style.outlineOffset = '2px'; return; } } }""",
                     self.sel.get("comment_submit_button", []),
                 )
-        except Exception as e:
-            self.log(f"댓글 입력칸에 미리 써 두지 못했어요({type(e).__name__}). 붙여넣기(Ctrl+V)로 입력해 주세요.")
+            except Exception:
+                pass
+        else:
+            self.log("댓글 칸에 미리 써 두지 못했어요" + (f"({last_err})" if last_err else "")
+                     + ". 로그인 상태를 확인해 주세요. 프로그램의 [✍ 다시 써 넣기]를 누르거나, 복사해 둔 댓글을 붙여넣기(Ctrl+V)해 주세요.")
         return p, filled
+
+    def _box_text(self, box) -> str:
+        return box.evaluate("e => (e.value !== undefined ? e.value : e.innerText) || ''")
+
+    def _fill_comment(self, p, text: str, wait_ms: int = 15000) -> bool:
+        """입력칸을 찾아 댓글을 넣고, 실제로 들어갔는지 확인한다. (페이지가 늦게 초기화되며 지우는 경우 다시 넣음)"""
+        sel = ", ".join(self.sel["comment_input"])
+        p.wait_for_selector(sel, state="visible", timeout=wait_ms)
+        box = p.locator(sel).first
+        try:
+            box.scroll_into_view_if_needed(timeout=3000)
+        except Exception:
+            pass
+        want = _norm(text)[:30]
+
+        def has_text() -> bool:
+            try:
+                return want in _norm(self._box_text(box))
+            except Exception:
+                return False
+
+        def type_in():
+            # 입력칸 위를 덮는 안내 문구가 있으면 그걸 눌러 입력칸을 활성화
+            for g in self.sel.get("comment_input_guide", []):
+                gl = p.locator(g).first
+                try:
+                    if gl.count() and gl.is_visible():
+                        gl.click(timeout=1500)
+                        p.wait_for_timeout(250)
+                        break
+                except Exception:
+                    pass
+            try:
+                box.click(timeout=1500)
+            except Exception:
+                box.evaluate("e => e.focus()")
+            # 이전에 남아 있던 글자만 지우고 새로 입력 (입력칸 안에서만 전체 선택)
+            box.evaluate("""e => { e.focus();
+                if (e.value !== undefined) { e.value = ''; }
+                else { const r = document.createRange(); r.selectNodeContents(e);
+                       const s = window.getSelection(); s.removeAllRanges(); s.addRange(r); } }""")
+            p.keyboard.press("Backspace")
+            p.keyboard.insert_text(text)
+
+        def js_insert():
+            # 키보드 입력이 안 먹을 때: 브라우저의 '글자 넣기' 기능으로 직접 넣기
+            box.evaluate(
+                """(e, t) => { e.focus();
+                    if (e.value !== undefined) { e.value = t; }
+                    else { const r = document.createRange(); r.selectNodeContents(e);
+                           const s = window.getSelection(); s.removeAllRanges(); s.addRange(r);
+                           if (!document.execCommand('insertText', false, t)) { e.innerText = t; } }
+                    e.dispatchEvent(new Event('input', {bubbles: true}));
+                    e.dispatchEvent(new KeyboardEvent('keyup', {bubbles: true})); }""",
+                text,
+            )
+
+        for step in range(3):
+            if step < 2:
+                type_in()
+            else:
+                js_insert()
+            # 넣은 직후 페이지가 초기화되며 지우는 경우가 있어 잠깐 지켜본다
+            ok_since = None
+            for _ in range(8):
+                p.wait_for_timeout(250)
+                if has_text():
+                    ok_since = ok_since or time.time()
+                    if time.time() - ok_since >= 0.7:
+                        return True
+                else:
+                    ok_since = None
+                    if step < 2:
+                        break
+        return has_text()
 
     def save_snapshot(self, page, name: str) -> Path | None:
         """구조 분석 실패 시 원인 확인용 HTML 저장(최근 20개만 보관)."""

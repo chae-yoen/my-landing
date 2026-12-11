@@ -83,6 +83,7 @@ class Engine(QThread):
         self._bg_last = 0.0
         # 미리 써 둔 댓글 탭 (등록 확인되면 자동으로 닫음) {visit_id: page}
         self._draft_pages: dict = {}
+        self._draft_listeners: dict = {}
 
     # ================= 외부(GUI)에서 호출 =================
     def submit(self, name: str, *args):
@@ -352,7 +353,12 @@ class Engine(QThread):
         self._stop_watch()
         self._bg.pop(visit_id, None)
         pre = None
-        if self._preload and self._preload["visit_id"] == visit_id and time.time() - self._preload["t"] < 600:
+        old = self._draft_pages.get(visit_id)
+        if old is not None and not old.is_closed():
+            pre = old  # '다시 써 넣기': 전에 열어 둔 그 탭에 다시 쓴다
+            if self._preload and self._preload["visit_id"] == visit_id:
+                self._drop_preload()
+        elif self._preload and self._preload["visit_id"] == visit_id and not self._preload["page"].is_closed():
             pre = self._preload["page"]
             self._preload = None
         else:
@@ -361,6 +367,16 @@ class Engine(QThread):
             urls.comment_list_url(v.blog_id, v.target_log_no), v.comment_text or "", page=pre)
         w = {"visit_id": visit_id, "page": page, "created": False, "last": time.time(),
              "started": time.time(), "checks": 0, "closed": False, "create_resps": []}
+
+        if pre is not None and pre is old:
+            # 같은 탭을 다시 쓰는 경우 이전 감시자는 그대로 두면 두 번 등록될 수 있어 정리
+            old_resp, old_close = self._draft_listeners.pop(visit_id, (None, None))
+            for ev, fn in (("response", old_resp), ("close", old_close)):
+                try:
+                    if fn is not None:
+                        page.remove_listener(ev, fn)
+                except Exception:
+                    pass
 
         def on_response(resp):
             try:
@@ -376,6 +392,7 @@ class Engine(QThread):
 
         page.on("response", on_response)
         page.on("close", on_close)
+        self._draft_listeners[visit_id] = (on_response, on_close)
         self._watch = w
         self._draft_pages[visit_id] = page
         if filled:
@@ -383,6 +400,41 @@ class Engine(QThread):
         else:
             self._log(f"{v.nickname}님 글 댓글 창을 열었어요. 댓글이 복사돼 있으니 붙여넣기(Ctrl+V) 후 [등록]을 눌러 주세요.")
         self.sig.draft_opened.emit(visit_id, filled)
+
+    def _mark_done(self, v, text: str | None, how: str):
+        self.db.update_visit(
+            v.id, status="done", completed_at=now(), verify_method="auto",
+            comment_text=text or v.comment_text, target_body=None, error_reason=None,
+        )
+        self._log(f"✅ {v.nickname}님 글에 댓글이 등록됐어요({how}). 답방 완료!")
+        if self._watch and self._watch["visit_id"] == v.id:
+            self._watch = None
+        self._bg.pop(v.id, None)
+        self._close_draft_page(v.id)
+        self.sig.verify_result.emit(v.id, True, "등록 확인 완료")
+        self.sig.visit_changed.emit(v.id)
+        self.sig.run_changed.emit(v.run_id)
+
+    _LISTED_JS = """(t) => { const n = s => (s || '').replace(/\\s+/g, '');
+        const key = n(t).slice(0, 25);
+        const box = document.querySelector('#naverComment__write_textarea, .u_cbox_text');
+        const boxText = box ? n(box.value !== undefined ? box.value : box.innerText) : '';
+        const listed = key.length > 0 && Array.from(document.querySelectorAll('.u_cbox_contents'))
+          .some(e => n(e.innerText).includes(key));
+        return {listed: listed, empty: boxText === ''}; }"""
+
+    def _dom_listed(self, visit_id: int, text: str) -> bool | None:
+        """열려 있는 댓글 탭 화면의 댓글 목록에 내 댓글이 올라왔는지 (탭이 없으면 None)."""
+        page = self._draft_pages.get(visit_id)
+        if page is None or page.is_closed() or not text:
+            return None
+        try:
+            r = page.evaluate(self._LISTED_JS, text)
+            return bool(r and r.get("listed"))
+        except Exception as e:
+            if _is_closed_error(e):
+                return None
+            return None
 
     def _confirm_by_create_response(self, v, w) -> bool:
         for resp in w.get("create_resps", []):
@@ -394,21 +446,19 @@ class Engine(QThread):
                 continue
             created = (data.get("result") or {}).get("comment") or {}
             text = created.get("contents") if isinstance(created, dict) else None
-            self.db.update_visit(
-                v.id, status="done", completed_at=now(), verify_method="auto",
-                comment_text=html_to_text(text) if text else v.comment_text, target_body=None, error_reason=None,
-            )
-            self._log(f"✅ {v.nickname}님 글에 댓글이 등록됐어요(네이버 등록 성공 응답 확인). 답방 완료!")
-            self._watch = None
-            self._close_draft_page(v.id)
-            self.sig.verify_result.emit(v.id, True, "등록 확인 완료")
-            self.sig.visit_changed.emit(v.id)
-            self.sig.run_changed.emit(v.run_id)
+            self._mark_done(v, html_to_text(text) if text else None, "네이버 등록 성공 응답 확인")
             return True
         return False
 
     def _job_preload(self, visit_id: int):
         """검토 중인 이웃의 댓글 창을 뒤에서 미리 열어 둔다 → [승인]하면 바로 써 둘 수 있음."""
+        old = self._draft_pages.get(visit_id)
+        if old is not None and not old.is_closed():  # 이미 써 두던 탭이 있으면 그걸 앞으로
+            try:
+                old.bring_to_front()
+            except Exception:
+                pass
+            return
         if self._watch:  # 사용자가 다른 댓글을 등록하는 중이면 방해하지 않음
             return
         if self._preload and self._preload["visit_id"] == visit_id and not self._preload["page"].is_closed():
@@ -523,7 +573,7 @@ class Engine(QThread):
         too_old = e["old"] or self._age_sec(v.approved_at or "") > 86400
         e["next"] = float("inf") if too_old else t + self._BG_DELAYS[min(e["n"], len(self._BG_DELAYS) - 1)]
         try:
-            ok = self._job_verify(vid, auto=True)
+            ok = self._job_verify(vid, auto=True, quiet=True)
         except BlockedByNaver as ex:
             e["next"] = t + 1800
             self._reveal_block()
@@ -536,7 +586,6 @@ class Engine(QThread):
             return
         finally:
             self._bg_last = time.time()
-            self.sig.busy.emit("")
         if ok:
             self._bg.pop(vid, None)
             self._close_draft_page(vid)
@@ -553,21 +602,22 @@ class Engine(QThread):
             self._bg_schedule(v.id, 60)
             self._log(f"{v.nickname}님 댓글이 20분째 등록되지 않았어요. 탭은 그대로 둘게요. 등록하면 뒤에서 알아서 확인할게요.")
             return
-        posted = w["created"]
+        listed = False
         if not w["closed"]:
             try:
                 # 이 호출이 브라우저 이벤트(등록 응답)도 함께 처리해 준다
-                posted = w["page"].evaluate(
-                    """(t) => { const n = s => (s || '').replace(/\\s+/g, '');
-                        const box = document.querySelector('#naverComment__write_textarea, .u_cbox_text');
-                        const empty = box ? n(box.value !== undefined ? box.value : box.innerText) === '' : false;
-                        const listed = Array.from(document.querySelectorAll('.u_cbox_contents'))
-                          .some(e => n(e.innerText).includes(n(t).slice(0, 25)));
-                        return empty && listed; }""",
-                    v.comment_text or "",
-                ) or w["created"]
+                r = w["page"].evaluate(self._LISTED_JS, v.comment_text or "")
+                listed = bool(r and r.get("listed") and r.get("empty"))
             except Exception:
-                posted = w["created"]
+                listed = False
+        # 1) 네이버 서버가 '댓글 등록 성공'이라고 응답했으면 그걸로 바로 확인(가장 빠름)
+        if w["created"] and self._confirm_by_create_response(v, w):
+            return
+        # 2) 등록 직후 화면의 댓글 목록에 내 댓글이 올라왔으면 바로 확인 (입력칸도 비워짐)
+        if listed:
+            self._mark_done(v, None, "댓글 목록에 올라온 것 확인")
+            return
+        posted = w["created"]
         if w["closed"] and not posted:
             self._watch = None
             self._draft_pages.pop(v.id, None)
@@ -576,9 +626,6 @@ class Engine(QThread):
             self._log(f"{v.nickname}님 댓글 창이 닫혔어요. 등록했는지는 뒤에서 알아서 확인할게요 👀")
             return
         if not posted:
-            return
-        # 1) 네이버 서버가 '댓글 등록 성공'이라고 응답했으면 그걸로 바로 확인(가장 빠름)
-        if self._confirm_by_create_response(v, w):
             return
         if not allow_reread:
             return  # 분석이 작업 탭을 쓰는 중: 목록 다시 읽기는 잠시 뒤에
@@ -799,28 +846,24 @@ class Engine(QThread):
         return None
 
     # ---------------- 등록 확인 ----------------
-    def _job_verify(self, visit_id: int, auto: bool = False) -> bool:
+    def _job_verify(self, visit_id: int, auto: bool = False, quiet: bool = False) -> bool:
         s = self.store.get()
         v = self.db.get_visit(visit_id)
         if v is None or not v.target_log_no or v.status != "approved":
             return False
-        self.sig.busy.emit("댓글 등록 여부 확인 중…")
+        # 댓글 탭이 열려 있으면 그 화면의 목록부터 본다(페이지 이동 없이 즉시)
+        if self._dom_listed(visit_id, v.comment_text or ""):
+            self._mark_done(v, None, "댓글 목록에 올라온 것 확인")
+            return True
+        if not quiet:
+            self.sig.busy.emit("댓글 등록 여부 확인 중…")
         b = self._ensure_browser()
         cpage = CommentReader(b).read(v.blog_id, v.target_log_no, s.max_comment_pages)
         mine = find_my_comment(cpage, self.my_blog_id)
         if mine:
-            self.db.update_visit(
-                visit_id, status="done", completed_at=now(), verify_method="auto",
-                comment_text=mine.text or v.comment_text, target_body=None, error_reason=None,
-            )
-            self._log(f"✅ {v.nickname}님 글에 내 댓글이 등록된 것을 확인했어요. 답방 완료!")
-            self.sig.verify_result.emit(visit_id, True, "등록 확인 완료")
-            self._bg.pop(visit_id, None)
-            if self._watch and self._watch["visit_id"] == visit_id and not auto:
-                self._watch = None
-            if not (self._watch and self._watch["visit_id"] == visit_id):
-                self._close_draft_page(visit_id)
-        elif not auto:
+            self._mark_done(v, mine.text or None, "댓글 목록에서 내 댓글 확인")
+            return True
+        if not auto:
             self.sig.verify_result.emit(
                 visit_id, False,
                 "아직 내 댓글을 찾지 못했어요. 브라우저에서 댓글 [등록] 버튼을 눌렀는지 확인한 뒤 다시 확인해 주세요.",
