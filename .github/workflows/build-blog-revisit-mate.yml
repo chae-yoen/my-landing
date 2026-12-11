@@ -58,6 +58,7 @@ jobs:
           # 사용자가 방화벽 경고에서 [취소]를 누른 상황 흉내: 이 프로그램의 들어오는 연결을 막는 규칙
           New-NetFirewallRule -DisplayName "blocked by prompt" -Direction Inbound -Action Block -Program $exe | Out-Null
           python -c "import sys; from kkaebi.remote import firewall; sys.exit(firewall.run_script_directly(sys.argv[1]))" "$exe"
+          if ($LASTEXITCODE) { throw "firewall script failed" }
           $blocks = Get-NetFirewallApplicationFilter -Program $exe | Get-NetFirewallRule | Where-Object { $_.Direction -eq 'Inbound' -and $_.Action -eq 'Block' }
           if ($blocks) { throw "block rule still there" }
           $r = Get-NetFirewallRule -DisplayName 'Kkaebi Phone Remote' -ErrorAction Stop
@@ -66,6 +67,7 @@ jobs:
           ($r | Get-NetFirewallAddressFilter) | Format-List RemoteAddress
           ($r | Get-NetFirewallApplicationFilter) | Format-List Program
           python -c "import sys; from kkaebi.remote import firewall; sys.exit(0 if firewall.rule_exists() else 1)"
+          if ($LASTEXITCODE) { throw "rule_exists failed" }
           Remove-NetFirewallRule -DisplayName 'Kkaebi Phone Remote'
 
       - name: Self-test packaged app (macOS, demo data, headless)
