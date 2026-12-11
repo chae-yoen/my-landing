@@ -23,6 +23,12 @@ export const FONT_LIST = [
   { id: 'singleday', file: 'SingleDay-Regular.ttf', label: '싱글데이 (데코 손글씨)', license: 'OFL-singleday.txt', author: 'DXKorea', kind: 'display' },
   { id: 'eastseadokdo', file: 'EastSeaDokdo-Regular.ttf', label: '동해독도 (붓 손글씨)', license: 'OFL-eastseadokdo.txt', author: 'YoonDesign', kind: 'handwriting' },
   { id: 'songmyung', file: 'SongMyung-Regular.ttf', label: '송명 (클래식 명조)', license: 'OFL-songmyung.txt', author: 'JIKJI SOFT', kind: 'serif' },
+  { id: 'gowundodum', file: 'GowunDodum-Regular.ttf', label: '고운돋움 (부드러운 감성 고딕)', license: 'OFL-gowundodum.txt', author: 'Yanghee Ryu', kind: 'gothic' },
+  { id: 'bagelfatone', file: 'BagelFatOne-Regular.ttf', label: '베이글팻 (통통 귀여운 굵은체)', license: 'OFL-bagelfatone.txt', author: 'JAMO', kind: 'display' },
+  { id: 'gasoekone', file: 'GasoekOne-Regular.ttf', label: '가석 (아주 굵은 임팩트)', license: 'OFL-gasoekone.txt', author: 'JAMO', kind: 'gothic_bold' },
+  { id: 'orbit', file: 'Orbit-Regular.ttf', label: '오르빗 (테크 느낌 고딕)', license: 'OFL-orbit.txt', author: 'JAMO', kind: 'gothic' },
+  { id: 'nanumbrush', file: 'NanumBrushScript-Regular.ttf', label: '나눔손글씨 붓 (힘 있는 붓펜)', license: 'OFL-nanumbrushscript.txt', author: 'Sandoll / NAVER', kind: 'handwriting' },
+  { id: 'yeonsung', file: 'YeonSung-Regular.ttf', label: '연성체 (레트로 손글씨)', license: 'OFL-yeonsung.txt', author: 'Woowa Brothers', kind: 'display' },
 ];
 
 function readTables(buf) {

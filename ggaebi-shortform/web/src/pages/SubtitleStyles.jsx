@@ -18,7 +18,7 @@ export default function SubtitleStyles() {
   const del = async (s) => { if (!confirm('삭제할까요?')) return; await api.del(`/api/styles/subtitle/${s.id}`); reloadCatalog(); setEdit(null); };
   return (
     <div className="page">
-      <div className="hero"><h1>자막 스타일 관리</h1><p>기본 자막 스타일 20가지(요즘 유행하는 스티커·형광펜·네온·손글씨 등)를 보고, 내 스타일을 만들어 저장할 수 있어요. 저장한 스타일은 새 영상의 자막 스타일 목록에 나타나요.</p></div>
+      <div className="hero"><h1>자막 스타일 관리</h1><p>기본 자막 스타일 {list.filter((x) => x.builtin).length}가지(스티커·형광펜·네온·손글씨·버블·테크·가격표 등)를 보고, 내 스타일을 만들어 저장할 수 있어요. 저장한 스타일은 새 영상의 자막 스타일 목록에 나타나요.</p></div>
       <div className="grid-side">
         <section className="card">
           <SubtitleStyleGallery styles={list} value={edit?.id} catalog={catalog} onPick={(s) => setEdit({ ...s })} />

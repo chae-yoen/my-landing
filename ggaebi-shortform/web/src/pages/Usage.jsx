@@ -20,6 +20,7 @@ const PURPOSE = {
   'screenshot-ocr': '스크린샷 글자 읽기',
   'style-learning': '스타일 배우기',
   'place-research': '가게 정보 검색',
+  'product-research': '제품 정보 검색',
   narration: '내레이션 목소리',
   'outro-bg': '엔딩 배경 그림',
 };

@@ -323,6 +323,7 @@ export const FONT_ADV = {
   blackhansans: [0.816, 0.294, 0.593], dohyeon: [0.768, 0.3, 0.494], jua: [0.731, 0.27, 0.493], 'nanummyeongjo-bold': [0.825, 0.237, 0.472],
   nanumpen: [0.569, 0.277, 0.347], 'gothica1-black': [0.646, 0.155, 0.388], sunflower: [0.861, 0.211, 0.509], dongle: [0.349, 0.138, 0.239],
   gaegu: [0.817, 0.418, 0.501], gugi: [0.891, 0.289, 0.56], singleday: [0.805, 0.269, 0.442], eastseadokdo: [0.547, 0.199, 0.371], songmyung: [0.813, 0.209, 0.469],
+  gowundodum: [0.635, 0.214, 0.37], bagelfatone: [0.602, 0.124, 0.414], gasoekone: [0.609, 0.18, 0.495], orbit: [0.628, 0.414, 0.414], nanumbrush: [0.668, 0.278, 0.374], yeonsung: [0.625, 0.26, 0.419],
 };
 /** 한 줄의 대략적인 가로 길이(px) — 화면 밖으로 넘치는 큰 제목을 줄이는 데 사용 (미리보기·렌더링 공통) */
 export function estimateLineWidth(text, style, size) {

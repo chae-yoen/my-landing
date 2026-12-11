@@ -12,6 +12,15 @@ function respondFor(body) {
   const text = JSON.stringify(body.messages?.[0]?.content || '');
   const schema = body.output_config?.format?.schema;
   const props = Object.keys(schema?.properties || {});
+  if (props.includes('placeName') && props.includes('menus') && text.includes("'제품' 정보")) {
+    return {
+      title: '깨비 무선 이어폰 2', category: 'product', categoryLabel: '무선 이어폰', placeName: '깨비 무선 이어폰 2', region: null, address: null,
+      visitPurpose: '출퇴근길에 쓰려고', menus: [{ name: '화이트', price: '129,000원', note: '공식몰 2026년 11월' }],
+      features: ['노이즈 캔슬링', '케이스 포함 최대 30시간 재생', '무게 4.8g'], interior: '무광 화이트 마감', tasteImpressions: ['생각보다 엄청 가벼워요', '지하철에서도 조용했어요'],
+      pros: ['가벼움', '배터리'], cons: ['케이스에 지문이 잘 묻어요'], recommendedFor: ['출퇴근 많이 하는 사람'], conclusion: '출퇴근용으로 만족해요', keywords: ['무선이어폰', '노캔'],
+      sponsorship: { status: 'self_paid', evidence: '내돈내산' }, highlights: ['가벼운 무게', '노이즈 캔슬링'], evidence: ['무게 4.8g'], musicMood: ['경쾌한'],
+    };
+  }
   if (props.includes('placeName') && props.includes('menus')) {
     return {
       title: '[성수] 테스트식당 후기', category: 'restaurant', categoryLabel: '맛집', placeName: '테스트식당 성수점', region: '서울 성수동', address: '서울 성동구 성수이로 00길 12',
@@ -32,7 +41,9 @@ function respondFor(body) {
   }
   if (props.includes('results')) {
     const ids = [...text.matchAll(/사진 ID: (m_[a-f0-9]+(?:#s\d+)?)/g)].map((m) => m[1]);
-    return { results: ids.map((id, i) => ({ id, action: id.includes('#') ? `테스트 동작 ${id.split('#')[1]}` : null, category: ['음식 클로즈업', '메인 메뉴', '인테리어', '매장 외관', '메뉴판'][i % 5], subject: '접시 위 음식', description: id.includes('#') ? `동영상 구간 ${id.split('#')[1]}` : '테스트 이미지', relevance: 0.8, appeal: 0.9 - i * 0.05, hookScore: 0.95 - i * 0.07, verticalScore: 0.8, sharpnessNote: null, composition: '중앙 구도', brightness: 'normal', colorTone: '따뜻한 톤', captionSpace: i % 2 ? 'top' : 'bottom', focusX: 0.5, focusY: 0.5, matchedBlogPoint: null })) };
+    const cats = (text.match(/category: 다음 중 하나 → ([^\\]+)/)?.[1] || '').split(', ').filter(Boolean);
+    const catList = cats.length && !cats.includes('음식 클로즈업') ? cats : ['음식 클로즈업', '메인 메뉴', '인테리어', '매장 외관', '메뉴판'];
+    return { results: ids.map((id, i) => ({ id, action: id.includes('#') ? `테스트 동작 ${id.split('#')[1]}` : null, category: catList[i % Math.min(5, catList.length)], subject: '접시 위 음식', description: id.includes('#') ? `동영상 구간 ${id.split('#')[1]}` : '테스트 이미지', relevance: 0.8, appeal: 0.9 - i * 0.05, hookScore: 0.95 - i * 0.07, verticalScore: 0.8, sharpnessNote: null, composition: '중앙 구도', brightness: 'normal', colorTone: '따뜻한 톤', captionSpace: i % 2 ? 'top' : 'bottom', focusX: 0.5, focusY: 0.5, matchedBlogPoint: null })) };
   }
   if (props.includes('scenes') && props.includes('hooks')) {
     const ids = [...new Set([...text.matchAll(/\\"id\\":\\"(m_[a-f0-9]+(?:#s\d+)?)\\"/g)].map((m) => m[1]))];
@@ -114,11 +125,12 @@ function handle(req, res, data) {
     const body = JSON.parse(data || '{}');
     const ptxt = JSON.stringify(body.messages?.[0]?.content || '');
     const voiceRule = ptxt.includes('직접 다녀와서 경험한 것처럼') ? 'first' : ptxt.includes('전하는 말투로.') ? 'relay' : null;
-    fs.appendFileSync(LOG, `${JSON.stringify({ voiceRule, narrationVoice: ptxt.includes('AI가 쓴 대본'), url: req.url, headers: { 'anthropic-beta': req.headers['anthropic-beta'], 'x-api-key': req.headers['x-api-key'] ? 'set' : null }, model: body.model, stream: body.stream, fallbacks: body.fallbacks, output_config: { effort: body.output_config?.effort, formatType: body.output_config?.format?.type }, contentTypes: (body.messages?.[0]?.content || []).map?.((c) => c.type) })}\n`);
+    fs.appendFileSync(LOG, `${JSON.stringify({ voiceRule, narrationVoice: ptxt.includes('AI가 쓴 대본'), productRules: ptxt.includes('제품 리뷰 영상 — 이 규칙이') || undefined, productTruth: String(body.system || '').includes('(제품 리뷰)') || undefined, url: req.url, headers: { 'anthropic-beta': req.headers['anthropic-beta'], 'x-api-key': req.headers['x-api-key'] ? 'set' : null }, model: body.model, stream: body.stream, fallbacks: body.fallbacks, output_config: { effort: body.output_config?.effort, formatType: body.output_config?.format?.type }, contentTypes: (body.messages?.[0]?.content || []).map?.((c) => c.type) })}\n`);
     // ---- 웹 검색 조사 흉내: 첫 요청은 검색 후 pause_turn, 이어서 보내면 최종 보고서 (+인용) ----
     if (body.tools?.some((t) => String(t.type).startsWith('web_search'))) {
       const first = body.messages.length === 1;
       const q = String(body.messages[0].content).match(/가게 이름: (.+)/)?.[1] || '가게';
+      const pq = String(body.messages[0].content).match(/제품 이름: (.+)/)?.[1];
       fs.appendFileSync(LOG, `${JSON.stringify({ research: true, tools: body.tools.map((t) => t.type), round: body.messages.length, fallbacks: body.fallbacks })}\n`);
       const blocks = first ? [
         { type: 'text', text: '찾아볼게요.' },
@@ -127,6 +139,10 @@ function handle(req, res, data) {
           { type: 'web_search_result', url: 'https://map.example.com/place/123', title: `${q} - 지도`, page_age: '2026-10-02', encrypted_content: 'x' },
           { type: 'web_search_result', url: 'https://blog.example.com/review/9', title: `${q} 다녀온 후기`, page_age: '2026-09-11', encrypted_content: 'y' },
         ] },
+      ] : pq ? [
+        { type: 'server_tool_use', id: 'srvtoolu_2', name: 'web_search', input: { query: `${pq} 스펙` } },
+        { type: 'web_search_tool_result', tool_use_id: 'srvtoolu_2', content: [{ type: 'web_search_result', url: 'https://shop.example.com/p/77', title: `${pq} 공식몰`, page_age: '2026-11-01', encrypted_content: 'z' }] },
+        { type: 'text', text: `## 확인한 제품\n이름: ${pq}\n브랜드: 깨비전자\n제품 종류: 무선 이어폰\n확신도: 높음 — 공식몰 모델명이 일치해요\n## 옵션과 가격\n- 화이트: 129,000원 (2026년 11월 공식몰)\n## 구성품\n- 이어폰, 충전 케이스, USB-C 케이블\n## 핵심 스펙과 특징\n- 노이즈 캔슬링, 케이스 포함 최대 30시간, 한쪽 4.8g\n## 사용 후기에서 많이 나온 말\n- 좋았던 점: 가볍다는 말이 많아요\n- 아쉬운 점: 케이스에 지문이 잘 묻어요\n## 알아두면 좋은 점\n- 앱으로 이퀄라이저 조절\n## 제품 이야기\n- 확인 못 함\n## 확인 못 한 것\n- 방수 등급`, citations: [{ type: 'web_search_result_location', url: 'https://shop.example.com/p/77', title: `${pq} 공식몰`, cited_text: '4.8g', encrypted_index: 'c' }] },
       ] : [
         { type: 'server_tool_use', id: 'srvtoolu_2', name: 'web_search', input: { query: `${q} 후기` } },
         { type: 'web_search_tool_result', tool_use_id: 'srvtoolu_2', content: [{ type: 'web_search_result', url: 'https://insta.example.com/p/1', title: `${q} 공식 계정`, page_age: null, encrypted_content: 'z' }] },

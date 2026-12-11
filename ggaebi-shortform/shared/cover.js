@@ -97,6 +97,43 @@ export const COVER_DESIGNS = {
     title: { font: 'pretendard-extrabold', size: 104, color: '#FFFFFF', highlightColor: '#FFF27A', outlineWidth: 0, shadowDepth: 0, boxEnabled: true, boxColor: '#FF5C93', boxOpacity: 1, boxPadding: 22, lineSpacing: 1.35, letterSpacing: -1, rotate: -3, opacity: 1 },
     sub: { font: 'singleday', size: 52, color: '#FF5C93', outlineWidth: 0, shadowDepth: 0, boxEnabled: true, boxColor: '#FFFFFF', boxOpacity: 1, boxPadding: 12, lineSpacing: 1.2, letterSpacing: 0, rotate: -3, opacity: 1 },
   },
+  // ---- 추가 디자인 (오리지널) ----
+  unbox: {
+    label: '언박싱 라벨형', desc: '아래쪽 흰 라벨 띠 + 굵은 검정 제목, 제품 사진이 주인공', position: 0.74,
+    overlay: [{ t: 'rect', x: 0, y: 0.53, w: 1, h: 0.29, color: '#FFFFFF', a: 0.92 }],
+    title: { font: 'pretendard-extrabold', size: 100, color: '#111111', highlightColor: '#E8533F', outlineWidth: 0, shadowDepth: 0, boxEnabled: false, lineSpacing: 1.18, letterSpacing: -1, opacity: 1 },
+    sub: { font: 'pretendard-bold', size: 42, color: '#FFFFFF', outlineWidth: 0, shadowDepth: 0, boxEnabled: true, boxColor: '#111111', boxOpacity: 1, boxPadding: 12, lineSpacing: 1.2, letterSpacing: 1, opacity: 1 },
+  },
+  spec: {
+    label: '테크 스펙형', desc: '어두운 하단 + 시안색 테크 글씨, 숫자·스펙 강조', position: 0.7,
+    overlay: [{ t: 'grad', y: 0.45, h: 0.55, color: '#05090F', from: 0, to: 0.85 }],
+    title: { font: 'orbit', size: 104, color: '#FFFFFF', highlightColor: '#53E3FF', outlineWidth: 0, shadowColor: '#000000', shadowDepth: 3, shadowOpacity: 0.6, boxEnabled: false, lineSpacing: 1.2, letterSpacing: 2, opacity: 1 },
+    sub: { font: 'orbit', size: 42, color: '#53E3FF', outlineWidth: 0, shadowDepth: 0, boxEnabled: true, boxColor: '#0D1622', boxOpacity: 0.9, boxPadding: 12, lineSpacing: 1.2, letterSpacing: 4, opacity: 1 },
+  },
+  softcard: {
+    label: '뽀얀 카드형', desc: '가운데 반투명 흰 카드 + 부드러운 고딕, 뷰티·일상', position: 0.5,
+    overlay: [{ t: 'dim', color: '#FFFFFF', a: 0.12 }],
+    title: { font: 'gowundodum', size: 92, color: '#5A3E48', highlightColor: '#D9798F', outlineWidth: 0, shadowDepth: 0, boxEnabled: true, boxColor: '#FFFFFF', boxOpacity: 0.86, boxPadding: 28, lineSpacing: 1.35, letterSpacing: 1, opacity: 1 },
+    sub: { font: 'gowundodum', size: 42, color: '#FFFFFF', outlineWidth: 0, shadowDepth: 0, boxEnabled: true, boxColor: '#D9798F', boxOpacity: 0.92, boxPadding: 12, lineSpacing: 1.2, letterSpacing: 2, opacity: 1 },
+  },
+  bubble: {
+    label: '버블 팝형', desc: '통통한 굵은 글씨 + 주황·흰 이중 테두리', position: 0.38,
+    overlay: [{ t: 'dim', color: '#000000', a: 0.12 }],
+    title: { font: 'bagelfatone', size: 124, color: '#FFFFFF', highlightColor: '#FFE94D', outlineColor: '#FF6A3D', outlineWidth: 8, outline2Color: '#FFFFFF', outline2Width: 6, shadowColor: '#000000', shadowDepth: 5, shadowOpacity: 0.35, boxEnabled: false, lineSpacing: 1.1, letterSpacing: 0, rotate: -3, opacity: 1 },
+    sub: { font: 'pretendard-extrabold', size: 46, color: '#111111', outlineWidth: 0, shadowDepth: 0, boxEnabled: true, boxColor: '#FFE94D', boxOpacity: 1, boxPadding: 12, lineSpacing: 1.2, letterSpacing: 0, rotate: -3, opacity: 1 },
+  },
+  film: {
+    label: '필름 프레임형', desc: '위아래 검정 필름 띠 + 크림색 레트로 손글씨', position: 0.78,
+    overlay: [{ t: 'rect', x: 0, y: 0, w: 1, h: 0.08, color: '#111111', a: 1 }, { t: 'rect', x: 0, y: 0.92, w: 1, h: 0.08, color: '#111111', a: 1 }, { t: 'grad', y: 0.55, h: 0.37, color: '#2A1608', from: 0, to: 0.6 }],
+    title: { font: 'yeonsung', size: 110, color: '#FFF1D6', highlightColor: '#FF9F43', outlineColor: '#4A2A14', outlineWidth: 4, shadowDepth: 3, shadowOpacity: 0.5, boxEnabled: false, lineSpacing: 1.15, letterSpacing: 0, opacity: 1 },
+    sub: { font: 'yeonsung', size: 50, color: '#FFD9A0', outlineWidth: 0, shadowDepth: 2, shadowOpacity: 0.5, boxEnabled: false, lineSpacing: 1.2, letterSpacing: 2, opacity: 1 },
+  },
+  heavy: {
+    label: '헤비 임팩트형', desc: '아주 굵은 글씨 노란 박스, 멀리서도 읽히는 썸네일', position: 0.3,
+    overlay: [{ t: 'grad', y: 0, h: 0.5, color: '#000000', from: 0.35, to: 0 }],
+    title: { font: 'gasoekone', size: 116, color: '#111111', highlightColor: '#E8222B', outlineWidth: 0, shadowDepth: 0, boxEnabled: true, boxColor: '#FFD400', boxOpacity: 1, boxPadding: 22, lineSpacing: 1.32, letterSpacing: 0, opacity: 1 },
+    sub: { font: 'pretendard-extrabold', size: 46, color: '#FFFFFF', outlineWidth: 0, shadowDepth: 0, boxEnabled: true, boxColor: '#111111', boxOpacity: 0.9, boxPadding: 12, lineSpacing: 1.2, letterSpacing: 0, opacity: 1 },
+  },
 };
 
 // 영상 스타일별로 잘 어울리는 커버 디자인 후보 (앞쪽일수록 잘 어울림)
@@ -108,6 +145,15 @@ const STYLE_COVERS = {
   trendy: ['sticker', 'bold', 'neon', 'marker', 'news'],
   cute: ['pastel', 'tag', 'sticker', 'diary'],
   info: ['marker', 'news', 'bold', 'clean'],
+  unboxing: ['unbox', 'spec', 'clean', 'marker'],
+  tech: ['spec', 'clean', 'minimal', 'news'],
+  beauty: ['softcard', 'minimal', 'magazine', 'pastel'],
+  calm: ['minimal', 'cinema', 'clean', 'box'],
+  retro: ['retro', 'film', 'polaroid', 'diary'],
+  editorial: ['magazine', 'minimal', 'softcard', 'box'],
+  popart: ['bubble', 'sticker', 'bold', 'tag'],
+  cozy: ['diary', 'polaroid', 'softcard', 'box'],
+  night: ['neon', 'cinema', 'brush', 'film'],
 };
 export function coverDesignsForStyle(styleId) {
   return STYLE_COVERS[styleId] || ['clean', 'bold', 'box'];
@@ -245,6 +291,15 @@ export const OUTRO_PALETTES = {
   cute: { colors: ['#FFE3EC', '#FFF3D9'], tone: 'dark', text: '#6B3A50', accent: '#FF6F9A', font: 'jua' },
   info: { colors: ['#E8F5EC', '#BFE3C8'], tone: 'dark', text: '#24503A', accent: '#2F6B48', font: 'pretendard-extrabold' },
   vlog: { colors: ['#DFE6D8', '#B7C6AE'], tone: 'dark', text: '#2F3E34', accent: '#4F7A5C', font: 'nanumpen' },
+  unboxing: { colors: ['#F4F4F1', '#DADBD6'], tone: 'dark', text: '#1C1C1C', accent: '#E8533F', font: 'pretendard-extrabold' },
+  tech: { colors: ['#0D1622', '#1C2B3D'], tone: 'light', text: '#FFFFFF', accent: '#53E3FF', font: 'orbit' },
+  beauty: { colors: ['#FBEFF1', '#F1D9DE'], tone: 'dark', text: '#6A3E4A', accent: '#D9798F', font: 'gowundodum' },
+  calm: { colors: ['#E9E5DE', '#CFC8BC'], tone: 'dark', text: '#3E3A34', accent: '#8C7F6C', font: 'pretendard-regular' },
+  retro: { colors: ['#F1DFC0', '#D9B98A'], tone: 'dark', text: '#4A2A14', accent: '#C65D2E', font: 'yeonsung' },
+  editorial: { colors: ['#EDEBE7', '#D5D1CA'], tone: 'dark', text: '#222222', accent: '#8B7A5E', font: 'gowundodum' },
+  popart: { colors: ['#FFD400', '#FF6A3D'], tone: 'dark', text: '#111111', accent: '#FFFFFF', font: 'bagelfatone' },
+  cozy: { colors: ['#FFF4E2', '#F3DEC0'], tone: 'dark', text: '#5A4030', accent: '#D08A5A', font: 'gaegu' },
+  night: { colors: ['#0B0B1A', '#24123A'], tone: 'light', text: '#FFF7FD', accent: '#7CF9FF', font: 'sunflower' },
 };
 
 export function outroPalette(styleId) {

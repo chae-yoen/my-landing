@@ -192,6 +192,15 @@ const STYLE_MUSIC = {
   cinematic: ['시네마틱 음악', '감성적인 피아노', '세련된 라운지 음악'],
   info: ['로파이 음악', '경쾌한 어쿠스틱', '트렌디한 팝 스타일'],
   vlog: ['여행 브이로그 음악', '경쾌한 어쿠스틱', '로파이 음악'],
+  unboxing: ['리듬감 있는 숏폼 음악', '트렌디한 팝 스타일', '로파이 음악'],
+  tech: ['리듬감 있는 숏폼 음악', '세련된 라운지 음악', '트렌디한 팝 스타일'],
+  beauty: ['세련된 라운지 음악', '감성적인 피아노', '트렌디한 팝 스타일'],
+  calm: ['로파이 음악', '감성적인 피아노', '잔잔한 재즈'],
+  retro: ['잔잔한 재즈', '로파이 음악', '세련된 라운지 음악'],
+  editorial: ['세련된 라운지 음악', '고급스러운 클래식 스타일', '감성적인 피아노'],
+  popart: ['리듬감 있는 숏폼 음악', '트렌디한 팝 스타일', '귀엽고 발랄한 음악'],
+  cozy: ['경쾌한 어쿠스틱', '로파이 음악', '감성적인 피아노'],
+  night: ['세련된 라운지 음악', '시네마틱 음악', '리듬감 있는 숏폼 음악'],
 };
 
 export function recommendTracks(styleId, { category, moods = [], aiCategories = [], avoid = [] } = {}, count = 5) {
@@ -199,6 +208,7 @@ export function recommendTracks(styleId, { category, moods = [], aiCategories = 
   if (category === 'cafe') prefs.push('경쾌한 어쿠스틱', '로파이 음악');
   if (category === 'hotel') prefs.unshift('세련된 라운지 음악');
   if (category === 'travel') prefs.unshift('여행 브이로그 음악');
+  if (category === 'product') prefs.push('리듬감 있는 숏폼 음악', '로파이 음악');
   const tracks = allTracks().filter((t) => t.kind === 'builtin');
   const scored = tracks.map((t) => {
     let s = 0;
@@ -285,6 +295,7 @@ export function designTrack({ styleId, category, moods = [], aiCategories = [], 
   if (category === 'cafe') prefs.push('경쾌한 어쿠스틱', '로파이 음악');
   if (category === 'hotel') prefs.unshift('세련된 라운지 음악');
   if (category === 'travel') prefs.unshift('여행 브이로그 음악');
+  if (category === 'product') prefs.push('리듬감 있는 숏폼 음악', '로파이 음악');
   const recent = avoid.map((id) => getTrack(id)).filter(Boolean);
   const recentStyles = recent.map((t) => t.style || STYLE_FROM_BUILTIN[t.id]).filter(Boolean);
   // 앞 순위 카테고리의 장르일수록 가중치↑, 최근 영상에서 쓴 장르는 가중치↓ (바로 직전 장르는 거의 안 나옴)

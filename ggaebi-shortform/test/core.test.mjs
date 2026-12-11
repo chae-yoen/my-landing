@@ -383,3 +383,42 @@ test('사용량 기록: 파일에 쌓이고 프로젝트·누가 썼는지·음�
   assert.equal(s.daily.at(-1).costUsd, s.totals.all);
   assert.equal(s.recent[0].purpose, 'place-research');
 });
+
+test('제품 리뷰: 제품 규칙·출처 말투가 붙고, 조사 내용이 제품 원문으로 바뀜', async () => {
+  const { domainBlock, webSourceRule, placeSourceNote, withWebSource } = await import('../server/lib/ai.js');
+  const { fromProductResearch } = await import('../server/lib/blog.js');
+  assert.equal(domainBlock({ category: 'restaurant' }), '');
+  assert.match(domainBlock({ category: 'product' }), /제품 리뷰 영상/);
+  assert.match(domainBlock({ category: 'product' }), /효능 과장 금지/);
+  assert.match(webSourceRule('first', 'product'), /직접 써 본 것처럼/);
+  assert.match(webSourceRule('relay', 'product'), /전하는 말투로/);
+  assert.match(webSourceRule('first'), /직접 다녀와서/); // 가게는 그대로
+  assert.match(placeSourceNote('first', 'product'), /제품 정보/);
+  const raw = fromProductResearch({ name: '깨비 이어폰', detail: '화이트', notes: '2주 써 봤어요', research: { report: '## 확인한 제품\n이름: 깨비 이어폰 2', found: { name: '깨비 이어폰 2', confidence: 'high' }, sources: [], cost: 0.1 } });
+  assert.equal(raw.kind, 'product');
+  assert.equal(raw.title, '깨비 이어폰 2');
+  assert.match(raw.text, /## 내 메모 \(내가 직접 써 본 경험\)/);
+  const blog = withWebSource({ category: 'other', placeName: null }, raw);
+  assert.equal(blog.category, 'product');
+  assert.equal(blog.webKind, 'product');
+  assert.equal(blog.placeName, '깨비 이어폰 2');
+});
+
+test('스타일: 새 영상 스타일마다 음악·커버·엔딩·자막·색감이 연결돼 있고, 제품은 맞는 스타일 추천', async () => {
+  const { VIDEO_STYLES, SUBTITLE_STYLES, COLOR_PRESETS, MOODS, ruleRecommendStyle } = await import('../server/lib/styles.js');
+  const { coverDesignsForStyle, COVER_DESIGNS, OUTRO_PALETTES } = await import('../shared/cover.js');
+  const { TRANSITIONS, MOTIONS } = await import('../shared/timeline.js');
+  assert.ok(Object.keys(VIDEO_STYLES).length >= 16);
+  assert.ok(MOODS.length >= 15);
+  for (const v of Object.values(VIDEO_STYLES)) {
+    assert.ok(SUBTITLE_STYLES[v.subtitle], `${v.id} 자막 ${v.subtitle}`);
+    assert.ok(COLOR_PRESETS[v.color], `${v.id} 색감 ${v.color}`);
+    assert.ok(OUTRO_PALETTES[v.id], `${v.id} 엔딩`);
+    for (const d of coverDesignsForStyle(v.id)) assert.ok(COVER_DESIGNS[d], `${v.id} 커버 ${d}`);
+    for (const t of v.transitions) assert.ok(TRANSITIONS[t], `${v.id} 전환 ${t}`);
+    for (const m of v.motions) assert.ok(MOTIONS[m], `${v.id} 움직임 ${m}`);
+  }
+  assert.equal(ruleRecommendStyle({ category: 'product', features: ['노이즈 캔슬링 이어폰'] }, []).styleId, 'tech');
+  assert.equal(ruleRecommendStyle({ category: 'product', placeName: '촉촉 선크림' }, []).styleId, 'beauty');
+  assert.equal(ruleRecommendStyle({ category: 'product', placeName: '캠핑 의자' }, []).styleId, 'unboxing');
+});

@@ -37,6 +37,52 @@ export const VIDEO_STYLES = {
     avgScene: 2.2, minScene: 1.5, beatsPerCut: 4, transitions: ['fade', 'cut', 'slideleft', 'fade'], transitionDur: 0.4,
     motions: ['panRight', 'kenBurns', 'zoomIn', 'panLeft', 'subtle'], subtitle: 'vlog', color: 'warm', sfxRate: 0.15, sfx: ['shutter', 'swish'],
   },
+  // ---- 추가 스타일 (모두 이 프로그램의 오리지널 편집 규칙) ----
+  unboxing: {
+    id: 'unboxing', label: '언박싱 리뷰 스타일', desc: '상자 여는 순서대로 또박또박, 디테일은 확대해서 보여주는 제품 리뷰',
+    avgScene: 2.2, minScene: 1.4, beatsPerCut: 2, transitions: ['cut', 'slideup', 'cut', 'wipeleft'], transitionDur: 0.25,
+    motions: ['focusZoom', 'zoomIn', 'subtle', 'panUp', 'zoomOut'], subtitle: 'whitelabel', color: 'clean', sfxRate: 0.3, sfx: ['swish', 'pop', 'shutter'],
+  },
+  tech: {
+    id: 'tech', label: '테크 스펙 리뷰 스타일', desc: '차가운 톤, 깔끔한 컷 전환, 숫자·스펙을 또렷하게',
+    avgScene: 2.0, minScene: 1.3, beatsPerCut: 2, transitions: ['cut', 'wipeleft', 'slideleft', 'cut'], transitionDur: 0.22,
+    motions: ['zoomIn', 'focusZoom', 'panLeft', 'subtle', 'panRight'], subtitle: 'techline', color: 'coolTech', sfxRate: 0.3, sfx: ['ding', 'swish', 'pop'],
+  },
+  beauty: {
+    id: 'beauty', label: '뷰티·코스메틱 스타일', desc: '뽀얗고 부드러운 색감, 천천히 번지는 전환, 텍스처·발색 클로즈업',
+    avgScene: 2.6, minScene: 1.8, beatsPerCut: 4, transitions: ['fade', 'fadewhite', 'fade', 'slideup'], transitionDur: 0.55,
+    motions: ['focusZoom', 'zoomIn', 'subtle', 'kenBurns', 'zoomOut'], subtitle: 'softglow', color: 'softGlow', sfxRate: 0.15, sfx: ['sparkle', 'shutter'],
+  },
+  calm: {
+    id: 'calm', label: '잔잔한 ASMR·디테일 스타일', desc: '느린 화면, 아주 미세한 움직임, 효과음 거의 없이 소리·질감에 집중',
+    avgScene: 3.4, minScene: 2.4, beatsPerCut: 4, transitions: ['fade', 'fade', 'cut'], transitionDur: 0.8,
+    motions: ['subtle', 'zoomIn', 'subtle', 'panRight', 'zoomOut'], subtitle: 'minimal', color: 'film', sfxRate: 0, sfx: [],
+  },
+  retro: {
+    id: 'retro', label: '레트로 필름 스타일', desc: '바랜 필름 색감, 검정 페이드, 손글씨 간판 같은 자막',
+    avgScene: 2.6, minScene: 1.8, beatsPerCut: 4, transitions: ['fadeblack', 'cut', 'fade', 'wiperight'], transitionDur: 0.45,
+    motions: ['kenBurns', 'panRight', 'zoomIn', 'panLeft', 'subtle'], subtitle: 'yeonsung', color: 'vintage', sfxRate: 0.2, sfx: ['shutter', 'whoosh'],
+  },
+  editorial: {
+    id: 'editorial', label: '매거진 에디토리얼 스타일', desc: '차분한 저채도, 넓은 자간의 얇은 자막, 잡지 화보처럼 여백 있게',
+    avgScene: 3.0, minScene: 2.2, beatsPerCut: 4, transitions: ['fade', 'cut', 'fadewhite', 'fade'], transitionDur: 0.6,
+    motions: ['panRight', 'zoomOut', 'subtle', 'panLeft', 'zoomIn'], subtitle: 'editorial', color: 'muted', sfxRate: 0.05, sfx: ['shutter'],
+  },
+  popart: {
+    id: 'popart', label: '팝아트 하이텐션 스타일', desc: '아주 빠른 컷, 통통 튀는 굵은 자막, 쨍한 색감',
+    avgScene: 1.2, minScene: 0.8, beatsPerCut: 1, transitions: ['cut', 'slideup', 'cut', 'slideleft', 'cut', 'wiperight'], transitionDur: 0.2,
+    motions: ['zoomIn', 'focusZoom', 'panUp', 'zoomOut', 'panLeft'], subtitle: 'bubble', color: 'vivid', sfxRate: 0.5, sfx: ['pop', 'whoosh', 'swish'],
+  },
+  cozy: {
+    id: 'cozy', label: '포근한 일상 스타일', desc: '크림빛 따뜻한 색감, 느긋한 전환, 다정한 손글씨 자막',
+    avgScene: 2.6, minScene: 1.8, beatsPerCut: 4, transitions: ['fade', 'slideleft', 'fade', 'cut'], transitionDur: 0.5,
+    motions: ['kenBurns', 'zoomIn', 'panRight', 'subtle', 'zoomOut'], subtitle: 'diary', color: 'cream', sfxRate: 0.12, sfx: ['sparkle', 'shutter'],
+  },
+  night: {
+    id: 'night', label: '나이트 무드 스타일', desc: '어두운 밤 분위기, 네온 자막, 차가운 조명 색감 (바·야경·전시)',
+    avgScene: 2.4, minScene: 1.5, beatsPerCut: 2, transitions: ['fadeblack', 'cut', 'slideleft', 'fade'], transitionDur: 0.4,
+    motions: ['zoomIn', 'panLeft', 'kenBurns', 'focusZoom', 'panRight'], subtitle: 'neon', color: 'nightCool', sfxRate: 0.2, sfx: ['whoosh', 'swish'],
+  },
 };
 
 const baseSub = {
@@ -68,6 +114,17 @@ export const SUBTITLE_STYLES = {
   retro: { ...baseSub, id: 'retro', label: '레트로 간판 자막', font: 'gugi', size: 70, hookSize: 86, color: '#FF7A1A', highlightColor: '#FFE14D', outlineColor: '#3B1D0E', outlineWidth: 4, outline2Color: '#FFE9C7', outline2Width: 5, shadowDepth: 2, shadowOpacity: 0.4, animIn: 'pop' },
   cinema: { ...baseSub, id: 'cinema', label: '시네마 명조 자막', font: 'songmyung', size: 62, hookSize: 76, color: '#F5F0E6', highlightColor: '#E9C27A', outlineWidth: 0, shadowDepth: 3, shadowOpacity: 0.65, letterSpacing: 3, lineSpacing: 1.4, animIn: 'fade' },
   pinktag: { ...baseSub, id: 'pinktag', label: '핑크 태그 자막', font: 'singleday', size: 74, hookSize: 90, color: '#FFFFFF', highlightColor: '#FFF27A', outlineWidth: 0, shadowDepth: 0, boxEnabled: true, boxColor: '#FF5C93', boxOpacity: 0.95, boxPadding: 14, lineSpacing: 1.4, rotate: -3, animIn: 'pop' },
+  // ---- 추가 자막 (오리지널 디자인 · 새 폰트도 모두 상업용 무료 OFL) ----
+  bubble: { ...baseSub, id: 'bubble', label: '통통 버블 자막', font: 'bagelfatone', size: 86, hookSize: 104, color: '#FFFFFF', highlightColor: '#FFE94D', outlineColor: '#FF6A3D', outlineWidth: 6, outline2Color: '#FFFFFF', outline2Width: 4, shadowDepth: 3, shadowOpacity: 0.3, lineSpacing: 1.15, animIn: 'pop', animOut: 'popOut' },
+  heavy: { ...baseSub, id: 'heavy', label: '헤비 임팩트 박스 자막', font: 'gasoekone', size: 84, hookSize: 102, color: '#111111', highlightColor: '#E8222B', outlineWidth: 0, shadowDepth: 0, boxEnabled: true, boxColor: '#FFD400', boxOpacity: 1, boxPadding: 14, lineSpacing: 1.35, animIn: 'pop', animOut: 'none' },
+  softglow: { ...baseSub, id: 'softglow', label: '뽀얀 글로우 자막', font: 'gowundodum', size: 66, hookSize: 82, color: '#FFFFFF', highlightColor: '#FFC4D6', outlineColor: '#C9879A', outlineWidth: 2, shadowColor: '#7A4A58', shadowDepth: 3, shadowOpacity: 0.35, letterSpacing: 1, lineSpacing: 1.35, animIn: 'fade' },
+  brushpen: { ...baseSub, id: 'brushpen', label: '붓펜 손글씨 자막', font: 'nanumbrush', size: 112, hookSize: 136, color: '#FFFFFF', highlightColor: '#FFE08A', outlineColor: '#1E1A16', outlineWidth: 3, shadowDepth: 3, shadowOpacity: 0.55, lineSpacing: 1.0, animIn: 'typewriter' },
+  yeonsung: { ...baseSub, id: 'yeonsung', label: '레트로 손글씨 자막', font: 'yeonsung', size: 76, hookSize: 92, color: '#FFF1D6', highlightColor: '#FF9F43', outlineColor: '#4A2A14', outlineWidth: 4, shadowDepth: 2, shadowOpacity: 0.45, lineSpacing: 1.25, animIn: 'fade' },
+  techline: { ...baseSub, id: 'techline', label: '테크 라인 자막', font: 'orbit', size: 64, hookSize: 80, color: '#FFFFFF', highlightColor: '#53E3FF', outlineWidth: 0, shadowDepth: 0, boxEnabled: true, boxColor: '#0D1622', boxOpacity: 0.78, boxPadding: 14, letterSpacing: 1, lineSpacing: 1.4, animIn: 'slideUp' },
+  editorial: { ...baseSub, id: 'editorial', label: '에디토리얼 자간 자막', font: 'gowundodum', size: 54, hookSize: 68, color: '#FFFFFF', highlightColor: '#F2E3C6', outlineWidth: 0, shadowDepth: 2, shadowOpacity: 0.6, letterSpacing: 6, lineSpacing: 1.5, animIn: 'fade' },
+  mintlabel: { ...baseSub, id: 'mintlabel', label: '민트 라벨 자막', font: 'pretendard-extrabold', size: 66, hookSize: 82, color: '#0E3B33', highlightColor: '#E8533F', outlineWidth: 0, shadowDepth: 0, boxEnabled: true, boxColor: '#B8F2E6', boxOpacity: 0.96, boxPadding: 14, lineSpacing: 1.4, animIn: 'pop' },
+  pricetag: { ...baseSub, id: 'pricetag', label: '가격표 태그 자막', font: 'dohyeon', size: 72, hookSize: 88, color: '#FFFFFF', highlightColor: '#FFE94D', outlineWidth: 0, shadowDepth: 0, boxEnabled: true, boxColor: '#E8222B', boxOpacity: 0.95, boxPadding: 14, lineSpacing: 1.4, rotate: -2, animIn: 'pop', animOut: 'none' },
+  comic: { ...baseSub, id: 'comic', label: '만화 말풍선 자막', font: 'dohyeon', size: 78, hookSize: 96, color: '#111111', highlightColor: '#E8222B', outlineWidth: 0, shadowColor: '#000000', shadowDepth: 5, shadowOpacity: 0.9, boxEnabled: true, boxColor: '#FFFFFF', boxOpacity: 1, boxPadding: 16, lineSpacing: 1.35, rotate: 2, animIn: 'pop' },
 };
 
 // 색감 프리셋 — 과도한 왜곡을 피하도록 보정 폭을 작게 유지
@@ -79,9 +136,17 @@ export const COLOR_PRESETS = {
   cinematic: { label: '시네마틱', brightness: -0.03, contrast: 1.1, saturation: 0.9, temperature: 150, highlights: -0.06, shadows: -0.03, sharpen: 0.1 },
   vintage: { label: '빈티지 감성', brightness: 0.02, contrast: 0.94, saturation: 0.82, temperature: 500, highlights: -0.04, shadows: 0.07, sharpen: 0 },
   vivid: { label: '선명한 음식 색감', brightness: 0.01, contrast: 1.06, saturation: 1.14, temperature: 120, highlights: -0.02, shadows: 0.02, sharpen: 0.35 },
+  clean: { label: '깨끗한 제품 컷', brightness: 0.03, contrast: 1.03, saturation: 1.0, temperature: -120, highlights: -0.03, shadows: 0.05, sharpen: 0.35 },
+  coolTech: { label: '차가운 테크 톤', brightness: 0, contrast: 1.07, saturation: 0.94, temperature: -380, highlights: -0.04, shadows: -0.01, sharpen: 0.3 },
+  softGlow: { label: '뽀얀 소프트 톤', brightness: 0.05, contrast: 0.95, saturation: 1.02, temperature: 120, highlights: -0.05, shadows: 0.08, sharpen: 0.1 },
+  film: { label: '잔잔한 필름 톤', brightness: -0.01, contrast: 0.97, saturation: 0.88, temperature: 220, highlights: -0.05, shadows: 0.06, sharpen: 0.05 },
+  cream: { label: '크림빛 포근한 톤', brightness: 0.03, contrast: 0.98, saturation: 0.98, temperature: 420, highlights: -0.03, shadows: 0.06, sharpen: 0.1 },
+  muted: { label: '차분한 저채도 매거진', brightness: 0.01, contrast: 1.04, saturation: 0.8, temperature: 60, highlights: -0.05, shadows: 0.02, sharpen: 0.15 },
+  nightCool: { label: '밤 조명 쿨톤', brightness: -0.02, contrast: 1.08, saturation: 1.05, temperature: -260, highlights: -0.06, shadows: -0.02, sharpen: 0.15 },
 };
 
-export const MOODS = ['자동', '따뜻하고 감성적인', '세련되고 고급스러운', '밝고 경쾌한', '귀엽고 사랑스러운', '차분하고 잔잔한', '트렌디하고 힙한', '정보 위주로 깔끔한'];
+export const MOODS = ['자동', '따뜻하고 감성적인', '세련되고 고급스러운', '밝고 경쾌한', '귀엽고 사랑스러운', '차분하고 잔잔한', '트렌디하고 힙한', '정보 위주로 깔끔한',
+  '포근하고 아늑한', '시원하고 청량한', '레트로하고 빈티지한', '몽환적이고 신비로운', '활기차고 신나는', '미니멀하고 모던한', '꾸밈없이 솔직한', '유쾌하고 재밌는'];
 
 export const PLATFORMS = {
   naverclip: '네이버 클립',
@@ -123,7 +188,11 @@ export function ruleRecommendStyle(blog, media) {
   if (/오마카세|파인다이닝|코스|호텔|스위트|라운지|기념일|프라이빗/.test(text)) return { styleId: 'premium', reason: '코스·기념일·프라이빗 등 고급스러운 키워드가 있어 프리미엄 스타일을 추천해요.' };
   if (blog.category === 'cafe' && /디저트|케이크|딸기|귀여|캐릭터|마카롱/.test(text)) return { styleId: 'cute', reason: '디저트·카페 콘텐츠라 밝고 발랄한 스타일을 추천해요.' };
   if (blog.category === 'travel') return { styleId: 'vlog', reason: '여행 콘텐츠라 방문 순서를 따라가는 브이로그 스타일을 추천해요.' };
-  if (blog.category === 'product') return { styleId: 'info', reason: '제품 리뷰라 특징·가격을 전달하는 정보형 스타일을 추천해요.' };
+  if (blog.category === 'product') {
+    if (/화장품|코스메틱|립|쿠션|파운데이션|세럼|크림|토너|향수|네일|스킨케어|뷰티|발색/.test(text)) return { styleId: 'beauty', reason: '뷰티 제품이라 뽀얀 색감에 텍스처·발색을 살리는 뷰티 스타일을 추천해요.' };
+    if (/이어폰|헤드폰|노트북|태블릿|스마트폰|키보드|마우스|충전|배터리|모니터|카메라|스피커|워치|가전|스펙|GB|mAh/i.test(text)) return { styleId: 'tech', reason: '전자기기라 스펙을 또렷하게 보여주는 테크 리뷰 스타일을 추천해요.' };
+    return { styleId: 'unboxing', reason: '제품 리뷰라 패키지부터 디테일까지 순서대로 보여주는 언박싱 스타일을 추천해요.' };
+  }
   if ((blog.menus || []).length >= 4) return { styleId: 'info', reason: '메뉴·가격 정보가 많아 정보 전달형 스타일을 추천해요.' };
   if (avgBright < 0.38) return { styleId: 'cinematic', reason: '사진이 전체적으로 어두운 분위기라 시네마틱 스타일을 추천해요.' };
   if (avgWarm > 0.06) return { styleId: 'emotional', reason: '따뜻한 색감의 사진이 많아 감성 스타일을 추천해요.' };

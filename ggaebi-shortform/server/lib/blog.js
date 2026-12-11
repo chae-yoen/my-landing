@@ -185,6 +185,29 @@ export function fromPlaceResearch({ name, location, notes, research, voiceMode }
   };
 }
 
+/** 제품 이름으로 인터넷에서 찾은 정보 → 블로그 본문처럼 (+ 사용자 메모) */
+export function fromProductResearch({ name, detail, notes, research, voiceMode }) {
+  const memo = cleanText(notes || '');
+  const body = research.report + (memo ? `\n\n## 내 메모 (내가 직접 써 본 경험)\n${memo}` : '');
+  const lines = body.split(/\n+/).map((s) => s.trim()).filter(Boolean);
+  const productName = research.found?.name || name;
+  return {
+    kind: 'product',
+    title: productName,
+    category: research.found?.category || '',
+    date: '',
+    author: '',
+    paragraphs: lines,
+    text: lines.join('\n'),
+    images: [],
+    places: [],
+    tags: [],
+    userNotes: memo || null,
+    voiceMode: voiceMode === 'relay' ? 'relay' : 'first',
+    research: { query: { name, detail: detail || null }, found: research.found, sources: research.sources, costUsd: research.cost, at: new Date().toISOString() },
+  };
+}
+
 export async function fromDocumentFile(filePath, originalName) {
   const lower = originalName.toLowerCase();
   if (lower.endsWith('.txt') || lower.endsWith('.md')) {

@@ -19,21 +19,22 @@ export function BlogInput({ project, onProject, compact }) {
   const [alt, setAlt] = useState(null); // 'text' | 'shot' | 'file'
   const [text, setText] = useState('');
   const [title, setTitle] = useState('');
-  const [src, setSrc] = useState(project?.source?.type === 'place' ? 'place' : 'url');
-  const [place, setPlace] = useState({ name: project?.source?.name || '', location: project?.source?.location || '', notes: project?.blogRaw?.userNotes || '', voiceMode: project?.blogRaw?.voiceMode || 'first' });
+  const [src, setSrc] = useState(['place', 'product'].includes(project?.source?.type) ? project.source.type : 'url');
+  const [place, setPlace] = useState({ name: project?.source?.type === 'place' ? project.source.name || '' : '', location: project?.source?.location || '', notes: project?.blogRaw?.kind === 'place' ? project.blogRaw.userNotes || '' : '', voiceMode: project?.blogRaw?.voiceMode || 'first' });
+  const [product, setProduct] = useState({ name: project?.source?.type === 'product' ? project.source.name || '' : '', detail: project?.source?.detail || '', notes: project?.blogRaw?.kind === 'product' ? project.blogRaw.userNotes || '' : '' });
   const setVoiceMode = async (voiceMode) => {
     setPlace({ ...place, voiceMode });
-    if (project?.blogRaw?.kind === 'place') {
+    if (project?.blogRaw?.kind === 'place' || project?.blogRaw?.kind === 'product') {
       try {
         onProject(await api.put(`/api/projects/${project.id}/place-voice`, { voiceMode }));
         toast(project.timeline ? '말투를 바꿨어요. 이미 만든 기획은 기획 다시 만들기를 해야 바뀌어요' : '말투를 바꿨어요');
       } catch (e) { toast(e.message, 'err'); }
     }
   };
-  const VoiceModePick = () => (
+  const VoiceModePick = ({ kind }) => (
     <div className="chips voice-mode">
       <span className="small muted">자막·나레이션 말투</span>
-      <button className={`btn chip ${place.voiceMode !== 'relay' ? 'on' : ''}`} onClick={() => setVoiceMode('first')}>🙋 내가 직접 다녀온 말투</button>
+      <button className={`btn chip ${place.voiceMode !== 'relay' ? 'on' : ''}`} onClick={() => setVoiceMode('first')}>{kind === 'product' ? '🙋 내가 직접 써 본 말투' : '🙋 내가 직접 다녀온 말투'}</button>
       <button className={`btn chip ${place.voiceMode === 'relay' ? 'on' : ''}`} onClick={() => setVoiceMode('relay')}>💬 후기 전하는 말투</button>
     </div>
   );
@@ -41,15 +42,16 @@ export function BlogInput({ project, onProject, compact }) {
 
   const ensure = async () => project || onProject(await api.post('/api/projects', {}), true);
 
-  const findPlace = async () => {
+  const findPlace = async (kind = 'place') => {
     setBusy(true);
     setErr(null);
     try {
       const p = await ensure();
-      await runPlaceJob(api.post(`/api/projects/${p.id}/blog/place`, place));
+      const body = kind === 'product' ? { ...product, voiceMode: place.voiceMode } : place;
+      await runPlaceJob(api.post(`/api/projects/${p.id}/blog/${kind}`, body));
       onProject(await api.get(`/api/projects/${p.id}`));
       clearPlaceJob();
-      toast('가게 정보를 찾았어요! 아래에서 찾은 내용을 확인해 주세요');
+      toast(kind === 'product' ? '제품 정보를 찾았어요! 아래에서 찾은 내용을 확인해 주세요' : '가게 정보를 찾았어요! 아래에서 찾은 내용을 확인해 주세요');
     } catch (e) {
       if (!e.cancelled) toast(e.message, 'err');
     } finally {
@@ -95,14 +97,16 @@ export function BlogInput({ project, onProject, compact }) {
   };
 
   const raw = project?.blogRaw;
-  const research = raw?.kind === 'place' ? raw.research : null;
+  const research = raw?.kind === 'place' || raw?.kind === 'product' ? raw.research : null;
+  const isProduct = raw?.kind === 'product';
   const CONF = { high: ['ok', '확신 높음'], medium: ['neutral', '확신 보통'], low: ['warn', '확신 낮음 — 꼭 확인해 주세요'], unknown: ['neutral', '확신도 모름'] };
   return (
     <section className="card">
-      <h2>① 가게 정보 <Badge kind="neutral">필수</Badge></h2>
+      <h2>① 가게·제품 정보 <Badge kind="neutral">필수</Badge></h2>
       <div className="tabs small-tabs src-tabs">
         <button className={`tab ${src === 'url' ? 'active' : ''}`} onClick={() => setSrc('url')}>📝 네이버 블로그 URL</button>
         <button className={`tab ${src === 'place' ? 'active' : ''}`} onClick={() => setSrc('place')}>🔎 가게 이름으로 찾기</button>
+        <button className={`tab ${src === 'product' ? 'active' : ''}`} onClick={() => setSrc('product')}>🛍️ 제품 이름으로 찾기</button>
       </div>
       {src === 'url' && (
         <div className="row gap-s wrap">
@@ -120,12 +124,32 @@ export function BlogInput({ project, onProject, compact }) {
           <label className="field">내 메모 <span className="muted small">(선택)</span>
             <textarea rows={3} placeholder="내가 먹은 메뉴, 좋았던 점, 협찬 여부 등. 적은 내용이 자막·나레이션에 제일 먼저 들어가요" value={place.notes} onChange={(e) => setPlace({ ...place, notes: e.target.value })} />
           </label>
-          {!research && <VoiceModePick />}
+          {!research && <VoiceModePick kind="place" />}
           {!status?.ai?.claude && <div className="alert small">가게 찾기는 <b>Claude API 키</b>가 필요해요. <a href="#/settings">⚙️ 환경 설정</a>에서 넣어 주세요.</div>}
           <div className="row gap-s wrap">
-            <button className="btn primary" disabled={place.name.trim().length < 2 || busy || !status?.ai?.claude} onClick={findPlace}>{busy ? '찾는 중…' : '🔎 인터넷에서 찾기'}</button>
+            <button className="btn primary" disabled={place.name.trim().length < 2 || busy || !status?.ai?.claude} onClick={() => findPlace('place')}>{busy ? '찾는 중…' : '🔎 인터넷에서 찾기'}</button>
             <span className="small muted">1~2분 걸려요 · 예상 비용 약 $0.1~0.3 (검색 + AI)</span>
           </div>
+          <JobProgress job={placeJob} />
+        </div>
+      )}
+      {src === 'product' && (
+        <div className="stack place-form">
+          <p className="small muted">제품 이름만 넣으면 AI가 공식 정보·스펙·사용 후기를 인터넷에서 찾고, 올린 사진·영상에서 패키지·디테일·사용 장면을 알아봐서 제품 리뷰 숏폼으로 만들어요.</p>
+          <div className="grid2">
+            <label className="field">제품 이름 <input placeholder="예: 깨비 무선 이어폰 2" value={product.name} onChange={(e) => setProduct({ ...product, name: e.target.value })} /></label>
+            <label className="field">모델·옵션·구매처 (선택) <input placeholder="예: 화이트 / 256GB / 공식몰에서 구매" value={product.detail} onChange={(e) => setProduct({ ...product, detail: e.target.value })} /></label>
+          </div>
+          <label className="field">내 사용 후기 메모 <span className="muted small">(선택이지만 추천!)</span>
+            <textarea rows={3} placeholder="써 보니 좋았던 점·아쉬운 점, 얼마나 썼는지, 내돈내산/협찬 여부 등. 적은 내용이 자막·나레이션에 제일 먼저 들어가요" value={product.notes} onChange={(e) => setProduct({ ...product, notes: e.target.value })} />
+          </label>
+          {!research && <VoiceModePick kind="product" />}
+          {!status?.ai?.claude && <div className="alert small">제품 찾기는 <b>Claude API 키</b>가 필요해요. <a href="#/settings">⚙️ 환경 설정</a>에서 넣어 주세요.</div>}
+          <div className="row gap-s wrap">
+            <button className="btn primary" disabled={product.name.trim().length < 2 || busy || !status?.ai?.claude} onClick={() => findPlace('product')}>{busy ? '찾는 중…' : '🛍️ 인터넷에서 찾기'}</button>
+            <span className="small muted">1~2분 걸려요 · 예상 비용 약 $0.1~0.3 (검색 + AI)</span>
+          </div>
+          <p className="small muted">💡 사진 팁: 패키지 → 제품 전체 → 디테일(버튼·포트·텍스처) → 손에 든 모습·사용 장면 순으로 찍으면 영상이 훨씬 자연스러워요. 모델명이 보이는 박스 사진이 있으면 더 정확해요.</p>
           <JobProgress job={placeJob} />
         </div>
       )}
@@ -139,14 +163,17 @@ export function BlogInput({ project, onProject, compact }) {
       {research && (
         <div className={`alert ${research.found?.confidence === 'low' ? 'warn' : 'ok'} research-card`}>
           <div className="row space-between wrap gap-s">
-            <b>✓ 인터넷에서 찾은 가게: {research.found?.name || raw.title}</b>
+            <b>✓ 인터넷에서 찾은 {isProduct ? '제품' : '가게'}: {research.found?.name || raw.title}</b>
             <Badge kind={(CONF[research.found?.confidence] || CONF.unknown)[0]}>{(CONF[research.found?.confidence] || CONF.unknown)[1]}</Badge>
           </div>
-          {research.found?.address && <div>📍 {research.found.address}</div>}
+          {!isProduct && research.found?.address && <div>📍 {research.found.address}</div>}
+          {isProduct && (research.found?.brand || research.found?.category) && <div>🏷️ {[research.found.brand, research.found.category].filter(Boolean).join(' · ')}</div>}
           {research.found?.confidenceNote && <div className="small muted">{research.found.confidenceNote}</div>}
-          {research.found?.confidence === 'low' && <div className="small"><b>다른 가게일 수도 있어요.</b> 위치를 더 자세히(동·도로명) 넣고 다시 찾거나, 아래 '본문 직접 붙여넣기'로 고쳐 주세요.</div>}
-          <div className="small">인터넷 정보라 <b>가격·영업시간이 바뀌었을 수 있어요.</b> {raw.voiceMode === 'relay' ? "남의 후기는 '~래요'처럼 전하는 말투로, 내 메모만 내 경험으로 써요." : '내가 직접 다녀온 말투로 쓰니까, 내 경험이랑 다른 내용은 자막 편집에서 고쳐 주세요.'}</div>
-          <VoiceModePick />
+          {research.found?.confidence === 'low' && (isProduct
+            ? <div className="small"><b>다른 모델일 수도 있어요.</b> 모델명·옵션을 더 자세히(박스에 적힌 대로) 넣고 다시 찾거나, 아래 '본문 직접 붙여넣기'로 고쳐 주세요.</div>
+            : <div className="small"><b>다른 가게일 수도 있어요.</b> 위치를 더 자세히(동·도로명) 넣고 다시 찾거나, 아래 '본문 직접 붙여넣기'로 고쳐 주세요.</div>)}
+          <div className="small">인터넷 정보라 <b>{isProduct ? '가격·구성이 판매처마다 다를 수 있어요.' : '가격·영업시간이 바뀌었을 수 있어요.'}</b> {raw.voiceMode === 'relay' ? "남의 후기는 '~래요'처럼 전하는 말투로, 내 메모만 내 경험으로 써요." : `내가 직접 ${isProduct ? '써 본' : '다녀온'} 말투로 쓰니까, 내 경험이랑 다른 내용은 자막 편집에서 고쳐 주세요.`}</div>
+          <VoiceModePick kind={raw.kind} />
           <details><summary className="small">찾은 내용 보기</summary><pre className="pre small">{raw.text?.slice(0, 4000)}</pre></details>
           {research.sources?.length > 0 && (
             <details><summary className="small">출처 {research.sources.length}곳</summary>
@@ -437,10 +464,12 @@ export default function NewVideo() {
 
 /** ③ 영상 길이: 만들기 전에 전체 길이를 정함 (사진 수·내레이션에 맞춘 추천과 장면 속도 미리보기) */
 export function DurationPicker({ settings, onChange, media }) {
+  const { catalog } = useApp();
   const set = (v) => onChange({ ...settings, duration: v });
   const usable = media.filter((m) => !m.excluded && !m.flags?.exactDuplicateOf && !(m.flags?.similarGroup && !m.flags?.bestInGroup) && !m.flags?.blurry).length;
   const narr = !!settings.narration;
-  const pace = narr ? 2.6 : settings.style === 'trendy' ? 1.6 : 2.2;
+  const stylePace = catalog?.videoStyles?.find((v) => v.id === settings.style)?.avgScene;
+  const pace = narr ? 2.6 : stylePace ? Math.max(1.3, Math.min(3, stylePace - 0.3)) : 2.2;
   const round5 = (x) => Math.round(x / 5) * 5;
   const rec = usable ? Math.max(narr ? 25 : 15, Math.min(60, round5(usable * pace + 3))) : narr ? 30 : 20;
   const auto = settings.duration === 'auto';

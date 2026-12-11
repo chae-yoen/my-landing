@@ -7,6 +7,8 @@ import { getSecret, getSettings } from './config.js';
 import { analysisJpeg } from './media.js';
 import { containsBanned } from './ruleAnalysis.js';
 import { recordUsage } from './usage.js';
+import { VIDEO_STYLES } from './styles.js';
+import { COVER_DESIGNS } from '../../shared/cover.js';
 
 // 가격 (USD / 100만 토큰) — 2026-11 기준 Anthropic 공식 가격. 변경될 수 있음.
 export const MODEL_PRICES = {
@@ -64,6 +66,30 @@ const TRUTH_RULES = `당신은 네이버 블로거의 숏폼 영상 제작을 �
 - "무조건 가야 하는 곳", "1등", "역대급", "인생 최고", "웨이팅 필수", "현지인만 아는 숨은 맛집" 같은 근거 없는 과장 표현을 쓰지 않습니다.
 - 자연스럽고 담백한 한국어 구어체를 사용합니다. 광고 문구처럼 쓰지 않습니다.`;
 
+// 제품 리뷰 영상일 때: 위의 맛집 예시 대신 이 규칙을 따름
+export const PRODUCT_RULES = `[제품 리뷰 영상 — 이 규칙이 다른 곳의 맛집·가게 예시보다 우선해요]
+이 영상은 가게가 아니라 '제품' 리뷰예요. 다른 규칙에 나온 말을 이렇게 바꿔 읽으세요:
+· 메뉴(menus) → 제품·옵션(모델·색상·용량·구성)과 가격 · menuMatch → 사진에 확실히 보이는 제품·옵션 이름
+· 맛·음식 → 사용감·성능·디자인·마감·향·발림성 같은 실제 사용 경험 · 매장·가게 → 제품·브랜드 · 방문 → 써 봄·언박싱
+- 이야기 흐름 예: 후킹(고민·궁금증) → 제품 전체·패키지 → 핵심 특징 2~4개(각 특징은 그 부분이 보이는 사진과 1:1로) → 실제 사용 장면 → 솔직한 아쉬운 점(자료에 있으면) → 가격·추천 대상 → 마무리.
+- 사진 매칭: 버튼·포트·텍스처·발색·성분표·사이즈처럼 특정 부분 이야기는 그 부분이 보이는 사진에만. 패키지 사진에 사용감 이야기 금지, 사용 전 사진에 '써 보니' 결과 이야기 금지.
+- 스펙·숫자(용량·무게·배터리·크기·성분·가격)는 조사 내용·메모에 있는 것만, 숫자 그대로. 사진 속 글자로 확인한 것도 괜찮아요.
+- 효능 과장 금지(표시·광고 관련 법): '치료', '완치', '재생', '100% 효과', '살이 빠져요', '부작용 없음', '의사 추천' 같은 의학적·보장 표현 금지. 효과는 '저는 ~하게 느껴졌어요'처럼 본인 사용감으로만.
+- 다른 브랜드 깎아내리기·'○○보다 낫다' 단정 금지. 사용자 메모에 직접 비교한 경험이 있을 때만 '저는 ~가 더 편했어요' 정도로.
+- 아직 안 써 본 기능을 써 본 것처럼 말하지 않기(메모·사진에 근거가 있을 때만 사용 경험).
+- motion: 제품 디테일·텍스처는 focusZoom/zoomIn, 언박싱은 순서대로, 사용 장면 동영상은 움직임 그대로 살리기.
+- cover: 제품이 가장 크고 선명하게 나온 사진. infoCard: 제품명·옵션·가격(자료에 있는 것만). outro.cta 예: '궁금한 점은 댓글로', '저장해 두고 비교해 보세요'.`;
+
+/** 제품 리뷰면 제품 규칙을 붙임 */
+export function domainBlock(blog) {
+  return blog?.category === 'product' || blog?.webKind === 'product' ? `\n${PRODUCT_RULES}\n` : '';
+}
+const PRODUCT_TRUTH = `
+- (제품 리뷰) 자료에 없는 스펙·성분·효능·인증·수상·판매량·가격을 지어내지 않습니다. 의학적 효능이나 효과 보장 표현을 쓰지 않습니다.`;
+function systemFor(blog) {
+  return domainBlock(blog) ? TRUTH_RULES + PRODUCT_TRUTH : TRUTH_RULES;
+}
+
 // 자막·후킹·내레이션 말투 규칙 — 사람이 말하듯 자연스럽게
 export const CAPTION_VOICE = `[자막 말투 — 아주 중요]
 - 블로거 본인이 팔로워에게 직접 말하듯 쓴 구어체로 쓰세요. 아래 '블로거 말투 참고 문장'의 존댓말/반말, 어미 습관, 감탄 표현을 따라 하세요.
@@ -94,7 +120,8 @@ export const NARRATION_VOICE = `[내레이션 대본 말투 — 가장 중요]
 
 // 가게 이름으로 인터넷에서 찾은 정보일 때의 말투 규칙
 // first(기본): 사용자가 직접 다녀온 것처럼 1인칭 / relay: 남의 후기는 전하는 말투
-export function webSourceRule(mode = 'first') {
+export function webSourceRule(mode = 'first', kind = 'place') {
+  if (kind === 'product') return productSourceRule(mode);
   const common = `- '확인 못 한 것'이나 확신이 낮은 정보는 쓰지 마세요. 가격·영업시간은 바뀌었을 수 있으니 꼭 필요할 때만.
 - 조사 내용·사용자 메모·사진에 없는 맛·서비스 평가를 새로 지어내지 마세요. 사용자 메모가 조사 내용과 다르면 메모가 맞아요.
 - '블로그에서 확인하세요' 같은 블로그 언급은 하지 마세요.`;
@@ -116,10 +143,31 @@ ${common}`;
 }
 export const WEB_SOURCE_RULE = webSourceRule('first');
 
+function productSourceRule(mode) {
+  const common = `- '확인 못 한 것'이나 확신이 낮은 정보는 쓰지 마세요. 가격은 판매처·시기마다 다르니 꼭 필요할 때만 '제가 산 가격'이나 '정가' 정도로.
+- 조사 내용·사용자 메모·사진에 없는 사용감·성능 평가를 새로 지어내지 마세요. 사용자 메모가 조사 내용과 다르면 메모가 맞아요.
+- '블로그에서 확인하세요' 같은 블로그 언급은 하지 마세요.`;
+  if (mode === 'relay') {
+    return `[정보 출처와 말투 — 아주 중요]
+이 제품 정보는 AI가 인터넷(공식 상세 정보·스펙·사용 후기 등)에서 찾아 정리한 거예요.
+- 스펙·구성·가격처럼 확인된 사실은 소개하듯 말해도 돼요.
+- 다른 사용자 후기에서 나온 평가는 '~래요', '후기가 많아요'처럼 전하는 말투로.
+- 사진·영상에 실제로 보이는 것은 직접 보여주듯 말해도 돼요 (예: '이 발색 보이세요?').
+- userNotes(사용자 메모)에 적힌 경험·감상만 '내가 써 봤다'는 1인칭으로 써요.
+${common}`;
+  }
+  return `[정보 출처와 말투 — 아주 중요]
+이 제품 정보는 AI가 인터넷(공식 상세 정보·스펙·사용 후기 등)에서 찾아 정리했고, 사용자는 이 제품을 직접 사서(또는 받아서) 써 보고 사진·영상을 찍었어요.
+- 자막·내레이션은 사용자가 직접 써 본 것처럼 1인칭 구어체로 써요 (예: '생각보다 엄청 가볍더라고요', '버튼 누르는 느낌이 좋아요', '이 색 실물이 더 예뻐요').
+- '~래요', '후기가 많아요' 같은 남의 말 전하는 말투는 쓰지 마세요.
+- userNotes(사용자 메모)의 경험·감상을 가장 먼저, 가장 비중 있게 써요. 메모·사진에 근거 없는 '써 보니 효과가 ~' 같은 결과는 쓰지 마세요.
+${common}`;
+}
+
 function toneBlock(toneSamples, blog) {
-  const web = blog?.sourceKind === 'web' ? `\n${webSourceRule(blog.voiceMode)}\n` : '';
+  const web = blog?.sourceKind === 'web' ? `\n${webSourceRule(blog.voiceMode, blog.webKind)}\n` : '';
   const label = blog?.sourceKind === 'web' ? '사용자 메모' : '블로그 원문';
-  return web + (toneSamples?.length ? `\n[블로거 말투 참고 문장 — ${label}]\n${toneSamples.map((t) => `- ${t}`).join('\n')}\n` : '');
+  return domainBlock(blog) + web + (toneSamples?.length ? `\n[블로거 말투 참고 문장 — ${label}]\n${toneSamples.map((t) => `- ${t}`).join('\n')}\n` : '');
 }
 
 // 스트리밍 호출 + (Opus/Sonnet 5.5) 서버 측 대체 모델 + 비용 기록
@@ -227,8 +275,20 @@ export async function aiAnalyzeBlog(raw) {
     '본문:',
     raw.text.slice(0, 60000),
   ].filter(Boolean).join('\n');
-  const web = raw.kind === 'place';
-  const intro = web
+  const web = raw.kind === 'place' || raw.kind === 'product';
+  const intro = raw.kind === 'product'
+    ? `아래는 AI가 인터넷에서 조사해 정리한 '제품' 정보예요(블로그 글이 아님). '## 내 메모'가 있으면 그 부분만 사용자 본인의 사용 경험이에요. 제품 리뷰 숏폼 영상 제작에 필요한 정보를 추출해 주세요.
+- category: 반드시 product. categoryLabel: 제품 종류(예: '무선 이어폰', '선크림', '캠핑 의자')
+- placeName: 정확한 제품 이름(브랜드 포함). region·address: null
+- menus: 제품·옵션(모델·색상·용량·구성)과 가격 — 조사 내용에 나온 것만 (가격이 없으면 null, note에 언제·어디 가격인지)
+- features: 핵심 스펙·특징 (숫자는 조사 내용 그대로)
+- interior: 디자인·마감·패키지에 대한 사실 (없으면 null)
+- visitPurpose: 사용자가 이 제품을 산·쓰는 이유 (메모에 있으면, 없으면 null)
+- tasteImpressions/pros/cons: '내 메모'의 사용감을 먼저, 그다음 '사용 후기에서 많이 나온 말'을 짧게 요약${raw.voiceMode === 'relay' ? ". 후기에서 온 건 '후기: '로 시작" : " (영상에서 사용자 본인 경험처럼 말할 거라 '후기:' 같은 표시 없이 감상 문장으로)"}
+- recommendedFor: 이런 사람에게 맞아요 (조사·메모 근거)
+- '확인 못 한 것'에 있는 내용이나 확신도가 낮은 정보는 넣지 마세요. 효능·효과를 보장하는 표현은 빼고 사실만.
+- sponsorship: 내 메모에 협찬·제공·체험단 언급이 있으면 sponsored, '내돈내산'·직접 구매 언급이 있으면 self_paid, 아니면 unknown`
+    : web
     ? `아래는 AI가 인터넷에서 조사해 정리한 가게 정보예요(블로그 글이 아님). '## 내 메모'가 있으면 그 부분만 사용자 본인의 경험이에요. 숏폼 영상 제작에 필요한 정보를 추출해 주세요.
 - category: 맛집=restaurant, 카페=cafe, 호텔/숙소=hotel, 여행=travel, 제품 리뷰=product
 - menus: 조사 내용에 나온 메뉴와 가격만 (가격이 없으면 null)
@@ -242,7 +302,7 @@ export async function aiAnalyzeBlog(raw) {
 - sponsorship: 협찬·광고·원고료·제공 문구가 있으면 sponsored, '내돈내산' 등 직접 결제 언급이 있으면 self_paid, 판단 불가하면 unknown. evidence에 근거 문장 인용`;
   const { data, cost } = await callJson({
     purpose: 'blog-analysis',
-    system: TRUTH_RULES,
+    system: raw.kind === 'product' ? TRUTH_RULES + PRODUCT_TRUTH : TRUTH_RULES,
     schema: BLOG_SCHEMA,
     content: `${intro}
 - highlights: 숏폼 영상에서 강조하면 좋을 핵심 포인트 3~6개 (본문 근거가 있는 것만)
@@ -252,11 +312,16 @@ export async function aiAnalyzeBlog(raw) {
 
 ${body}`,
   });
-  const out = { ...data, analyzedBy: 'claude', aiCostUsd: +cost.toFixed(4), notes: [] };
+  const out = { ...data, ...(raw.kind === 'product' ? { category: 'product', region: null, address: null } : {}), analyzedBy: 'claude', aiCostUsd: +cost.toFixed(4), notes: [] };
   return web ? withWebSource(out, raw) : out;
 }
 
-export function placeSourceNote(mode) {
+export function placeSourceNote(mode, kind = 'place') {
+  if (kind === 'product') {
+    return mode === 'relay'
+      ? '이 정보는 AI가 인터넷에서 찾은 제품 정보예요. 후기에서 온 평가는 전하는 말투로, userNotes만 1인칭 사용 경험으로 쓰세요.'
+      : '이 정보는 AI가 인터넷에서 찾은 제품 정보이고, 사용자가 직접 써 봤어요. 사용자가 직접 써 본 것처럼 1인칭으로 쓰세요(userNotes 우선).';
+  }
   return mode === 'relay'
     ? '이 정보는 AI가 인터넷에서 찾은 가게 정보예요. 후기에서 온 평가는 전하는 말투로, userNotes만 1인칭 경험으로 쓰세요.'
     : '이 정보는 AI가 인터넷에서 찾은 가게 정보이고, 사용자가 직접 다녀왔어요. 사용자가 직접 경험한 것처럼 1인칭으로 쓰세요(userNotes 우선).';
@@ -266,9 +331,11 @@ export function placeSourceNote(mode) {
 export function withWebSource(blog, raw) {
   return {
     ...blog,
+    ...(raw.kind === 'product' ? { category: 'product' } : {}),
     sourceKind: 'web',
     voiceMode: raw.voiceMode === 'relay' ? 'relay' : 'first',
-    sourceNote: placeSourceNote(raw.voiceMode),
+    sourceNote: placeSourceNote(raw.voiceMode, raw.kind),
+    webKind: raw.kind === 'product' ? 'product' : 'place',
     userNotes: raw.userNotes || null,
     placeName: blog.placeName || raw.research?.found?.name || null,
     address: blog.address || raw.research?.found?.address || null,
@@ -287,8 +354,6 @@ const RESEARCH_SYSTEM = `당신은 꼼꼼한 한국 동네 가게 정보 리서�
 
 /** 가게 이름 + 위치로 웹 검색해서 영상용 정보 보고서를 만든다. 반환: { report, found, sources, cost } */
 export async function aiResearchPlace({ name, location, notes, onProgress }) {
-  const settings = getSettings();
-  const model = settings.claudeModel || 'claude-opus-5-5';
   const prompt = `가게 이름: ${name}
 위치: ${location || '(입력 안 함)'}
 ${notes ? `사용자 메모 (참고만, 조사 결과에 섞지 마세요): ${notes}\n` : ''}
@@ -314,10 +379,17 @@ ${notes ? `사용자 메모 (참고만, 조사 결과에 섞지 마세요): ${no
 - ...
 ## 확인 못 한 것
 - ...`;
+  return runResearch({ prompt, system: RESEARCH_SYSTEM, purpose: 'place-research', onProgress, retryHint: '가게 이름이나 위치를' });
+}
+
+/** 웹 검색 조사 공통: 검색이 길어지면 이어서 진행하고, 최종 보고서·출처·확신도를 정리 */
+async function runResearch({ prompt, system, purpose, onProgress, retryHint }) {
+  const settings = getSettings();
+  const model = settings.claudeModel || 'claude-opus-5-5';
   const params = {
     model,
     max_tokens: 16000,
-    system: RESEARCH_SYSTEM,
+    system,
     tools: [
       { type: 'web_search_20260318', name: 'web_search', max_uses: 8, user_location: { type: 'approximate', country: 'KR', timezone: 'Asia/Seoul' } },
       { type: 'web_fetch_20260318', name: 'web_fetch', max_uses: 5 },
@@ -331,7 +403,7 @@ ${notes ? `사용자 메모 (참고만, 조사 결과에 섞지 마세요): ${no
   // 검색이 길어지면 서버가 pause_turn으로 잠깐 멈춤 → 받은 내용을 그대로 돌려보내 이어서 진행
   for (let round = 0; round < 5; round++) {
     onProgress?.(round);
-    const r = await sendMessage({ ...params, messages }, 'place-research');
+    const r = await sendMessage({ ...params, messages }, purpose);
     res = r.res;
     cost += r.cost;
     blocks.push(...res.content);
@@ -363,19 +435,62 @@ ${notes ? `사용자 메모 (참고만, 조사 결과에 섞지 마세요): ${no
   if (!searched.size && !cited.size) {
     throw new Error(searchErrors ? '인터넷 검색이 잠깐 안 됐어요. 잠시 후 다시 시도해 주세요.' : 'AI가 인터넷 검색을 하지 못했어요. 다시 시도해 주세요.');
   }
-  if (report.length < 40) throw new Error('찾은 내용을 정리하지 못했어요. 가게 이름이나 위치를 조금 더 자세히 넣고 다시 시도해 주세요.');
+  if (report.length < 40) throw new Error(`찾은 내용을 정리하지 못했어요. ${retryHint} 조금 더 자세히 넣고 다시 시도해 주세요.`);
   const field = (label) => (report.match(new RegExp(`^[\\s\\-*•]*\\**${label}\\**\\s*[:：]\\s*(.+)$`, 'm'))?.[1] || '').replace(/\*\*/g, '').trim() || null;
   const conf = field('확신도') || '';
   const found = {
     name: field('이름'),
     address: field('주소'),
-    category: field('업종'),
+    category: field('업종') || field('제품 종류'),
+    brand: field('브랜드'),
     confidence: /높음/.test(conf) ? 'high' : /낮음/.test(conf) ? 'low' : conf ? 'medium' : 'unknown',
     confidenceNote: conf.replace(/^(높음|보통|낮음)\s*[—–-]?\s*/, '') || null,
   };
   // 실제로 인용된 출처 먼저, 그다음 검색에서 본 곳
   const sources = [...cited.values(), ...[...searched.values()].filter((x) => !cited.has(x.url))].slice(0, 12);
   return { report, found, sources, cost: +cost.toFixed(4), model: res.model || model };
+}
+
+// ---------------- 제품 이름으로 인터넷 조사 ----------------
+const PRODUCT_RESEARCH_SYSTEM = `당신은 꼼꼼한 제품 정보 리서처예요. 제품 리뷰 숏폼 영상의 자막·내레이션에 쓸 정보를 인터넷에서 직접 찾아 정리해요.
+원칙:
+- web_search·web_fetch로 실제로 찾은 정보만 씁니다. 못 찾은 건 '확인 못 한 것'에 적고 절대 지어내지 않아요.
+- 이름이 비슷한 다른 모델·구형·신형·해외판과 헷갈리지 않게, 사용자가 준 모델명·옵션과 맞는지 꼭 확인해요. 후보가 여러 개면 그 사실과 차이를 적어요.
+- 스펙·구성품·성분은 공식 홈페이지·공식 판매처 상세 정보를 먼저 따르고, 출처끼리 다르면 차이를 적어요. 가격은 판매처·시기마다 달라서 '언제, 어디 기준'인지 같이 적어요.
+- 사용 후기는 여러 사람이 공통으로 말한 것만 '사용 후기에서 많이 나온 말'로 요약해요. 한두 명의 극단적인 평가는 빼요.
+- 효능·효과는 제조사가 '주장'하는 것과 '확인된 사실'을 구분해서 적고, 의학적 효능을 단정하지 않아요.
+- 후기 작성자 이름 같은 개인 정보는 쓰지 않아요. '무조건', '역대급', '1등' 같은 과장 표현은 쓰지 않아요.`;
+
+/** 제품 이름(+모델·옵션)으로 웹 검색해서 영상용 정보 보고서를 만든다. 반환: { report, found, sources, cost } */
+export async function aiResearchProduct({ name, detail, notes, onProgress }) {
+  const prompt = `제품 이름: ${name}
+모델·옵션·구매처: ${detail || '(입력 안 함)'}
+${notes ? `사용자 메모 (참고만, 조사 결과에 섞지 마세요): ${notes}\n` : ''}
+이 제품을 인터넷에서 찾아 정리해 주세요. 공식 홈페이지·공식 스토어, 주요 쇼핑몰 상세 정보, 리뷰 기사, 블로그·커뮤니티 사용 후기 등을 두루 찾아봐 주세요.
+찾을 것: 정확한 제품명과 브랜드, 제품 종류, 출시 시기, 옵션(색상·용량·모델)과 가격, 구성품, 핵심 스펙·특징, 사용법, 사용자들이 자주 칭찬하는 점과 아쉬워하는 점, 알아두면 좋은 점(호환성·주의사항·사이즈 팁 등), 제품·브랜드 이야기.
+
+최종 답변은 아래 형식 그대로 한국어로만 써 주세요 (앞뒤에 다른 말 없이):
+## 확인한 제품
+이름: (브랜드 포함 정확한 제품명)
+브랜드: (브랜드)
+제품 종류: (예: 무선 이어폰, 선크림, 캠핑 의자)
+확신도: 높음 | 보통 | 낮음 — (이유 한 줄. 비슷한 모델이 많거나 사용자가 말한 옵션을 확인 못 하면 낮춤)
+## 옵션과 가격
+- 옵션: 가격 (언제·어디 기준)
+## 구성품
+- ...
+## 핵심 스펙과 특징
+- ...
+## 사용 후기에서 많이 나온 말
+- 좋았던 점: ...
+- 아쉬운 점: ...
+## 알아두면 좋은 점
+- ...
+## 제품 이야기
+- ...
+## 확인 못 한 것
+- ...`;
+  return runResearch({ prompt, system: PRODUCT_RESEARCH_SYSTEM, purpose: 'product-research', onProgress, retryHint: '제품 이름이나 모델명을' });
 }
 
 // ---------------- 스크린샷 → 본문 텍스트 ----------------
@@ -443,7 +558,7 @@ export async function aiAnalyzeImages(items, blog, categories) {
     }
     content.push({
       type: 'text',
-      text: `블로그 요약: ${blog.placeName || ''} / ${blog.categoryLabel || ''} / 주요 메뉴: ${(blog.menus || []).map((m) => m.name).join(', ')} / 강조점: ${(blog.highlights || []).join(' · ')}
+      text: `${domainBlock(blog) ? '제품 리뷰' : '블로그'} 요약: ${blog.placeName || ''} / ${blog.categoryLabel || ''} / ${domainBlock(blog) ? '제품·옵션' : '주요 메뉴'}: ${(blog.menus || []).map((m) => m.name).join(', ')} / 강조점: ${(blog.highlights || []).join(' · ')}
 
 각 사진(또는 동영상 구간)을 분석해 주세요. 동영상 구간은 여러 장이 한 ID예요 — 결과도 그 ID 하나로, 가운데(가장 선명한) 프레임 기준으로 써 주세요.
 - category: 다음 중 하나 → ${categories.join(', ')}
@@ -460,17 +575,26 @@ export async function aiAnalyzeImages(items, blog, categories) {
 - visibleItems: 사진에 실제로 보이는 대상 3~6개 (예: '파스타 접시', '원목 테이블', '간판', '창가 좌석')
 - menuMatch: 블로그 메뉴 목록 중 이 사진에 '확실히' 보이는 메뉴 이름 (애매하면 null, 음식 사진이 아니면 null)
 - action: 동영상 구간이면 이 구간에서 실제로 일어나는 움직임·동작 한 문장 (예: '치즈를 길게 늘리는 장면', '카메라가 매장 안을 천천히 둘러봄', '소스를 붓는 장면'). 프레임에서 확실히 알 수 있는 것만, 사진이면 null
-- captionIdeas: 이 사진 위에 올리기 좋은 자막 후보 2개 (각 8~16자). 블로거가 말하듯 자연스러운 구어체(예: '소스가 꾸덕해요', '창가 자리 분위기 좋더라고요'), 명사로 끝나는 광고 카피 금지. 사진에 보이는 것 + 블로그에 있는 사실만 사용. 사진에 없는 메뉴·장소·맛 이야기 금지`,
+- captionIdeas: 이 사진 위에 올리기 좋은 자막 후보 2개 (각 8~16자). 블로거가 말하듯 자연스러운 구어체(예: '소스가 꾸덕해요', '창가 자리 분위기 좋더라고요'), 명사로 끝나는 광고 카피 금지. 사진에 보이는 것 + 블로그에 있는 사실만 사용. 사진에 없는 메뉴·장소·맛 이야기 금지${domainBlock(blog) ? `
+${PRODUCT_RULES}
+[제품 사진 분석 추가 규칙]
+- menuMatch: 제품·옵션 목록 중 이 사진에 '확실히' 보이는 것 (같은 제품이라도 색상·모델이 확실치 않으면 제품 이름만, 제품이 안 보이면 null)
+- visibleItems 예: '제품 본체', '충전 포트', '패키지 박스', '구성품', '발색·텍스처', '착용 모습', '사이즈 표', '손에 든 모습'
+- description: 사진 속 글자(제품명·모델명·용량·성분표)가 읽히면 그대로 적어 주세요. 사진 속 제품이 조사한 제품과 달라 보이면 '조사한 제품과 다른 제품으로 보임'이라고 꼭 적어 주세요.
+- appeal은 식욕 대신 제품이 얼마나 선명하고 예쁘게 보이는지(빛·배경·초점) 기준.
+- captionIdeas 예: '생각보다 엄청 가벼워요', '이 색 실물이 더 예뻐요', '포트가 양쪽에 있어요'` : ''}`,
     });
-    const { data } = await callJson({ purpose: 'image-analysis', system: TRUTH_RULES, schema: IMAGE_SCHEMA, content, effort: 'low' });
+    const { data } = await callJson({ purpose: 'image-analysis', system: systemFor(blog), schema: IMAGE_SCHEMA, content, effort: 'low' });
     return data.results;
   });
   return perBatch.flat();
 }
 
 // ---------------- 영상 기획 (콘셉트·후킹·스토리보드·자막) ----------------
+const VIDEO_STYLE_LIST = Object.values(VIDEO_STYLES).map((v) => `${v.id}(${v.label}: ${v.desc})`).join(' / ');
+const COVER_DESIGN_LIST = Object.entries(COVER_DESIGNS).map(([k, d]) => `${k}(${d.desc || d.label})`).join(' / ');
 const PLAN_SCHEMA = obj({
-  styleId: en(['emotional', 'trendy', 'premium', 'cute', 'cinematic', 'info', 'vlog']),
+  styleId: en(Object.keys(VIDEO_STYLES)),
   styleReason: S,
   concept: S,
   hooks: arr(obj({ text: S, reason: S, basis: S })),
@@ -492,7 +616,7 @@ const PLAN_SCHEMA = obj({
   endingLines: arr(S),
   musicCategories: arr(S),
   unusedReason: S,
-  cover: obj({ mediaId: S, title: S, sub: SN, design: en(['clean', 'box', 'bold', 'sticker', 'news', 'magazine', 'cinema', 'neon', 'diary', 'pastel', 'brush', 'retro', 'marker', 'minimal', 'polaroid', 'tag']), reason: S }),
+  cover: obj({ mediaId: S, title: S, sub: SN, design: en(Object.keys(COVER_DESIGNS)), reason: S }),
   outro: obj({ title: S, sub: SN, cta: SN }),
 });
 
@@ -517,7 +641,7 @@ export async function aiPlanVideo({ blog, media, settings, styleHint, learnedSty
   }));
   const targetSec = settings.duration;
   // 내레이션이 있으면 말이 다 들리게 장면을 천천히(장면당 약 2.6초 이상)
-  const sceneCount = Math.max(4, Math.min(16, Math.round(targetSec / (narration ? 2.8 : settings.style === 'trendy' ? 1.6 : 2.6))));
+  const sceneCount = Math.max(4, Math.min(16, Math.round(targetSec / (narration ? 2.8 : Math.max(1.3, VIDEO_STYLES[settings.style]?.avgScene || 2.6)))));
   // 사진 외부 전송 동의 시: 기획할 때 사진을 직접 보여줘서 장면마다 그 사진에 맞는 자막을 쓰게 한다
   const content = [];
   if (images?.length) {
@@ -539,7 +663,7 @@ ${JSON.stringify(blog, null, 1).slice(0, 12000)}
 ${JSON.stringify(mediaList)}
 
 [요청 조건]
-- 영상 스타일: ${styleHint === 'auto' ? 'AI 자동 추천 (블로그 카테고리와 사진 분위기로 결정)' : styleHint}
+- 영상 스타일: ${styleHint === 'auto' ? `AI 자동 추천 (블로그 카테고리와 사진 분위기로 결정) — 고를 수 있는 스타일: ${VIDEO_STYLE_LIST}` : styleHint}
 - 영상 분위기: ${settings.mood || '자동'}
 - 자막(장면 묶음) 수: 약 ${Math.max(3, Math.round(sceneCount * 0.75))}개. 각 자막 아래에 사진 1~3장 (같은 사진은 영상 전체에서 최대 1번만 사용)
 - 동영상은 AI가 내용이 바뀌는 곳마다 구간으로 나눠 두었어요(id에 '#'이 붙은 항목, segment에 몇 초 구간인지). 구간 하나가 장면 하나예요. 같은 동영상이라도 다른 구간은 따로 써도 되고, 동영상 구간의 자막·내레이션은 그 구간의 description·action(실제 움직임)과 꼭 맞아야 해요. 움직임이 좋은 구간(action이 있는 구간)은 시선을 끄니 후킹·하이라이트에 쓰기 좋아요.
@@ -577,7 +701,7 @@ ${CAPTION_VOICE}
    - mediaId: 목록에서 피드·프로필에서 가장 눈에 띄고 클릭하고 싶어지는 사진 (선명하고 색감이 좋고 주인공이 분명한 사진, 음식이라면 가장 맛있어 보이는 컷). 흐림·저화질 사진 금지.
    - title: 썸네일 제목 6~16자. 후킹 문구와 겹치지 않게, 블로그에서 확인된 특징·메뉴·상황만으로 궁금증을 주는 문구. 과장 표현 금지.
    - sub: 매장명·지역 등 짧은 보조 문구 (없으면 null).
-   - design: 영상 분위기·사진에 어울리는 것 하나 → clean(사진이 주인공, 하단 흰 글씨) / box(감성·고급, 명조 박스) / bold(트렌디, 노란 굵은 글씨) / sticker(스티커 팝, 이중 테두리·기울임) / news(빨간 띠 속보형, 정보·화제성) / magazine(매거진 프레임, 고급) / cinema(위아래 검은 띠, 분위기) / neon(어둡게+네온, 밤·바·라운지) / diary(크림 메모지 손글씨, 감성 카페) / pastel(동글 큰 글씨+핑크, 디저트·귀여움) / brush(붓글씨+하단 어둡게, 임팩트·한식) / retro(레트로 간판, 노포·분식) / marker(노랑 형광펜, 정보·가성비) / minimal(위쪽 얇은 글씨, 깔끔·여백) / polaroid(폴라로이드 테두리+손글씨, 여행·브이로그) / tag(핑크 라벨, 귀엽고 발랄). 사진이 어두우면 neon·cinema·brush, 밝고 화사하면 pastel·tag·marker가 잘 어울려요.
+   - design: 영상 분위기·사진에 어울리는 것 하나 → ${COVER_DESIGN_LIST}. 사진이 어두우면 neon·cinema·brush·spec, 밝고 화사하면 pastel·tag·marker·softcard, 제품 사진이면 unbox·spec·softcard·clean이 잘 어울려요.
    - reason: 이 사진·문구를 고른 이유 한 문장.
 16. outro: 영상 맨 끝 약 2초 마무리(엔딩) 화면 문구. 갑자기 끝나지 않고 여운이 남게.
    - title: 끝맺는 멘트 8~18자. 블로그의 총평·추천 대상·재방문 의사 등 실제 내용 기반 (예: '기념일 데이트로 추천해요'). 마지막 장면 자막과 다른 표현.
@@ -586,7 +710,7 @@ ${CAPTION_VOICE}
   content.push({ type: 'text', text: planText });
   const { data, cost } = await callJson({
     purpose: 'video-plan',
-    system: TRUTH_RULES,
+    system: systemFor(blog),
     schema: PLAN_SCHEMA,
     content,
   });
@@ -612,7 +736,7 @@ export async function aiRegenerateScene({ blog, scene, media, neighbors, instruc
   }
   const { data } = await callJson({
     purpose: 'scene-regenerate',
-    system: TRUTH_RULES,
+    system: systemFor(blog),
     schema: obj({ options: arr(obj({ captionLines: arr(S), highlight: arr(S), narration: SN, why: S })) }),
     effort: 'low',
     content: [...content, { type: 'text', text: `${imageFile ? '위 사진은 이 장면에 실제로 쓰이는 사진이에요. 자막은 반드시 이 사진에 보이는 것과 맞아야 해요. ' : ''}숏폼 영상의 한 장면 자막을 다시 써 주세요. 대안 3개.
@@ -635,7 +759,7 @@ ${NARRATION_VOICE}` }],
 export async function aiNarrationScript({ blog, items, toneSamples }) {
   const { data } = await callJson({
     purpose: 'narration-script',
-    system: TRUTH_RULES,
+    system: systemFor(blog),
     effort: 'medium', // 대본은 짧지만 '사람 말투'가 핵심이라 조금 더 생각하게
     schema: obj({ lines: arr(obj({ id: S, text: S })) }),
     content: `숏폼 영상에 들어갈 내레이션 대본을 써 주세요. 각 구간마다 한 문장씩.
@@ -686,7 +810,7 @@ export async function aiVerifyCaptions({ blog, items, toneSamples }) {
 - fixedHighlight: 고친 자막 속 강조 단어 0~1개
 ${toneBlock(toneSamples, blog)}
 ${CAPTION_VOICE}` });
-    const { data } = await callJson({ purpose: 'caption-check', system: TRUTH_RULES, schema: VERIFY_SCHEMA, content, effort: 'low' });
+    const { data } = await callJson({ purpose: 'caption-check', system: systemFor(blog), schema: VERIFY_SCHEMA, content, effort: 'low' });
     return data.results.map((r) => ({ ...r, fixedLines: (r.fixedLines || []).filter((l) => l && !containsBanned(l)).slice(0, 2) }));
   });
   return perBatch.flat();
@@ -702,7 +826,7 @@ const POST_SCHEMA = obj({
 export async function aiGeneratePosts({ blog, plan }) {
   const { data } = await callJson({
     purpose: 'posts',
-    system: TRUTH_RULES,
+    system: systemFor(blog),
     schema: POST_SCHEMA,
     effort: 'low',
     content: `완성된 숏폼 영상에 붙일 플랫폼별 게시글을 작성해 주세요.
@@ -715,7 +839,8 @@ export async function aiGeneratePosts({ blog, plan }) {
 - disclosure: 협찬(sponsored)이면 플랫폼 관례에 맞는 광고 표시 문구(예: "업체로부터 제품/서비스를 제공받아 작성했어요 #광고"), 직접 결제면 null, 판단 불가면 "협찬 여부 확인 필요".
 - naverclip: 제목(30자 이내), 설명(3~5문장), 장소 태그용 정보.
 - reels: 첫 문장 후킹, 자연스러운 방문 후기(3~5문장), 핵심 메뉴·특징, 위치, 저장 유도 문구(자연스럽게), 해시태그 8~15개.
-- shorts: 제목 후보 3개(40자 이내), 설명, 해시태그 3~6개, 검색 키워드 5~10개.`,
+- shorts: 제목 후보 3개(40자 이내), 설명, 해시태그 3~6개, 검색 키워드 5~10개.${domainBlock(blog) ? `
+- (제품 리뷰) '방문 후기'는 '사용 후기'로, 위치·장소 태그 칸은 null. 핵심 스펙·옵션·가격(자료에 있는 것만), 추천 대상 위주. 효능 보장·의학적 표현 금지.` : ''}`,
   });
   return { ...data, generatedBy: 'claude' };
 }

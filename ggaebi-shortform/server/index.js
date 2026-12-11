@@ -14,14 +14,14 @@ import { ffmpegStatus, FFMPEG } from './lib/ffmpeg.js';
 import {
   createProject, loadProject, saveProject, withProject, listProjects, deleteProject, projectDir, summary, addLog, STATUSES, dirSize,
 } from './lib/store.js';
-import { fetchNaverPost, fromPastedText, fromDocumentFile, fromPlaceResearch, BlogFetchError } from './lib/blog.js';
+import { fetchNaverPost, fromPastedText, fromDocumentFile, fromPlaceResearch, fromProductResearch, BlogFetchError } from './lib/blog.js';
 import { ingestFile, computeQualityFlags, categorySetFor, kindOf } from './lib/media.js';
 import { withUsageContext, usageSummary } from './lib/usage.js';
 import { prefetchBlog, scheduleMediaPrefetch, settlePrefetch } from './lib/prefetch.js';
 import { pushPublicKey, subscribePush, unsubscribePush, notifyProject } from './lib/push.js';
 import { analyzeBlogStep, analyzeMediaStep, planStep, renderStep, postsStep, verifyCaptionsStep, toneSamples, ensureNarrationAudio, buildNarrationScript, chooseMusicForProject, sceneFrameFile } from './lib/pipeline.js';
 import { runJob, getJob, cancelJob, jobsForProject, updateJob, onJobEnd } from './lib/jobs.js';
-import { aiAvailable, aiOcrScreenshots, aiResearchPlace, placeSourceNote, aiRegenerateScene, estimateCost, recentUsage, MODEL_PRICES } from './lib/ai.js';
+import { aiAvailable, aiOcrScreenshots, aiResearchPlace, aiResearchProduct, placeSourceNote, aiRegenerateScene, estimateCost, recentUsage, MODEL_PRICES } from './lib/ai.js';
 import {
   ensureBuiltinLibrary, libraryStatus, allTracks, getTrack, addUserTrack, updateUserTrack, deleteUserTrack, deleteGeneratedTrack, listSfx, recommendTracks,
 } from './lib/music/library.js';
@@ -501,17 +501,47 @@ app.post('/api/projects/:id/blog/place', wrap(async (req, res) => {
   res.json(job);
 }));
 
+// 제품 이름(+모델·옵션)만으로: Claude가 웹 검색으로 제품 정보를 찾아 본문처럼 정리
+app.post('/api/projects/:id/blog/product', wrap(async (req, res) => {
+  const name = String(req.body?.name || '').trim().slice(0, 100);
+  const detail = String(req.body?.detail || '').trim().slice(0, 160);
+  const notes = String(req.body?.notes || '').trim().slice(0, 2000);
+  if (name.length < 2) throw Object.assign(new Error('제품 이름을 넣어 주세요.'), { status: 400 });
+  if (!aiAvailable()) throw Object.assign(new Error('제품 정보를 인터넷에서 찾으려면 Claude API 키가 필요해요. ⚙️ 환경 설정에서 키를 넣어 주세요.'), { code: 'NO_KEY', status: 400 });
+  loadProject(req.params.id);
+  const job = runJob('research', req.params.id, '제품 정보 찾기', async (job) => {
+    updateJob(job, 0.05, `인터넷에서 '${name}' 찾는 중`);
+    const started = Date.now();
+    const tick = setInterval(() => updateJob(job, Math.min(0.85, 0.05 + (Date.now() - started) / 85000), null), 1500);
+    let research;
+    try {
+      research = await aiResearchProduct({ name, detail, notes, onProgress: (round) => round && updateJob(job, null, '찾은 내용을 더 확인하는 중') });
+    } finally {
+      clearInterval(tick);
+    }
+    updateJob(job, 0.92, '찾은 내용 정리하는 중');
+    const raw = fromProductResearch({ name, detail, notes, research, voiceMode: req.body?.voiceMode });
+    await withProject(req.params.id, (p) => {
+      setBlogRaw(p, raw, { type: 'product', name, detail: detail || null, at: new Date().toISOString() });
+      p.title = raw.title;
+      addLog(p, `제품 정보 인터넷 조사 완료: ${raw.title} (출처 ${research.sources.length}곳, 확신도 ${research.found.confidence}, 예상 비용 $${research.cost})`);
+    });
+    return { found: research.found, sources: research.sources.length };
+  });
+  res.json(job);
+}));
+
 // 가게 이름으로 찾은 정보의 자막·내레이션 말투: first(내가 직접 다녀온 말투) / relay(후기 전하는 말투)
 app.put('/api/projects/:id/place-voice', wrap(async (req, res) => {
   const mode = req.body?.voiceMode === 'relay' ? 'relay' : 'first';
   const p = await withProject(req.params.id, (p) => {
-    if (p.blogRaw?.kind !== 'place') throw Object.assign(new Error('가게 이름으로 찾은 정보에서만 바꿀 수 있어요.'), { status: 400 });
+    if (p.blogRaw?.kind !== 'place' && p.blogRaw?.kind !== 'product') throw Object.assign(new Error('이름으로 찾은 정보에서만 바꿀 수 있어요.'), { status: 400 });
     p.blogRaw.voiceMode = mode;
     if (p.blog?.sourceKind === 'web') {
       p.blog.voiceMode = mode;
-      p.blog.sourceNote = placeSourceNote(mode);
+      p.blog.sourceNote = placeSourceNote(mode, p.blogRaw.kind);
     }
-    addLog(p, `자막·내레이션 말투: ${mode === 'relay' ? '후기 전하는 말투' : '내가 직접 다녀온 말투'}`);
+    addLog(p, `자막·내레이션 말투: ${mode === 'relay' ? '후기 전하는 말투' : '내가 직접 경험한 말투'}`);
   });
   res.json(p);
 }));

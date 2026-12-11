@@ -33,7 +33,7 @@ export async function analyzeBlogStep(p) {
     p.blog = ruleAnalyzeBlog(p.blogRaw);
     addLog(p, '규칙 기반 블로그 분석 (Claude API 미연결)');
   }
-  if (p.blogRaw.kind === 'place' && p.blog.sourceKind !== 'web') p.blog = withWebSource(p.blog, p.blogRaw);
+  if ((p.blogRaw.kind === 'place' || p.blogRaw.kind === 'product') && p.blog.sourceKind !== 'web') p.blog = withWebSource(p.blog, p.blogRaw);
   if (!p.title) p.title = p.blog.placeName || p.blog.title || p.blogRaw.title || '';
   p.steps.blog = { done: true, by: p.blog.analyzedBy, at: new Date().toISOString() };
 }
@@ -407,7 +407,7 @@ export async function chooseMusicForProject(p, plan, { forceNew = false } = {}) 
 /** 블로그 원문에서 블로거 말투가 드러나는 문장 몇 개 (자막을 사람 말투로 쓰게 하는 참고용) */
 export function toneSamples(raw) {
   // 인터넷에서 찾은 가게 정보는 블로거 말투가 아니니, 사용자가 직접 쓴 메모에서만 말투를 따옴
-  const src = raw?.kind === 'place' ? raw.userNotes : raw?.text;
+  const src = raw?.kind === 'place' || raw?.kind === 'product' ? raw.userNotes : raw?.text;
   const sents = String(src || '').split(/(?<=[.!?~ㅎㅋ])\s+|\n+/).map((x) => x.trim())
     .filter((x) => x.length >= 8 && x.length <= 45 && /[요다죠네음함ㅎㅋ!~]$|[요다죠네]\W*$/.test(x) && !/^\[/.test(x));
   if (sents.length <= 8) return sents;

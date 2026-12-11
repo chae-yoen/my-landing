@@ -455,7 +455,7 @@ function buildTimelineCore(project, plan, opts = {}) {
       label: (ps.label || `장면${i + 1}`).replace(/[\\/:*?"<>|\s]/g, '').slice(0, 12) || `장면${i + 1}`,
       purpose: ps.purpose || '',
       duration: durs[i],
-      motion: { type: motion, intensity: styleId === 'premium' || styleId === 'cinematic' ? 0.8 : 1 },
+      motion: { type: motion, intensity: ['premium', 'cinematic', 'calm', 'editorial'].includes(styleId) ? 0.8 : 1 },
       fit,
       focus,
       // 동영상: AI가 고른 구간의 가장 선명한 순간이 장면 가운데 오게 (구간 정보가 없으면 앞 15% 지점)
@@ -536,9 +536,9 @@ function buildTimelineCore(project, plan, opts = {}) {
   const sfx = [];
   if (project.settings.sfxEnabled !== false) {
     let tt = 0;
-    const budget = Math.max(1, Math.round(scenes.length * st.sfxRate));
+    const budget = st.sfxRate > 0 ? Math.max(1, Math.round(scenes.length * st.sfxRate)) : 0; // 잔잔한 스타일은 효과음 없이
     scenes.forEach((s, i) => {
-      if (s.sfxHint && s.sfxHint !== 'none' && sfx.length < budget + 1) {
+      if (budget && s.sfxHint && s.sfxHint !== 'none' && sfx.length < budget + 1) {
         sfx.push({ id: uid('fx'), type: s.sfxHint, time: +Math.max(0, tt - (s.sfxHint === 'whoosh' ? 0.25 : 0)).toFixed(3), volume: 0.45 });
       }
       tt += s.duration;
@@ -776,5 +776,5 @@ export function fitTimelineToNarration(tl, project = null) {
 
 /** 동영상 장면 속도: 시네마틱·프리미엄은 구간이 넉넉하면 0.5배 슬로모션 */
 function videoSpeed(m, dur, styleId) {
-  return m.kind === 'video' && (styleId === 'cinematic' || styleId === 'premium') && (m.duration || 0) >= dur * 2 ? 0.5 : 1;
+  return m.kind === 'video' && ['cinematic', 'premium', 'calm'].includes(styleId) && (m.duration || 0) >= dur * 2 ? 0.5 : 1;
 }
