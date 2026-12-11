@@ -73,8 +73,8 @@ class DemoNaver:
         if host in ("m.blog.naver.com", "blog.naver.com"):
             if path.startswith("CommentList.naver"):
                 return self._comment_page(q.get("blogId", ""), q.get("logNo", ""))
-            if path.startswith("api/blogs/"):
-                return 404, "application/json", "{}"
+            if path.startswith("api/blogs/") and len(parts) >= 3:
+                return self._post_list(parts[2])
             if path.startswith("PostView"):
                 return self._post_page(q.get("blogId", ""), q.get("logNo", ""))
             if len(parts) >= 2 and parts[1].isdigit():
@@ -107,6 +107,12 @@ class DemoNaver:
         )
         xml = f"<?xml version='1.0' encoding='UTF-8'?><rss version='2.0'><channel><title>{bid}</title>{items}</channel></rss>"
         return 200, "text/xml; charset=utf-8", xml
+
+    def _post_list(self, bid):
+        items = [{"logNo": p["logNo"], "titleWithInspectMessage": p["title"],
+                  "commentCnt": p.get("comment_count", 12), "categoryName": p.get("category", "")}
+                 for p in data.POSTS.get(bid, [])]
+        return 200, "application/json", json.dumps({"isSuccess": True, "result": {"items": items}}, ensure_ascii=False)
 
     def _home(self, bid):
         if bid not in data.POSTS and bid != data.MY_ID:

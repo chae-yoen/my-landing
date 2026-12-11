@@ -251,3 +251,92 @@ def test_fill_survives_closed_sheet_and_late_reset(env):
     ok = b._fill_comment(page, text)
     assert ok and text[:10] in page.inner_text("#naverComment__write_textarea")
     page.close()
+
+
+def test_user_posts_while_filling_is_not_refilled(env):
+    """써 넣는 도중에 사용자가 [등록]을 눌러도, 등록된 댓글을 다시 써 넣지 않고 바로 완료 처리해야 한다."""
+    eng, db, store = env
+    rid = db.list_runs()[0]["id"]
+    v = _by_blog(db, rid)["cafe_hopper"]
+    text = "빵 사진만 봐도 고소한 냄새가 나는 것 같아요ㅎㅎ 주말에 꼭 가봐야겠어용"
+    db.update_visit(v.id, status="review", comment_text=None)
+    eng._watch = None
+    eng._preload = None
+    eng._job_preload(v.id)
+    page = eng._preload["page"]
+    page.wait_for_selector("#naverComment__write_textarea")
+    # 글이 들어가자마자(0.2초 뒤) 사람이 [등록]을 누르는 상황 흉내
+    page.evaluate("""() => { const e = document.querySelector('#naverComment__write_textarea'); let once = true;
+        e.addEventListener('input', () => { if (once) { once = false;
+            setTimeout(() => document.getElementById('demoUpload').click(), 200); } }); }""")
+    db.update_visit(v.id, status="approved", comment_text=text, approved_at=now())
+    t0 = time.time()
+    eng._job_draft(v.id)
+    for _ in range(10):
+        if eng._watch is None:
+            break
+        eng._watch["last"] = 0
+        eng._poll_draft()
+        time.sleep(0.2)
+    done = db.get_visit(v.id)
+    assert done.status == "done", done.status
+    assert time.time() - t0 < 6
+    assert page.is_closed()
+    # 등록된 댓글은 딱 한 번만
+    mine = [c for c in eng.browser.demo_server.created_comments.get((v.blog_id, v.target_log_no), [])
+            if c["contents"].startswith(text[:10])]
+    assert len(mine) == 1
+
+
+def test_draft_locks_submit_during_interval_and_preloads_next(env):
+    """스팸 방지 간격이 남았으면 바로 써 두되 [등록]을 잠가 두고, 다음 이웃 댓글 창은 뒤에서 미리 연다."""
+    eng, db, store = env
+    rid = db.list_runs()[0]["id"]
+    vs = _by_blog(db, rid)
+    v, nxt = vs["forest_walk"], vs["food_lover"]
+    db.update_visit(nxt.id, status="review")
+    db.update_visit(v.id, status="approved", comment_text="전나무 숲길 사진 보니까 마음이 차분해지네요 ㅎㅎ", approved_at=now())
+    eng._watch = None
+    eng._job_draft(v.id, 3, nxt.id)
+    page = eng._watch["page"]
+    assert "forest_walk" not in (eng._preload or {}).get("page").url  # 다음 이웃 탭
+    assert eng._preload["visit_id"] == nxt.id
+    st = page.evaluate("() => [getComputedStyle(document.getElementById('demoUpload')).pointerEvents,"
+                       " (document.getElementById('kkaebi-hold') || {}).textContent || '']")
+    assert st[0] == "none" and "초" in st[1]
+    page.wait_for_timeout(3600)
+    st = page.evaluate("() => [getComputedStyle(document.getElementById('demoUpload')).pointerEvents,"
+                       " !!document.getElementById('kkaebi-hold')]")
+    assert st == ["auto", False]
+    db.update_visit(v.id, status="review", comment_text=None)
+    eng._watch = None
+    page.close()
+
+
+def test_skips_neighbor_when_latest_post_has_few_comments(env):
+    from kkaebi.demo import data
+    from kkaebi.naver.errors import SkipVisit
+    from kkaebi.naver.posts import PostReader
+
+    eng, db, store = env
+    reader = PostReader(eng._ensure_browser())
+    post = data.POSTS["cafe_hopper"][0]
+    old = post.get("comment_count")
+    try:
+        post["comment_count"] = 3
+        with pytest.raises(SkipVisit) as e:
+            reader.latest_ref("cafe_hopper")
+        assert "3개" in str(e.value) and "10개" in str(e.value)
+        post["comment_count"] = 10
+        assert reader.latest_ref("cafe_hopper").log_no == post["logNo"]
+        store.update(min_post_comments=0)
+        eng._ensure_browser()  # 바뀐 설정 반영
+        post["comment_count"] = 0
+        assert reader.latest_ref("cafe_hopper").log_no == post["logNo"]
+    finally:
+        store.update(min_post_comments=10)
+        eng._ensure_browser()
+        if old is None:
+            post.pop("comment_count", None)
+        else:
+            post["comment_count"] = old

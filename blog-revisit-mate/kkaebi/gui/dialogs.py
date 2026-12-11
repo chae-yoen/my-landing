@@ -143,6 +143,8 @@ class SettingsDialog(QDialog):
         self.max_pages = spin(s.max_comment_pages, 1, 50, " 회")
         self.post_age = spin(s.max_post_age_days, 0, 365, " 일")
         self.post_age.setSpecialValueText("제한 없음")
+        self.min_cmt = spin(s.min_post_comments, 0, 500, " 개")
+        self.min_cmt.setSpecialValueText("확인 안 함")
         f3.addRow("블로그 사이 대기 (최소)", self.min_delay)
         f3.addRow("블로그 사이 대기 (최대)", self.max_delay)
         f3.addRow("페이지 이동 최소 간격", self.nav_gap)
@@ -152,13 +154,15 @@ class SettingsDialog(QDialog):
         f3.addRow("연속 오류 시 자동 일시정지", self.max_err)
         f3.addRow("댓글 더보기 최대 확인 횟수", self.max_pages)
         f3.addRow("최신 글이 이보다 오래되면 제외", self.post_age)
+        f3.addRow("최신 글 댓글이 이보다 적으면 제외", self.min_cmt)
         self.auto_fill = QCheckBox("답방을 끝내면 다음 '검토 대기' 이웃 댓글 칸에 후보 1을 바로 써 두기")
         self.auto_fill.setChecked(s.auto_fill_next)
         f3.addRow("다음 이웃 자동으로 써 두기", self.auto_fill)
         f3.addRow("", _muted(
             "네이버 보안 확인(자동입력 방지 등)이나 접근 제한이 감지되면 프로그램은 즉시 멈추고, 절대 우회하지 않아요.\n"
             "댓글은 입력칸에 미리 써 두기까지만 하고, [등록]은 사용자가 직접 눌러야 올라가요(자동 등록 없음).\n"
-            "글이 하나도 없거나 최신 글이 위 기간보다 오래된 이웃은 답방 대상에서 자동으로 빠져요."
+            "글이 하나도 없거나, 최신 글이 위 기간보다 오래됐거나, 최신 글 댓글 수가 기준보다 적은 이웃은\n"
+            "답방 대상에서 자동으로 빠져요('건너뜀'으로 표시)."
         ))
         self.channel = QComboBox()
         for v, lb in (("auto", "자동 (Edge → Chrome 순서)"), ("msedge", "Microsoft Edge"), ("chrome", "Google Chrome"), ("chromium", "내장 Chromium")):
@@ -291,6 +295,7 @@ class SettingsDialog(QDialog):
             max_consecutive_errors=self.max_err.value(),
             max_comment_pages=self.max_pages.value(),
             max_post_age_days=self.post_age.value(),
+            min_post_comments=self.min_cmt.value(),
             auto_fill_next=self.auto_fill.isChecked(),
             browser_channel=self.channel.currentData(),
             usd_krw=self.krw.value(),

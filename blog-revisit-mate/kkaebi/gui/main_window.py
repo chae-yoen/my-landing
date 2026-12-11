@@ -903,14 +903,11 @@ class MainWindow(QMainWindow):
         self.db.update_visit(v.id, status="approved", comment_text=text, approved_at=now())
         QGuiApplication.clipboard().setText(text)
         who = f"다음 이웃 {v.nickname}님 댓글(지금 고른 후보)을 자동으로" if auto else f"{v.nickname}님 댓글을 승인했어요. 브라우저 댓글 칸에"
-        if wait_sec:
-            vid = v.id
-            QTimer.singleShot(wait_sec * 1000, lambda: self.engine.submit("draft", vid))
-            self._append_log(f"{who} 써 둘게요. 스팸으로 보이지 않게 {wait_sec}초 뒤에 써요.")
-        else:
-            self.engine.submit("draft", v.id)
-            self._append_log(f"{who} 미리 써 둘게요(복사도 해 뒀어요)."
-                             + (" 다른 후보로 바꾸려면 [↩ 승인 취소]를 눌러 주세요." if auto else ""))
+        # 바로 써 두고, 스팸 방지 간격이 남았으면 그 시간 동안만 브라우저의 [등록] 버튼을 잠가 둔다
+        self.engine.submit("draft", v.id, wait_sec, None if self.remote_active() else self._next_review_id(v.id))
+        self._append_log(f"{who} 바로 써 둘게요(복사도 해 뒀어요)."
+                         + (f" 스팸 방지로 {wait_sec}초 동안은 [등록]이 잠겨 있어요." if wait_sec else "")
+                         + (" 다른 후보로 바꾸려면 [↩ 승인 취소]를 눌러 주세요." if auto else ""))
         self._shown_sig = None
         self._refresh_run()
         if not self._guide_shown and not auto:
@@ -978,6 +975,15 @@ class MainWindow(QMainWindow):
             self.db.update_visit(v.id, status="done", completed_at=now(), verify_method="user", target_body=None)
             self._append_log(f"✅ {v.nickname}님 답방 완료(직접 확인)로 기록했어요.")
             self._select_next_review()
+
+    def _next_review_id(self, after_id: int) -> int | None:
+        """이 이웃을 끝낸 뒤 _select_next_review 가 고를 '검토 대기' 이웃(목록 위에서부터)."""
+        for i in range(self.table.rowCount()):
+            vid = self.table.item(i, 0).data(Qt.UserRole)
+            v = next((x for x in self.visits if x.id == vid), None)
+            if v and v.id != after_id and v.status == "review" and v.target_log_no:
+                return v.id
+        return None
 
     def _select_next_review(self):
         self._refresh_run()

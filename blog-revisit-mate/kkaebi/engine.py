@@ -342,15 +342,17 @@ class Engine(QThread):
             self._poll_draft(allow_reread=not light)
 
     # ---------------- 댓글 미리 써 두기 + 등록 감지 ----------------
-    def _job_draft(self, visit_id: int):
+    def _job_draft(self, visit_id: int, hold: int = 0, next_id: int | None = None):
         """승인한 댓글을 이웃 글 댓글 입력칸에 미리 써 두고, 사용자가 [등록]을 누르는지 지켜본다.
 
         프로그램은 [등록] 버튼을 누르지 않는다. 사용자가 직접 누르면 자동으로 확인해 완료 처리한다.
+        hold: 스팸 방지 간격이 남은 초(그동안 [등록] 버튼을 잠가 둠)
+        next_id: 써 둔 뒤 뒤에서 미리 열어 둘 다음 '검토 대기' 이웃
         """
         v = self.db.get_visit(visit_id)
         if v is None or v.status != "approved" or not v.target_log_no:
             return
-        self.sig.busy.emit("댓글 창을 여는 중…")
+        self.sig.busy.emit("댓글 칸에 써 두는 중…")
         b = self._ensure_browser()
         self._stop_watch()
         self._bg.pop(visit_id, None)
@@ -363,12 +365,8 @@ class Engine(QThread):
         elif self._preload and self._preload["visit_id"] == visit_id and not self._preload["page"].is_closed():
             pre = self._preload["page"]
             self._preload = None
-        else:
-            self._drop_preload()
-        page, filled = b.open_comment_draft(
-            urls.comment_list_url(v.blog_id, v.target_log_no), v.comment_text or "", page=pre)
-        w = {"visit_id": visit_id, "page": page, "created": False, "last": time.time(),
-             "started": time.time(), "checks": 0, "closed": False, "create_resps": []}
+        url = urls.comment_list_url(v.blog_id, v.target_log_no)
+        page = b.comment_page(url, page=pre)
 
         if pre is not None and pre is old:
             # 같은 탭을 다시 쓰는 경우 이전 감시자는 그대로 두면 두 번 등록될 수 있어 정리
@@ -379,6 +377,9 @@ class Engine(QThread):
                         page.remove_listener(ev, fn)
                 except Exception:
                     pass
+
+        w = {"visit_id": visit_id, "page": page, "created": False, "last": time.time(),
+             "started": time.time(), "checks": 0, "closed": False, "create_resps": [], "listed_hits": 0}
 
         def on_response(resp):
             try:
@@ -392,16 +393,63 @@ class Engine(QThread):
         def on_close(_p=None):
             w["closed"] = True
 
+        # 써 넣기 '전에' 먼저 지켜보기 시작한다: 써 넣는 도중에 사용자가 [등록]을 눌러도 놓치지 않게
         page.on("response", on_response)
         page.on("close", on_close)
         self._draft_listeners[visit_id] = (on_response, on_close)
         self._watch = w
         self._draft_pages[visit_id] = page
+        text = v.comment_text or ""
+
+        def user_posted() -> bool:
+            if w["created"] or w["closed"]:
+                return True
+            try:
+                r = page.evaluate(self._LISTED_JS, text)
+                return bool(r and r.get("listed") and r.get("empty"))
+            except Exception:
+                return False
+
+        try:
+            filled = b.fill_draft(page, url, text, stop=user_posted, hold_sec=hold)
+        finally:
+            self.sig.busy.emit("")
+        if w["created"] or w["closed"]:
+            self.sig.draft_opened.emit(visit_id, True)
+            return  # 이미 등록했거나 탭을 닫음 → 지켜보기가 알아서 처리
+        if next_id:
+            self._preload_behind(next_id, keep=page)
         if filled:
-            self._log(f"{v.nickname}님 글 댓글 칸에 미리 써 뒀어요. 내용 확인 후 브라우저에서 빨간 테두리 [등록]만 눌러 주세요!")
+            self._log(f"{v.nickname}님 글 댓글 칸에 써 뒀어요. 빨간 테두리 [등록]만 눌러 주세요!"
+                      + (f" (스팸 방지로 {hold}초 동안은 [등록]이 잠겨 있어요)" if hold else ""))
         else:
             self._log(f"{v.nickname}님 글 댓글 창을 열었어요. 댓글이 복사돼 있으니 붙여넣기(Ctrl+V) 후 [등록]을 눌러 주세요.")
         self.sig.draft_opened.emit(visit_id, filled)
+
+    def _preload_behind(self, visit_id: int, keep):
+        """지금 댓글을 쓰는 동안 다음 '검토 대기' 이웃 댓글 창을 뒤에서 미리 열어 둔다 → 넘어갈 때 바로 써짐."""
+        try:
+            v = self.db.get_visit(visit_id)
+            if v is None or v.status != "review" or not v.target_log_no or visit_id in self._draft_pages:
+                return
+            if self._preload and self._preload["visit_id"] == visit_id and not self._preload["page"].is_closed():
+                return
+            run = self.db.get_run(v.run_id)
+            if run is None or run["is_test"] == MODE_TEST:
+                return
+            self._drop_preload()
+            page = self.browser.preload_page(urls.comment_list_url(v.blog_id, v.target_log_no), front=False, keep=keep)
+            self._preload = {"visit_id": visit_id, "page": page, "t": time.time()}
+            keep.evaluate(self._REFOCUS_JS)
+        except Exception as e:
+            if _is_closed_error(e) and (keep is None or keep.is_closed()):
+                return
+            log.warning("preload behind failed: %s", e)
+
+    _REFOCUS_JS = """() => { const e = document.querySelector('#naverComment__write_textarea, .u_cbox_text');
+        if (!e) return; e.focus();
+        if (e.value === undefined) { const r = document.createRange(); r.selectNodeContents(e); r.collapse(false);
+            const s = window.getSelection(); s.removeAllRanges(); s.addRange(r); } }"""
 
     def _mark_done(self, v, text: str | None, how: str):
         self.db.update_visit(
@@ -638,7 +686,10 @@ class Engine(QThread):
             try:
                 # 이 호출이 브라우저 이벤트(등록 응답)도 함께 처리해 준다
                 r = w["page"].evaluate(self._LISTED_JS, v.comment_text or "")
-                listed = bool(r and r.get("listed") and r.get("empty"))
+                hit = bool(r and r.get("listed"))
+                w["listed_hits"] = w["listed_hits"] + 1 if hit else 0
+                # 목록에 내 댓글이 보이고 입력칸이 비었으면 바로, 입력칸에 글이 남아 있어도 계속 보이면 완료
+                listed = hit and (r.get("empty") or w["created"] or w["listed_hits"] >= 2)
             except Exception:
                 listed = False
         # 1) 네이버 서버가 '댓글 등록 성공'이라고 응답했으면 그걸로 바로 확인(가장 빠름)

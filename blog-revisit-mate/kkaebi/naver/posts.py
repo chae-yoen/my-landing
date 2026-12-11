@@ -24,6 +24,7 @@ class PostRef:
     title: str = ""
     category: str = ""
     published: datetime | None = None  # 알 수 있을 때만 (RSS pubDate 등)
+    comments: int | None = None  # 이 글의 댓글 수 (글 목록 응답에서 알 수 있을 때만)
 
 
 def _parse_date(v) -> datetime | None:
@@ -84,6 +85,13 @@ def parse_rss(xml_text: str, blog_id: str) -> list[PostRef]:
     return out
 
 
+def _to_int(v) -> int | None:
+    try:
+        return int(v) if v is not None and str(v).strip() != "" else None
+    except (TypeError, ValueError):
+        return None
+
+
 def parse_post_list_json(data, blog_id: str) -> list[PostRef]:
     out = []
 
@@ -96,6 +104,7 @@ def parse_post_list_json(data, blog_id: str) -> list[PostRef]:
                     out.append(PostRef(
                         blog_id, str(ln), re.sub(r"<[^>]+>", "", str(title)).strip(), str(o.get("categoryName") or ""),
                         _parse_date(o.get("addDate") or o.get("addDateTime")),
+                        _to_int(o.get("commentCnt")),
                     ))
                 return
             for v in o.values():
@@ -186,7 +195,7 @@ class PostReader:
                 raise  # 창이 닫힌 것: '글 없음'으로 잘못 건너뛰지 않도록 그대로 올려 보냄
         # 2) 모바일 글 목록 JSON
         try:
-            resp = self.b.goto(urls.post_list_api_url(blog_id), settle=False)
+            resp = self.b.goto(urls.post_list_api_url(blog_id), settle=False, referer=urls.mobile_home_url(blog_id))
             if resp is not None and resp.status == 200:
                 refs = parse_post_list_json(resp.json(), blog_id)
                 if refs:
@@ -267,5 +276,33 @@ class PostReader:
                     f"최근 {max_age}일 동안 새 글이 없어서 답방 대상에서 제외했어요"
                     f"(마지막 글: {ref.published.astimezone().strftime('%Y-%m-%d')})"
                 )
+            self._check_comment_count(blog_id, ref)
             return ref
         raise SkipVisit("최근 글이 모두 공지사항이에요")
+
+    def comment_counts(self, blog_id: str) -> dict[str, int]:
+        """모바일 블로그 글 목록(공개 정보)에서 최근 글들의 댓글 수를 읽는다. 못 읽으면 빈 dict."""
+        try:
+            resp = self.b.goto(urls.post_list_api_url(blog_id), settle=False, referer=urls.mobile_home_url(blog_id))
+            if resp is None or resp.status != 200:
+                return {}
+            return {r.log_no: r.comments for r in parse_post_list_json(resp.json(), blog_id) if r.comments is not None}
+        except BlockedByNaver:
+            raise
+        except Exception as e:
+            if is_closed_error(e):
+                raise
+            return {}
+
+    def _check_comment_count(self, blog_id: str, ref: PostRef):
+        """최신 글 댓글 수가 기준보다 적으면 답방 대상에서 뺀다(설정 0 = 확인 안 함)."""
+        need = int(getattr(self.b.settings, "min_post_comments", 0) or 0)
+        if need <= 0:
+            return
+        n = ref.comments
+        if n is None:
+            n = self.comment_counts(blog_id).get(ref.log_no)
+        if n is None:
+            return  # 댓글 수를 알 수 없으면 건너뛰지 않음(잘못 빼지 않게)
+        if n < need:
+            raise SkipVisit(f"최신 글 댓글이 {n}개뿐이라(기준 {need}개 이상) 건너뛰었어요")

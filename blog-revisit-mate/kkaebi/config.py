@@ -100,6 +100,7 @@ class Settings:
     max_comment_pages: int = 15  # 댓글 '더보기'/페이지 최대 확인 횟수
     settings_rev: int = 2  # 설정 형식 버전(기본값 변경 시 이전 기본값을 옮겨 주기 위함)
     max_post_age_days: int = 30  # 최신 글이 이보다 오래됐으면 답방 대상에서 제외 (0 = 제한 없음)
+    min_post_comments: int = 10  # 이웃 최신 글 댓글 수가 이보다 적으면 자동으로 건너뜀 (0 = 확인 안 함)
     auto_fill_next: bool = True  # 답방 완료 후 다음 '검토 대기' 이웃 댓글 창을 열면서 후보 1을 바로 써 두기
 
     # --- 휴대폰 리모컨 ---

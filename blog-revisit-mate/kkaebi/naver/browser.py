@@ -35,6 +35,31 @@ h1{color:#03C75A;font-size:24px;margin:0 0 16px}p{font-size:16px;line-height:1.7
 </div></body></html>"""
 
 
+_MARK_SUBMIT_JS = """([sels, hold]) => {
+  let b = null;
+  for (const s of sels) { b = document.querySelector(s); if (b) break; }
+  if (!b) return;
+  b.scrollIntoView({block: 'center'});
+  b.style.outline = '4px solid #ff4d4f'; b.style.outlineOffset = '2px';
+  const old = document.getElementById('kkaebi-hold'); if (old) old.remove();
+  if (!(hold > 0)) return;
+  const tag = document.createElement('div');
+  tag.id = 'kkaebi-hold';
+  tag.style.cssText = 'position:fixed;left:50%;bottom:28px;transform:translateX(-50%);background:#03c75a;color:#fff;'
+    + 'padding:10px 18px;border-radius:22px;font:bold 15px sans-serif;z-index:2147483647;box-shadow:0 3px 12px rgba(0,0,0,.25)';
+  document.body.appendChild(tag);
+  const pe = b.style.pointerEvents, op = b.style.opacity;
+  b.style.pointerEvents = 'none'; b.style.opacity = '0.45';
+  let n = hold;
+  const tick = () => {
+    if (n <= 0) { b.style.pointerEvents = pe; b.style.opacity = op; tag.remove(); return; }
+    tag.textContent = '⏳ 스팸 방지: ' + n + '초 뒤에 [등록]을 누를 수 있어요';
+    n -= 1; setTimeout(tick, 1000);
+  };
+  tick();
+}"""
+
+
 def _norm(s: str) -> str:
     return re.sub(r"\s+", "", s or "")
 
@@ -64,6 +89,7 @@ class NaverBrowser:
         self._last_nav = 0.0
         self.channel_used = ""
         self.demo_server = None
+        self._cdp_keep = {}
 
     # ------------------------------------------------------------------
     def _channels(self) -> list[str]:
@@ -214,11 +240,12 @@ class NaverBrowser:
             time.sleep(wait)
         self._last_nav = time.time()
 
-    def goto(self, url: str, page=None, settle: bool = True):
+    def goto(self, url: str, page=None, settle: bool = True, referer: str | None = None):
         """자동 페이지 이동(속도 제한 + 차단 감지 포함)."""
         page = page or self.page
         self._respect_gap()
-        resp = page.goto(url, wait_until="domcontentloaded", timeout=30000)
+        kw = {"referer": referer} if referer else {}
+        resp = page.goto(url, wait_until="domcontentloaded", timeout=30000, **kw)
         status = resp.status if resp else 0
         if status == 429:
             raise BlockedByNaver("네이버가 요청이 너무 많다고 응답했어요(429). 한참 쉬었다가 다시 시도해 주세요.")
@@ -319,21 +346,49 @@ class NaverBrowser:
         p.bring_to_front()
         return p
 
-    def preload_page(self, url: str, front: bool = True):
-        """다음에 답방할 이웃의 댓글 창을 미리 열어 둔다(입력은 하지 않음).
+    # 댓글 창 탭에서는 글 본문 사진·영상은 받지 않는다(댓글 칸만 필요 → 훨씬 빨리 뜨고 덜 버벅임).
+    # 프로필 사진·스티커·댓글 칸은 그대로 보인다. 브라우저 안에서 바로 막아서 지연이 없다.
+    _HEAVY_URLS = [
+        "*://postfiles.pstatic.net/*", "*://blogfiles.pstatic.net/*", "*://mblogthumb-phinf.pstatic.net/*",
+        "*://blogthumb.pstatic.net/*", "*://mblogvideo-phinf.pstatic.net/*",
+        "*.mp4*", "*.m3u8*",
+    ]
 
-        front=True 면 이 탭을 맨 앞에 보여 준다(사용자가 바로 볼 수 있게).
-        """
-        if not self.alive:
-            self.start()
+    def _light_comment_tab(self, p):
+        if self.demo:
+            return
+        try:
+            cdp = self.ctx.new_cdp_session(p)
+            cdp.send("Network.enable")
+            cdp.send("Network.setBlockedURLs", {"urls": self._HEAVY_URLS})
+            self._cdp_keep[id(p)] = cdp
+            p.on("close", lambda _p=None, k=id(p): self._cdp_keep.pop(k, None))
+        except Exception:
+            pass
+
+    def _new_comment_tab(self, url: str):
         p = self.ctx.new_page()
+        self._light_comment_tab(p)
         try:
             p.goto(url, wait_until="commit", timeout=15000)
         except Exception:
             pass
+        return p
+
+    def preload_page(self, url: str, front: bool = True, keep=None):
+        """다음에 답방할 이웃의 댓글 창을 미리 열어 둔다(입력은 하지 않음).
+
+        front=True 면 이 탭을 맨 앞에 보여 준다(사용자가 바로 볼 수 있게).
+        front=False 면 뒤에서만 열고 keep 탭(지금 쓰는 댓글 창)을 다시 앞으로.
+        """
+        if not self.alive:
+            self.start()
+        p = self._new_comment_tab(url)
         try:
             if front:
                 p.bring_to_front()
+            elif keep is not None and not keep.is_closed():
+                keep.bring_to_front()
             else:
                 for other in reversed(self.ctx.pages):
                     if other is not p and other is not self._work_page and not other.is_closed():
@@ -343,38 +398,49 @@ class NaverBrowser:
             pass
         return p
 
-    def open_comment_draft(self, url: str, text: str, page=None):
-        """댓글 창을 열고 입력칸에 댓글을 '미리 써 두기'만 한다.
-
-        [등록] 버튼은 절대 누르지 않는다. 사용자가 내용을 보고 직접 누른다.
-        반환: (page, filled) — 끝내 못 쓰면 filled=False (클립보드 붙여넣기로 안내)
-        """
+    def comment_page(self, url: str, page=None):
+        """댓글 창 탭을 준비해서 맨 앞에 세운다(미리 열어 둔 탭이 있으면 그걸 그대로)."""
         if not self.alive:
             self.start()
         if page is not None and not page.is_closed():
-            p = page  # 미리 열어 둔 탭(또는 전에 써 두던 탭) 다시 사용
+            p = page
         else:
-            p = self.ctx.new_page()
-            try:
-                p.goto(url, wait_until="domcontentloaded")
-            except Exception:
-                pass
+            p = self._new_comment_tab(url)
         try:
             p.bring_to_front()
         except Exception:
             pass
+        return p
+
+    def open_comment_draft(self, url: str, text: str, page=None, stop=None, hold_sec: int = 0):
+        """댓글 창을 열고 입력칸에 댓글을 '미리 써 두기'만 한다. 반환: (page, filled)"""
+        p = self.comment_page(url, page)
+        return p, self.fill_draft(p, url, text, stop=stop, hold_sec=hold_sec)
+
+    def fill_draft(self, p, url: str, text: str, stop=None, hold_sec: int = 0) -> bool:
+        """이미 연 댓글 창 탭의 입력칸에 댓글을 써 둔다. [등록] 버튼은 절대 누르지 않는다.
+
+        stop(): 사용자가 이미 [등록]을 눌렀으면 True → 더 이상 써 넣지 않는다(두 번 써지는 것 방지).
+        hold_sec: 스팸 방지 간격이 남았으면 그동안 [등록] 버튼 위에 남은 초를 보여 주고 잠깐 막아 둔다.
+        끝내 못 쓰면 False (클립보드 붙여넣기로 안내)
+        """
+        stop = stop or (lambda: False)
         filled = False
         last_err = ""
         for attempt in range(3):
+            if stop():
+                return True
             if attempt:
                 # 댓글 창이 닫혔거나(바깥을 눌러 시트가 내려감 등) 화면이 바뀌었으면 댓글 창을 새로 연다
                 try:
                     p.goto(url, wait_until="domcontentloaded")
                 except Exception as e:
+                    if "closed" in str(e).lower():
+                        raise
                     last_err = type(e).__name__
                     continue
             try:
-                filled = self._fill_comment(p, text, wait_ms=6000 if attempt == 0 and page is not None else 15000)
+                filled = self._fill_comment(p, text, stop=stop)
             except Exception as e:
                 if "closed" in str(e).lower():
                     raise
@@ -382,32 +448,52 @@ class NaverBrowser:
                 filled = False
             if filled:
                 break
-        if filled:
+        if filled and not stop():
             try:
                 # 사용자가 찾기 쉽도록 [등록] 버튼을 화면에 보이게 하고 강조만 한다(클릭하지 않음)
-                p.evaluate(
-                    """(sels) => { for (const s of sels) { const b = document.querySelector(s);
-                        if (b) { b.scrollIntoView({block: 'center'}); b.style.outline = '4px solid #ff4d4f';
-                                 b.style.outlineOffset = '2px'; return; } } }""",
-                    self.sel.get("comment_submit_button", []),
-                )
+                p.evaluate(_MARK_SUBMIT_JS, [self.sel.get("comment_submit_button", []), int(hold_sec or 0)])
             except Exception:
                 pass
-        else:
+        elif not filled:
             self.log("댓글 칸에 미리 써 두지 못했어요" + (f"({last_err})" if last_err else "")
                      + ". 로그인 상태를 확인해 주세요. 프로그램의 [✍ 다시 써 넣기]를 누르거나, 복사해 둔 댓글을 붙여넣기(Ctrl+V)해 주세요.")
-        return p, filled
+        return filled
 
     def _box_text(self, box) -> str:
         return box.evaluate("e => (e.value !== undefined ? e.value : e.innerText) || ''")
 
-    def _fill_comment(self, p, text: str, wait_ms: int = 15000) -> bool:
+    def _wait_input(self, p, sel: str, wait_ms: int, stop) -> bool:
+        """입력칸이 보일 때까지 기다린다. 페이지는 다 떴는데 한참 안 보이면(댓글 시트가 닫힘 등) 빨리 포기."""
+        t0 = time.time()
+        loc = p.locator(sel).first
+        while True:
+            try:
+                if loc.is_visible():
+                    return True
+            except Exception as e:
+                if "closed" in str(e).lower():
+                    raise
+            el = time.time() - t0
+            if el * 1000 >= wait_ms or stop():
+                return False
+            if el > 5:
+                try:
+                    if p.evaluate("document.readyState") == "complete":
+                        return False
+                except Exception as e:
+                    if "closed" in str(e).lower():
+                        raise
+            p.wait_for_timeout(120)
+
+    def _fill_comment(self, p, text: str, wait_ms: int = 15000, stop=None) -> bool:
         """입력칸을 찾아 댓글을 넣고, 실제로 들어갔는지 확인한다. (페이지가 늦게 초기화되며 지우는 경우 다시 넣음)"""
+        stop = stop or (lambda: False)
         sel = ", ".join(self.sel["comment_input"])
-        p.wait_for_selector(sel, state="visible", timeout=wait_ms)
+        if not self._wait_input(p, sel, wait_ms, stop):
+            return bool(stop())
         box = p.locator(sel).first
         try:
-            box.scroll_into_view_if_needed(timeout=3000)
+            box.scroll_into_view_if_needed(timeout=1500)
         except Exception:
             pass
         want = _norm(text)[:30]
@@ -424,13 +510,13 @@ class NaverBrowser:
                 gl = p.locator(g).first
                 try:
                     if gl.count() and gl.is_visible():
-                        gl.click(timeout=1500)
-                        p.wait_for_timeout(250)
+                        gl.click(timeout=1000)
+                        p.wait_for_timeout(80)
                         break
                 except Exception:
                     pass
             try:
-                box.click(timeout=1500)
+                box.click(timeout=1000)
             except Exception:
                 box.evaluate("e => e.focus()")
             # 이전에 남아 있던 글자만 지우고 새로 입력 (입력칸 안에서만 전체 선택)
@@ -455,19 +541,23 @@ class NaverBrowser:
             )
 
         for step in range(3):
+            if stop():
+                return True  # 사용자가 이미 등록함 → 다시 써 넣지 않음
             if step < 2:
                 type_in()
             else:
                 js_insert()
             # 넣은 직후 페이지가 초기화되며 지우는 경우가 있어 잠깐 지켜본다
             ok_since = None
-            for _ in range(8):
-                p.wait_for_timeout(250)
+            for _ in range(12):
+                p.wait_for_timeout(100)
                 if has_text():
                     ok_since = ok_since or time.time()
-                    if time.time() - ok_since >= 0.7:
+                    if time.time() - ok_since >= 0.45:
                         return True
                 else:
+                    if stop():
+                        return True  # 입력칸이 비워진 건 사용자가 [등록]을 눌렀기 때문
                     ok_since = None
                     if step < 2:
                         break
