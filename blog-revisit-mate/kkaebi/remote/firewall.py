@@ -88,5 +88,6 @@ def run_script_directly(exe: str | None) -> int:
     """(설치 확인용) 이미 관리자인 환경에서 같은 스크립트를 바로 실행."""
     p = subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
                         "-EncodedCommand", _encoded(build_script(exe))], capture_output=True, timeout=60)
-    sys.stdout.write((p.stdout + p.stderr).decode("utf-8", "replace"))
+    out = (p.stdout + p.stderr).decode("utf-8", "replace")
+    sys.stdout.write(out.encode("ascii", "backslashreplace").decode("ascii"))  # 어떤 콘솔에서도 깨지지 않게
     return p.returncode
