@@ -102,6 +102,11 @@ class Settings:
     max_post_age_days: int = 30  # 최신 글이 이보다 오래됐으면 답방 대상에서 제외 (0 = 제한 없음)
     auto_fill_next: bool = True  # 답방 완료 후 다음 '검토 대기' 이웃 댓글 창을 열면서 후보 1을 바로 써 두기
 
+    # --- 휴대폰 리모컨 ---
+    remote_enabled: bool = False  # 휴대폰에서 검토·승인할 수 있게 PC에서 작은 화면을 열어 둘지
+    remote_port: int = 8765
+    remote_token: str = ""  # 휴대폰 접속 비밀 코드(처음 켤 때 자동으로 만들어짐)
+
     # --- 모드 ---
     test_mode: bool = False  # 실제 등록 없이 기록만 남김
     demo_mode: bool = False  # 네이버 대신 내장 샘플 데이터 사용

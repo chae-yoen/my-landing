@@ -20,6 +20,7 @@ from ..engine import MODE_DEMO, MODE_LABELS, MODE_REAL, MODE_TEST, Engine
 from ..naver import urls
 from . import style
 from .dialogs import AddNeighborsDialog, HistoryDialog, SettingsDialog
+from .remote_api import RemoteApi
 from .icon import app_icon
 
 FILTERS = [
@@ -113,6 +114,9 @@ class MainWindow(QMainWindow):
         # 답방을 끝냈는데 다음 '검토 대기' 이웃이 아직 없으면, 준비되는 대로 자동으로 다음 이웃을 연다
         self._await_next = False
         self._prog_select = False
+        # 휴대폰 리모컨
+        self.remote = None
+        self.remote_api = None
         self.setWindowTitle(APP_NAME)
         self.setWindowIcon(app_icon())
         self.resize(1320, 900)
@@ -122,6 +126,8 @@ class MainWindow(QMainWindow):
         self._reload_runs(select_latest=True)
         self._apply_mode_ui()
         QTimer.singleShot(300, self._startup_notice)
+        if self.store.get().remote_enabled:
+            QTimer.singleShot(500, self._autostart_remote)
 
     # ================================================================ UI
     def _build(self):
@@ -153,7 +159,8 @@ class MainWindow(QMainWindow):
         self.btn_history = QPushButton("답방 기록")
         self.btn_settings = QPushButton("설정")
         self.btn_api = QPushButton("AI API 키")
-        for w in (self.login_chip, self.btn_login, self.btn_history, self.btn_api, self.btn_settings):
+        self.btn_phone = QPushButton("📱 휴대폰으로 하기")
+        for w in (self.login_chip, self.btn_login, self.btn_phone, self.btn_history, self.btn_api, self.btn_settings):
             header.addWidget(w)
         root.addLayout(header)
 
@@ -384,6 +391,7 @@ class MainWindow(QMainWindow):
         sig.busy.connect(self.busy_label.setText)
 
         self.btn_login.clicked.connect(lambda: self.engine.submit("login"))
+        self.btn_phone.clicked.connect(self._open_remote)
         self.btn_settings.clicked.connect(lambda: self._open_settings(2))
         self.btn_api.clicked.connect(lambda: self._open_settings(0))
         self.btn_history.clicked.connect(lambda: HistoryDialog(self.db, self).exec())
@@ -632,7 +640,8 @@ class MainWindow(QMainWindow):
     # ================================================================ 상세 패널
     def _show_visit(self, v: Visit | None):
         self.current = v
-        if v is not None and v.status == "review" and v.target_log_no and v.id != getattr(self, "_preloaded_id", None):
+        if (v is not None and v.status == "review" and v.target_log_no and v.id != getattr(self, "_preloaded_id", None)
+                and not self.remote_active()):
             # 승인하면 바로 쓸 수 있게 이 이웃의 댓글 창을 브라우저 뒤에서 미리 열어 둔다
             self._preloaded_id = v.id
             self.engine.submit("preload", v.id)
@@ -982,11 +991,55 @@ class MainWindow(QMainWindow):
                     self.table.selectRow(i)
                 finally:
                     self._prog_select = False
-                if self.store.get().auto_fill_next and self.current and self.current.id == v.id:
+                if (self.store.get().auto_fill_next and self.current and self.current.id == v.id
+                        and not self.remote_active()):
                     self._approve(auto=True)
                 return
         self._await_next = True
         self._show_visit(self.db.get_visit(self.current.id) if self.current else None)
+
+    # ================================================================ 휴대폰 리모컨
+    def remote_active(self) -> bool:
+        """휴대폰으로 작업 중이면(최근 접속) PC 쪽 자동 탭 열기·자동 써 두기를 쉬어 서로 엉키지 않게."""
+        return bool(self.remote and self.remote.active)
+
+    def start_remote(self) -> str | None:
+        from ..remote.server import RemoteServer
+        from .remote_dialog import ensure_token
+
+        if self.remote and self.remote.running:
+            return None
+        token = ensure_token(self.store)
+        if self.remote_api is None:
+            self.remote_api = RemoteApi(self)
+        self.remote = RemoteServer(self.remote_api, self.store.get().remote_port, token)
+        try:
+            port = self.remote.start()
+        except OSError as e:
+            self.remote = None
+            return str(e)
+        self.store.update(remote_enabled=True)
+        self.btn_phone.setText("📱 휴대폰 연결 켜짐")
+        self._append_log(f"📱 휴대폰 리모컨을 켰어요(포트 {port}). [📱 휴대폰 연결 켜짐]에서 QR 을 찍어 주세요.")
+        return None
+
+    def stop_remote(self):
+        if self.remote:
+            self.remote.stop()
+        self.remote = None
+        self.store.update(remote_enabled=False)
+        self.btn_phone.setText("📱 휴대폰으로 하기")
+        self._append_log("📱 휴대폰 리모컨을 껐어요.")
+
+    def _autostart_remote(self):
+        err = self.start_remote()
+        if err:
+            self._append_log(f"휴대폰 리모컨을 켜지 못했어요: {err}")
+
+    def _open_remote(self):
+        from .remote_dialog import RemoteDialog
+
+        RemoteDialog(self).exec()
 
     # ================================================================ 종료
     def closeEvent(self, e):
@@ -995,6 +1048,8 @@ class MainWindow(QMainWindow):
             if r != QMessageBox.Yes:
                 e.ignore()
                 return
+        if self.remote:
+            self.remote.stop()
         self.engine.stop()
         self.engine.shutdown()
         self.engine.wait(8000)

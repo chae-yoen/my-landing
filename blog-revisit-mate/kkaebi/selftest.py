@@ -52,6 +52,7 @@ def run() -> int:
         st = db.stats(rid)
         print(f"결과: {st}  브라우저={eng.browser.channel_used if eng.browser else '-'}")
         ok = st["total"] == 8 and st["review"] == 4 and st["skipped"] == 4 and not alerts
+        ok = ok and _remote_ok()
         print("SELFTEST", "OK" if ok else f"FAIL {alerts}")
     finally:
         if eng.browser:
@@ -59,3 +60,48 @@ def run() -> int:
         eng._pool.shutdown(wait=True)
         db.close()
     return 0 if ok else 1
+
+
+def _remote_ok() -> bool:
+    """휴대폰 리모컨(작은 웹 서버 + QR)이 설치본에서도 동작하는지."""
+    import urllib.error
+    import urllib.request
+
+    import qrcode
+
+    from .remote.server import RemoteServer
+
+    q = qrcode.QRCode(border=2)
+    q.add_data("http://192.168.0.2:8765/?t=x")
+    q.make(fit=True)
+    if not q.get_matrix():
+        print("FAIL: QR")
+        return False
+
+    class _Api:
+        def state(self):
+            return {"ok": True}
+
+        def act(self, p):
+            return {"ok": True}
+
+    srv = RemoteServer(_Api(), 18799, "selftest-code")
+    try:
+        port = srv.start()
+
+        class _NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *a, **k):
+                return None
+
+        try:
+            urllib.request.build_opener(_NoRedirect).open(f"http://127.0.0.1:{port}/?t=selftest-code", timeout=5)
+            code = 200
+        except urllib.error.HTTPError as e:
+            code = e.code
+        print(f"휴대폰 리모컨 서버: {'OK' if code == 303 else code}")
+        return code == 303
+    except Exception as e:  # noqa: BLE001
+        print("FAIL: 휴대폰 리모컨", e)
+        return False
+    finally:
+        srv.stop()

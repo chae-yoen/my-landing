@@ -10,7 +10,8 @@ APP = "깨비의블로그답방메이트"
 
 datas = [(str(ROOT / "kkaebi" / "naver" / "selectors.json"), "kkaebi/naver")]
 binaries = []
-hiddenimports = ["keyring.backends.Windows", "keyring.backends.macOS", "keyring.backends.SecretService"]
+hiddenimports = ["keyring.backends.Windows", "keyring.backends.macOS", "keyring.backends.SecretService",
+                 "qrcode", "kkaebi.remote.server", "kkaebi.remote.page", "kkaebi.gui.remote_dialog", "kkaebi.gui.remote_api"]
 for pkg in ("playwright",):
     d, b, h = collect_all(pkg)
     datas += d

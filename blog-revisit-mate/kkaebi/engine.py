@@ -84,6 +84,8 @@ class Engine(QThread):
         # 미리 써 둔 댓글 탭 (등록 확인되면 자동으로 닫음) {visit_id: page}
         self._draft_pages: dict = {}
         self._draft_listeners: dict = {}
+        # 휴대폰 리모컨에 보여 줄 짧은 안내 {visit_id: 메시지}
+        self.phone_notes: dict[int, str] = {}
 
     # ================= 외부(GUI)에서 호출 =================
     def submit(self, name: str, *args):
@@ -309,7 +311,7 @@ class Engine(QThread):
         b.open_for_user(url)
 
     # ---------------- 사용자 작업 우선 처리 ----------------
-    _USER_JOBS = ("draft", "open", "verify", "check_login", "preload")
+    _USER_JOBS = ("draft", "open", "verify", "check_login", "preload", "phone_watch", "phone_verify")
     _LIGHT_JOBS = ("draft", "open", "preload")
 
     def _user_is_posting(self) -> bool:
@@ -410,6 +412,7 @@ class Engine(QThread):
         if self._watch and self._watch["visit_id"] == v.id:
             self._watch = None
         self._bg.pop(v.id, None)
+        self.phone_notes.pop(v.id, None)
         self._close_draft_page(v.id)
         self.sig.verify_result.emit(v.id, True, "등록 확인 완료")
         self.sig.visit_changed.emit(v.id)
@@ -527,6 +530,31 @@ class Engine(QThread):
         except Exception:
             pass
 
+    # ---------------- 휴대폰 리모컨 ----------------
+    def _job_phone_watch(self, visit_id: int):
+        """휴대폰에서 승인한 댓글: 사용자가 휴대폰으로 붙여넣고 등록할 때까지 몇 분 동안 자주 확인한다."""
+        t = time.time()
+        self._bg[visit_id] = {"next": t + 10, "n": 0, "old": False, "dense_until": t + 240}
+        self.phone_notes[visit_id] = "휴대폰에서 등록하면 몇 초 안에 알아채요. 바로 확인하려면 [✅ 등록했어요]를 눌러 주세요."
+
+    def _job_phone_verify(self, visit_id: int):
+        """휴대폰의 [등록했어요] 또는 네이버에서 돌아왔을 때: 바로 확인."""
+        v = self.db.get_visit(visit_id)
+        if v is None or v.status != "approved":
+            return
+        self.phone_notes[visit_id] = "🔍 등록됐는지 확인하는 중이에요…"
+        try:
+            ok = self._job_verify(visit_id, auto=True, quiet=True)
+        except BlockedByNaver:
+            self.phone_notes[visit_id] = "네이버 보안 확인이 떠서 확인을 멈췄어요. PC 브라우저를 봐 주세요."
+            raise
+        if not ok:
+            t = time.time()
+            self.phone_notes[visit_id] = "아직 내 댓글이 안 보여요. 등록을 눌렀다면 잠깐만 기다려 주세요. 몇 초마다 다시 확인할게요."
+            e = self._bg.get(visit_id) or {"n": 0, "old": False}
+            e.update(next=t + 5, dense_until=max(e.get("dense_until", 0), t + 180))
+            self._bg[visit_id] = e
+
     # ---------------- 뒤에서 등록 여부 확인 (탭을 닫아도 알아챔) ----------------
     # 확인 간격(초): 처음엔 자주, 점점 드물게. 24시간이 지나면 프로그램을 켤 때 한 번만 확인.
     _BG_DELAYS = (3, 8, 15, 30, 60, 120, 300, 600, 1200, 1800)
@@ -571,7 +599,10 @@ class Engine(QThread):
             self._bg.pop(vid, None)
             return
         too_old = e["old"] or self._age_sec(v.approved_at or "") > 86400
-        e["next"] = float("inf") if too_old else t + self._BG_DELAYS[min(e["n"], len(self._BG_DELAYS) - 1)]
+        if e.get("dense_until", 0) > t:
+            e["next"] = t + 6  # 휴대폰에서 등록하는 중: 처음 몇 분은 자주 확인
+        else:
+            e["next"] = float("inf") if too_old else t + self._BG_DELAYS[min(e["n"], len(self._BG_DELAYS) - 1)]
         try:
             ok = self._job_verify(vid, auto=True, quiet=True)
         except BlockedByNaver as ex:
