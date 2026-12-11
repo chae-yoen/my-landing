@@ -216,6 +216,11 @@ class Database:
         row = self._one(self._VISIT_SELECT + " WHERE v.run_id=? AND v.status='pending' ORDER BY v.id LIMIT 1", (run_id,))
         return self._row_to_visit(row) if row else None
 
+    def pending_visits(self, run_id: int, limit: int = 6) -> list[Visit]:
+        rows = self._all(self._VISIT_SELECT + " WHERE v.run_id=? AND v.status='pending' ORDER BY v.id LIMIT ?",
+                         (run_id, limit))
+        return [self._row_to_visit(r) for r in rows]
+
     def reset_interrupted(self) -> int:
         """비정상 종료로 '분석 중/생성 중'에 멈춘 작업을 '대기'로 되돌린다."""
         cur = self._exec(
@@ -269,6 +274,14 @@ class Database:
                WHERE v.status='approved' AND r.is_test != 1 ORDER BY v.id"""
         )
         return [(r["id"], r["approved_at"] or "") for r in rows]
+
+    def review_unconfirmed(self) -> list[int]:
+        """'검토 대기' 중인 실제 답방 대상 (테스트 모드 제외) — 직접 댓글을 달았는지 가끔 확인할 대상."""
+        rows = self._all(
+            """SELECT v.id FROM visits v JOIN runs r ON r.id=v.run_id
+               WHERE v.status='review' AND r.is_test != 1 AND v.target_log_no IS NOT NULL ORDER BY v.id"""
+        )
+        return [r["id"] for r in rows]
 
     def last_approval_time(self) -> datetime | None:
         row = self._one(

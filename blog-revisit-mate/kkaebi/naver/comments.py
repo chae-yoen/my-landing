@@ -170,7 +170,12 @@ class CommentReader:
     def read(self, blog_id: str, log_no: str, max_pages: int, owner_is_me: bool = False,
              extract_post: bool = False, hook=None) -> CommentPage:
         """댓글 목록 페이지를 열어 댓글 전체(접근 가능한 범위)를 읽는다."""
-        page = self.b.page
+        h = self.open(blog_id, log_no)
+        return self.collect(h, max_pages, owner_is_me=owner_is_me, extract_post=extract_post, hook=hook)
+
+    def open(self, blog_id: str, log_no: str, page=None, wait: str = "domcontentloaded") -> dict:
+        """댓글 창 열기만 시작한다(wait='commit' 이면 바로 돌아옴 → 다른 일을 하는 동안 뒤에서 뜸)."""
+        page = page or self.b.page
         captured: list = []
 
         def on_response(resp):
@@ -183,7 +188,31 @@ class CommentReader:
 
         page.on("response", on_response)
         try:
-            self.b.goto(urls.comment_list_url(blog_id, log_no), page=page, settle=False)
+            self.b.goto(urls.comment_list_url(blog_id, log_no), page=page, settle=False, wait=wait)
+        except Exception:
+            page.remove_listener("response", on_response)
+            raise
+        return {"page": page, "captured": captured, "listener": on_response, "blog_id": blog_id, "log_no": log_no}
+
+    @staticmethod
+    def discard(h: dict | None):
+        if h:
+            try:
+                h["page"].remove_listener("response", h["listener"])
+            except Exception:
+                pass
+
+    def collect(self, h: dict, max_pages: int, owner_is_me: bool = False,
+                extract_post: bool = False, hook=None) -> CommentPage:
+        """open() 으로 연 댓글 창이 다 뜨기를 기다렸다가 댓글(과 본문)을 읽는다."""
+        page, captured, on_response = h["page"], h["captured"], h["listener"]
+        blog_id, log_no = h["blog_id"], h["log_no"]
+        try:
+            try:
+                page.wait_for_load_state("domcontentloaded", timeout=30000)
+            except Exception as e:
+                if "closed" in str(e).lower():
+                    raise
             self.b.check_block_url(page)
             ready_sel = ",".join(self.b.sel["comment_item"] + self.b.sel["comment_write_area"])
 

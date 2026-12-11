@@ -110,7 +110,8 @@ class DemoNaver:
 
     def _post_list(self, bid):
         items = [{"logNo": p["logNo"], "titleWithInspectMessage": p["title"],
-                  "commentCnt": p.get("comment_count", 12), "categoryName": p.get("category", "")}
+                  "commentCnt": p.get("comment_count", 12), "categoryName": p.get("category", ""),
+                  "addDate": int((datetime.now(timezone.utc) - timedelta(days=p.get("days_ago", 2))).timestamp() * 1000)}
                  for p in data.POSTS.get(bid, [])]
         return 200, "application/json", json.dumps({"isSuccess": True, "result": {"items": items}}, ensure_ascii=False)
 

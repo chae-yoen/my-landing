@@ -26,6 +26,7 @@ from .naver.browser import NaverBrowser
 from .naver.comments import CommentReader, find_my_comment, html_to_text, parse_jsonp, unique_commenters
 from .naver.errors import BlockedByNaver, BrowserUnavailable, SkipVisit, is_closed_error
 from .naver.posts import PostReader, ref_url
+from .naver.prefetch import PostListPrefetcher, fetch_post_list
 
 log = logging.getLogger("kkaebi")
 
@@ -86,6 +87,10 @@ class Engine(QThread):
         self._draft_listeners: dict = {}
         # 휴대폰 리모컨에 보여 줄 짧은 안내 {visit_id: 메시지}
         self.phone_notes: dict[int, str] = {}
+        # 분석 속도: 다음 이웃들 글 목록 미리 받기 + 다음 이웃 댓글 창을 두 번째 작업 탭에 미리 띄우기
+        self._prefetch: PostListPrefetcher | None = None
+        self._prefetch_demo: bool | None = None
+        self._ahead: dict | None = None
 
     # ================= 외부(GUI)에서 호출 =================
     def submit(self, name: str, *args):
@@ -132,6 +137,7 @@ class Engine(QThread):
             self._log("다시 시작해요.")
 
     def stop(self, silent: bool = False):
+        self._drop_ahead()
         if self.pipeline_on:
             self.pipeline_on = False
             self.paused = False
@@ -178,6 +184,7 @@ class Engine(QThread):
             self.browser.mark_closed()
         self._watch = None
         self._preload = None
+        self._ahead = None
         self._draft_pages.clear()
         now_t = time.time()
         self._closed_times = [t for t in getattr(self, "_closed_times", []) if now_t - t < 300] + [now_t]
@@ -208,8 +215,12 @@ class Engine(QThread):
                     self._poll_login()
                 if self._watch and time.time() - self._watch["last"] > 0.7:
                     self._poll_draft()
+                if self._preload and time.time() - self._preload.get("last", 0) > 1.5:
+                    self._poll_preload()
                 if not self._user_is_posting():
                     self._bg_verify_tick()
+                    if not self.pipeline_on or self.paused:
+                        self._bg_review_tick()
                 if (self.pipeline_on and not self.paused and time.time() >= self._next_step_at
                         and not self._user_is_posting()):
                     self._pipeline_step()
@@ -226,6 +237,8 @@ class Engine(QThread):
                 self.browser.close()
         finally:
             self._pool.shutdown(wait=False, cancel_futures=True)
+            if self._prefetch:
+                self._prefetch.stop()
 
     def _run_job(self, name: str, args: tuple):
         fn = getattr(self, f"_job_{name}", None)
@@ -315,9 +328,12 @@ class Engine(QThread):
     _LIGHT_JOBS = ("draft", "open", "preload")
 
     def _user_is_posting(self) -> bool:
-        """사용자가 막 댓글 창을 열고 등록하는 중(최대 60초)에는 이웃 분석을 잠깐 쉬어 반응을 빠르게 한다."""
+        """사용자가 막 댓글 창을 열고 써 두는 순간(몇 초)에는 이웃 분석을 잠깐 쉬어 반응을 빠르게 한다.
+
+        분석용 탭은 사진 없이 가볍게 돌아서, 그 뒤로는 등록하는 동안에도 분석을 계속한다.
+        """
         w = self._watch
-        return bool(w) and time.time() - w["started"] < 60
+        return bool(w) and time.time() - w["started"] < 6
 
     def _service_user(self, light: bool = False):
         """이웃 분석 도중에도 사용자 작업(댓글 창 열기, 등록 확인)을 먼저 처리한다.
@@ -364,6 +380,7 @@ class Engine(QThread):
                 self._drop_preload()
         elif self._preload and self._preload["visit_id"] == visit_id and not self._preload["page"].is_closed():
             pre = self._preload["page"]
+            self._unlisten_preload(self._preload)
             self._preload = None
         url = urls.comment_list_url(v.blog_id, v.target_log_no)
         page = b.comment_page(url, page=pre)
@@ -379,7 +396,8 @@ class Engine(QThread):
                     pass
 
         w = {"visit_id": visit_id, "page": page, "created": False, "last": time.time(),
-             "started": time.time(), "checks": 0, "closed": False, "create_resps": [], "listed_hits": 0}
+             "started": time.time(), "checks": 0, "closed": False, "create_resps": [], "listed_hits": 0,
+             "mine0": None, "mine_at": 0.0}
 
         def on_response(resp):
             try:
@@ -414,6 +432,10 @@ class Engine(QThread):
             filled = b.fill_draft(page, url, text, stop=user_posted, hold_sec=hold)
         finally:
             self.sig.busy.emit("")
+        if not (w["created"] or w["closed"]):
+            r = self._mine_on_tab(page)
+            if r and r.get("ready"):
+                w["mine0"] = r["mine"]  # 등록 전 '내 댓글' 수 → 늘어나면 등록한 것(글을 고쳐 써도 알아챔)
         if w["created"] or w["closed"]:
             self.sig.draft_opened.emit(visit_id, True)
             return  # 이미 등록했거나 탭을 닫음 → 지켜보기가 알아서 처리
@@ -439,7 +461,7 @@ class Engine(QThread):
                 return
             self._drop_preload()
             page = self.browser.preload_page(urls.comment_list_url(v.blog_id, v.target_log_no), front=False, keep=keep)
-            self._preload = {"visit_id": visit_id, "page": page, "t": time.time()}
+            self._set_preload(visit_id, page)
             keep.evaluate(self._REFOCUS_JS)
         except Exception as e:
             if _is_closed_error(e) and (keep is None or keep.is_closed()):
@@ -461,7 +483,10 @@ class Engine(QThread):
             self._watch = None
         self._bg.pop(v.id, None)
         self.phone_notes.pop(v.id, None)
+        if self._preload and self._preload["visit_id"] == v.id:
+            self._drop_preload()
         self._close_draft_page(v.id)
+        self._show_home_if_free()
         self.sig.verify_result.emit(v.id, True, "등록 확인 완료")
         self.sig.visit_changed.emit(v.id)
         self.sig.run_changed.emit(v.run_id)
@@ -473,6 +498,33 @@ class Engine(QThread):
         const listed = key.length > 0 && Array.from(document.querySelectorAll('.u_cbox_contents'))
           .some(e => n(e.innerText).includes(key));
         return {listed: listed, empty: boxText === ''}; }"""
+
+    # 화면의 댓글 목록에서 '내 댓글' 개수 (내 댓글 표시·삭제 버튼·내 블로그 주소로 판단, 글 내용과 무관)
+    _MINE_JS = r"""([sel, myId]) => {
+        let nodes = [];
+        for (const s of sel.comment_item) { try { nodes = Array.from(document.querySelectorAll(s)); } catch (e) {} if (nodes.length) break; }
+        const re = myId ? new RegExp('blog\\.naver\\.com/(?:PostList\\.naver\\?blogId=)?' + myId + '(?![A-Za-z0-9_-])') : null;
+        let n = 0;
+        for (const li of nodes) {
+          const cls = (li.className || '') + '';
+          if (sel.comment_deleted_class.some(c => cls.includes(c))) continue;
+          let links = Array.from(li.querySelectorAll('a.u_cbox_name, .u_cbox_info a[href], .u_cbox_name a[href], .u_cbox_nick_area a[href], a.u_cbox_thumb'));
+          if (!links.length) links = Array.from(li.querySelectorAll('a[href]')).slice(0, 2);
+          const mine = sel.comment_mine_class.some(c => cls.includes(c))
+            || sel.comment_delete_btn.some(s => { try { return !!li.querySelector(s); } catch (e) { return false; } })
+            || (re && links.some(a => re.test(a.href || '')));
+          if (mine) n++;
+        }
+        const ready = !!document.querySelector('#naverComment__write_textarea, .u_cbox_text, .u_cbox_list');
+        return {mine: n, ready: ready}; }"""
+
+    def _mine_on_tab(self, page) -> dict | None:
+        try:
+            if page is None or page.is_closed():
+                return None
+            return page.evaluate(self._MINE_JS, [self.browser.sel, self.my_blog_id or ""])
+        except Exception:
+            return None
 
     def _dom_listed(self, visit_id: int, text: str) -> bool | None:
         """열려 있는 댓글 탭 화면의 댓글 목록에 내 댓글이 올라왔는지 (탭이 없으면 None)."""
@@ -527,10 +579,61 @@ class Engine(QThread):
         b = self._ensure_browser()
         self._drop_preload()
         page = b.preload_page(urls.comment_list_url(v.blog_id, v.target_log_no), front=True)
-        self._preload = {"visit_id": visit_id, "page": page, "t": time.time()}
+        self._set_preload(visit_id, page)
+
+    def _set_preload(self, visit_id: int, page):
+        """미리 연 댓글 창도 지켜본다: 승인 없이 거기서 직접 댓글을 써서 등록해도 알아채고 완료 처리."""
+        pre = {"visit_id": visit_id, "page": page, "t": time.time(), "created": [], "mine0": None, "last": 0.0}
+
+        def on_response(resp):
+            try:
+                u = resp.url
+                if "commentBox" in u and "create" in u.lower() and resp.status == 200:
+                    pre["created"].append(resp)
+            except Exception:
+                pass
+
+        page.on("response", on_response)
+        pre["listener"] = on_response
+        self._preload = pre
+
+    def _unlisten_preload(self, pre):
+        try:
+            if pre and pre.get("listener"):
+                pre["page"].remove_listener("response", pre["listener"])
+        except Exception:
+            pass
+
+    def _poll_preload(self):
+        pre = self._preload
+        pre["last"] = time.time()
+        page = pre["page"]
+        if page.is_closed():
+            self._preload = None
+            return
+        v = self.db.get_visit(pre["visit_id"])
+        if v is None or v.status not in ("review", "approved"):
+            return
+        for resp in pre["created"]:
+            try:
+                data = parse_jsonp(resp.text())
+            except Exception:
+                continue
+            if isinstance(data, dict) and data.get("success") is True:
+                c = (data.get("result") or {}).get("comment") or {}
+                t = c.get("contents") if isinstance(c, dict) else None
+                self._mark_done(v, html_to_text(t) if t else None, "네이버 등록 성공 응답 확인")
+                return
+        r = self._mine_on_tab(page)
+        if r and r.get("ready"):
+            if pre["mine0"] is None:
+                pre["mine0"] = r["mine"]
+            elif r["mine"] > pre["mine0"]:
+                self._mark_done(v, None, "내 댓글이 목록에 올라온 것 확인")
 
     def _drop_preload(self):
         pre, self._preload = self._preload, None
+        self._unlisten_preload(pre)
         if pre:
             try:
                 if not pre["page"].is_closed():
@@ -669,6 +772,45 @@ class Engine(QThread):
             self._bg.pop(vid, None)
             self._close_draft_page(vid)
 
+    _REVIEW_GAP = 30.0  # '검토 대기' 이웃 확인 사이 간격(쉬는 중일 때만)
+    _REVIEW_EACH = 600.0  # 같은 이웃은 10분에 한 번만
+
+    def _bg_review_tick(self):
+        """승인 전 '검토 대기' 이웃도 가끔 확인: 다른 곳(휴대폰 등)에서 직접 댓글을 달았으면 알아서 완료 처리."""
+        t = time.time()
+        if not self.logged_in or self._watch or t - getattr(self, "_review_last", 0.0) < self._REVIEW_GAP:
+            return
+        self._review_last = t
+        seen = getattr(self, "_review_seen", None)
+        if seen is None:
+            seen = self._review_seen = {}
+        pre_id = self._preload["visit_id"] if self._preload else None
+        cands = [vid for vid in self.db.review_unconfirmed()
+                 if vid != pre_id and t - seen.get(vid, 0.0) >= self._REVIEW_EACH]
+        if not cands:
+            return
+        vid = min(cands, key=lambda x: seen.get(x, 0.0))
+        seen[vid] = t
+        v = self.db.get_visit(vid)
+        if v is None or v.status != "review" or not v.target_log_no:
+            return
+        try:
+            b = self._ensure_browser()
+            cpage = CommentReader(b).read(v.blog_id, v.target_log_no, 4)
+        except BlockedByNaver as ex:
+            self._review_last = t + 1800
+            self._reveal_block()
+            self._pause_with_alert("네이버 보안 확인 감지", f"{ex}\n\n프로그램은 보안 확인을 우회하지 않아요. 브라우저 창에서 직접 처리해 주세요.")
+            return
+        except Exception as ex:
+            if _is_closed_error(ex):
+                raise
+            log.info("review check failed: %s", ex)
+            return
+        mine = find_my_comment(cpage, self.my_blog_id)
+        if mine:
+            self._mark_done(v, mine.text or None, "직접 단 댓글을 목록에서 확인")
+
     def _poll_draft(self, allow_reread: bool = True):
         w = self._watch
         w["last"] = time.time()
@@ -699,6 +841,16 @@ class Engine(QThread):
         if listed:
             self._mark_done(v, None, "댓글 목록에 올라온 것 확인")
             return
+        # 3) 내용을 직접 고쳐서 등록했어도: 화면의 '내 댓글' 수가 늘었으면 확인
+        if not w["closed"] and time.time() - w["mine_at"] > 1.5:
+            w["mine_at"] = time.time()
+            r = self._mine_on_tab(w["page"])
+            if r and r.get("ready"):
+                if w["mine0"] is None:
+                    w["mine0"] = r["mine"]
+                elif r["mine"] > w["mine0"]:
+                    self._mark_done(v, None, "내 댓글이 목록에 올라온 것 확인")
+                    return
         posted = w["created"]
         if w["closed"] and not posted:
             self._watch = None
@@ -801,23 +953,39 @@ class Engine(QThread):
             self.stop(silent=True)
             return
         self._processed += 1
-        self._next_step_at = time.time() + random.uniform(s.min_delay_sec, max(s.min_delay_sec, s.max_delay_sec))
+        step_t0 = time.time()
+        self._next_step_at = step_t0 + random.uniform(s.min_delay_sec, max(s.min_delay_sec, s.max_delay_sec))
         self.db.update_visit(v.id, status="analyzing", error_reason=None)
         self.sig.visit_changed.emit(v.id)
         self.sig.busy.emit(f"{v.nickname}님 블로그 분석 중…")
+        nav0 = None
         try:
             b = self._ensure_browser()
             if not b.has_home():
                 # 분석용 탭(건너뛸 블로그도 지나감) 대신 안내 탭이 보이게
                 b.show_home(front=not self._user_tab_open())
+            nav0 = b._last_nav
+            pf = self._get_prefetcher(b)
+            pf.want([x.blog_id for x in self.db.pending_visits(self.run_id, 6) if x.blog_id])
             pr = PostReader(b)
-            ref = pr.latest_ref(v.blog_id)
+            # 미리 받아 둔 글 목록이 있으면 브라우저 이동 없이 바로 판단(글 없음·오래됨·댓글 적음은 즉시 건너뜀)
+            ref = pr.latest_ref(v.blog_id, pf.get(v.blog_id, wait=3.0))
             if not v.is_test and self.db.target_already_done(ref_url(ref), exclude_visit=v.id):
                 raise SkipVisit("이미 답방(댓글) 완료한 게시글이에요")
             self._service_user()
-            # 댓글 창 화면에서 본문까지 한 번에 읽고, 안 되면 게시글 화면을 따로 연다
-            cpage = CommentReader(b).read(ref.blog_id, ref.log_no, s.max_comment_pages, extract_post=True,
-                                          hook=lambda: self._service_user(light=True))
+            # 댓글 창 화면에서 본문까지 한 번에 읽고, 안 되면 게시글 화면을 따로 연다.
+            # 내 댓글이 있는지는 최근 댓글 몇 쪽만 본다(최근 글이라 내 댓글이 있다면 최근 쪽에 있음).
+            reader = CommentReader(b)
+            pages = max(1, min(int(s.max_comment_pages), 4))
+            hook = lambda: self._service_user(light=True)  # noqa: E731
+            h = self._take_ahead(v.id, ref.log_no)
+            if h is not None:  # 앞 단계에서 미리 띄워 둔 댓글 창 → 기다릴 필요 거의 없음
+                cpage = reader.collect(h, pages, extract_post=True, hook=hook)
+                self._start_ahead(b, pf, v.id)
+            else:
+                h = reader.open(ref.blog_id, ref.log_no)
+                self._start_ahead(b, pf, v.id)  # 이걸 읽는 동안 다음 이웃 댓글 창을 옆 탭에서 미리 띄움
+                cpage = reader.collect(h, pages, extract_post=True, hook=hook)
             self._service_user()
             post = pr.post_from_data(ref, cpage.post_data) if cpage.post_data else pr.read_post(ref)
             mine = find_my_comment(cpage, self.my_blog_id)
@@ -869,9 +1037,102 @@ class Engine(QThread):
                 if self._consecutive_errors >= s.max_consecutive_errors:
                     self._pause_with_alert("연속 오류", f"오류가 {self._consecutive_errors}번 연속 발생해서 안전을 위해 일시정지했어요.\n마지막 오류: {reason}")
         finally:
+            if nav0 is not None and self.browser is not None and self.browser._last_nav == nav0:
+                # 네이버 화면을 하나도 열지 않고(미리 받은 목록으로) 끝난 경우 기다릴 필요 없음
+                self._next_step_at = time.time() + 0.05
             self.sig.visit_changed.emit(v.id)
             self.sig.run_changed.emit(self.run_id)
             self.sig.busy.emit("")
+
+    # ---------------- 분석 미리 하기 ----------------
+    def _get_prefetcher(self, b) -> PostListPrefetcher:
+        demo = bool(b.demo)
+        if self._prefetch is None or self._prefetch_demo != demo:
+            if self._prefetch:
+                self._prefetch.stop()
+            gap = max(1.0, float(self.store.get().nav_gap_sec))
+            if demo:
+                def fetch(bid, _b=b):
+                    import json as _json
+
+                    from .naver.posts import parse_post_list_json
+
+                    srv = _b.demo_server
+                    st, _ct, body = srv._post_list(bid) if srv else (404, "", "")
+                    return parse_post_list_json(_json.loads(body), bid) or None if st == 200 else None
+                self._prefetch = PostListPrefetcher(0.05, fetch)
+            else:
+                self._prefetch = PostListPrefetcher(gap, fetch_post_list)
+            self._prefetch_demo = demo
+        return self._prefetch
+
+    def _drop_ahead(self):
+        a, self._ahead = self._ahead, None
+        if a:
+            CommentReader.discard(a["h"])
+
+    def _take_ahead(self, visit_id: int, log_no: str):
+        a = self._ahead
+        if not a:
+            return None
+        self._ahead = None
+        if a["visit_id"] == visit_id and a["log_no"] == log_no and not a["h"]["page"].is_closed():
+            return a["h"]
+        CommentReader.discard(a["h"])
+        return None
+
+    def _start_ahead(self, b, pf: PostListPrefetcher, current_id: int):
+        """다음에 분석할 이웃의 댓글 창을 두 번째 작업 탭에서 미리 띄워 둔다(바로 돌아옴)."""
+        if self._ahead or not self.pipeline_on or self.paused:
+            return
+        s = self.store.get()
+        if self._processed >= s.max_blogs_per_run:
+            return
+        try:
+            pr = PostReader(b)
+            for x in self.db.pending_visits(self.run_id, 5):
+                if x.id == current_id or not x.blog_id:
+                    continue
+                refs = pf.get(x.blog_id, wait=1.0)
+                if refs is None:
+                    return  # 아직 목록을 못 받았으면 무리하지 않음
+                if not refs:
+                    continue  # 글 없음 → 어차피 바로 건너뜀
+                try:
+                    ref = pr.latest_ref(x.blog_id, refs)
+                except SkipVisit:
+                    continue  # 어차피 바로 건너뛸 이웃
+                if not x.is_test and self.db.target_already_done(ref_url(ref), exclude_visit=x.id):
+                    continue
+                fresh = b._ahead_page is None or b._ahead_page.is_closed()
+                h = CommentReader(b).open(ref.blog_id, ref.log_no, page=b.ahead_page, wait="commit")
+                self._ahead = {"visit_id": x.id, "log_no": ref.log_no, "h": h}
+                if fresh:
+                    self._restore_front()
+                return
+        except BlockedByNaver:
+            raise
+        except Exception as e:
+            if _is_closed_error(e):
+                raise
+            log.warning("ahead failed: %s", e)
+
+    def _restore_front(self):
+        """새 작업 탭이 앞에 나왔으면, 사용자가 보던 탭(댓글 창 또는 안내 탭)을 다시 앞으로."""
+        cands = []
+        if self._watch and not self._watch["closed"]:
+            cands.append(self._watch["page"])
+        if self._preload:
+            cands.append(self._preload["page"])
+        for p in cands:
+            try:
+                if not p.is_closed():
+                    p.bring_to_front()
+                    return
+            except Exception:
+                pass
+        if self.browser and self.browser.alive:
+            self.browser.show_home(front=True)
 
     # ---------------- AI 생성 (스레드 풀) ----------------
     def _make_generator(self, mode: int):

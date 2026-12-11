@@ -340,3 +340,87 @@ def test_skips_neighbor_when_latest_post_has_few_comments(env):
             post.pop("comment_count", None)
         else:
             post["comment_count"] = old
+
+
+def _post_in(page, text):
+    page.wait_for_selector("#naverComment__write_textarea")
+    if page.query_selector(".u_cbox_guide") and page.is_visible(".u_cbox_guide"):
+        page.click(".u_cbox_guide")
+    page.evaluate("t => { const e = document.querySelector('#naverComment__write_textarea'); e.innerText = t; }", text)
+    page.click("#demoUpload")
+    page.wait_for_timeout(700)
+
+
+def _reset(eng, db, v):
+    from kkaebi.demo import data
+
+    eng.my_blog_id = eng.my_blog_id or data.MY_ID
+    db.update_visit(v.id, status="review", comment_text=None, approved_at=None, completed_at=None)
+
+
+def test_detects_edited_comment_without_create_signal(env):
+    """써 둔 글을 직접 고쳐서 등록해도(글 내용이 달라도) '내 댓글'이 늘어난 걸로 알아채야 한다."""
+    eng, db, store = env
+    rid = db.list_runs()[0]["id"]
+    v = _by_blog(db, rid)["review_bear"]
+    _reset(eng, db, v)
+    eng._watch = None
+    eng._preload = None
+    db.update_visit(v.id, status="approved", comment_text="원래 써 둔 댓글이에요 곰돌이 귀여워요", approved_at=now())
+    eng._job_draft(v.id)
+    w = eng._watch
+    page = w["page"]
+    page.remove_listener("response", eng._draft_listeners[v.id][0])  # 등록 응답 신호 없이도
+    _post_in(page, "제가 직접 완전히 바꿔 쓴 댓글입니다~ 리뷰 최고!")
+    for _ in range(8):
+        if eng._watch is None:
+            break
+        w["last"] = 0
+        w["mine_at"] = 0
+        eng._poll_draft()
+        time.sleep(0.3)
+    assert db.get_visit(v.id).status == "done"
+    assert page.is_closed()
+
+
+def test_detects_comment_posted_in_preloaded_tab_without_approving(env):
+    """승인하지 않고 미리 열린 댓글 창에서 직접 써서 등록해도 알아서 완료 + 탭 닫기."""
+    eng, db, store = env
+    rid = db.list_runs()[0]["id"]
+    v = _by_blog(db, rid)["forest_walk"]
+    _reset(eng, db, v)
+    eng._watch = None
+    eng._drop_preload()
+    eng._job_preload(v.id)
+    page = eng._preload["page"]
+    _post_in(page, "숲길 사진 보고 저도 걷고 싶어졌어요 :)")
+    for _ in range(6):
+        if eng._preload is None:
+            break
+        eng._preload["last"] = 0
+        eng._poll_preload()
+        time.sleep(0.3)
+    done = db.get_visit(v.id)
+    assert done.status == "done" and "숲길" in (done.comment_text or "")
+    assert page.is_closed() and eng._preload is None
+
+
+def test_background_check_finds_comment_on_review_item(env):
+    """다른 곳(휴대폰 등)에서 직접 댓글을 달아도, 쉬는 동안 '검토 대기' 이웃을 확인해서 완료 처리."""
+    eng, db, store = env
+    rid = db.list_runs()[0]["id"]
+    v = _by_blog(db, rid)["food_lover"]
+    _reset(eng, db, v)
+    eng.logged_in = True
+    eng._watch = None
+    eng._drop_preload()
+    other = eng.browser.ctx.new_page()
+    other.goto(urls.comment_list_url(v.blog_id, v.target_log_no))
+    _post_in(other, "휴대폰으로 직접 남긴 댓글이에요 감자전 최고")
+    other.close()
+    for _ in range(20):
+        eng._review_last = 0
+        eng._bg_review_tick()
+        if db.get_visit(v.id).status == "done":
+            break
+    assert db.get_visit(v.id).status == "done"

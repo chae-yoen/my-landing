@@ -113,6 +113,11 @@ class MainWindow(QMainWindow):
         self._verify_failed: set[int] = set()
         # 답방을 끝냈는데 다음 '검토 대기' 이웃이 아직 없으면, 준비되는 대로 자동으로 다음 이웃을 연다
         self._await_next = False
+        self._changed_vids: set[int] = set()
+        self._refresh_timer = QTimer(self)
+        self._refresh_timer.setSingleShot(True)
+        self._refresh_timer.setInterval(150)
+        self._refresh_timer.timeout.connect(self._flush_changes)
         self._prog_select = False
         # 휴대폰 리모컨
         self.remote = None
@@ -381,7 +386,7 @@ class MainWindow(QMainWindow):
         sig = self.engine.sig
         sig.log.connect(self._append_log)
         sig.visit_changed.connect(self._on_visit_changed)
-        sig.run_changed.connect(lambda rid: rid == self.run_id and self._refresh_run())
+        sig.run_changed.connect(lambda rid: rid == self.run_id and self._on_visit_changed(-1))
         sig.login_changed.connect(self._on_login_changed)
         sig.alert.connect(lambda t, m: QMessageBox.warning(self, t, m))
         sig.state_changed.connect(self._on_state)
@@ -608,13 +613,24 @@ class MainWindow(QMainWindow):
             self._append_log(f"대기 중인 이웃 {st['waiting']}명 — [작업 시작]을 누르면 최신 글 분석과 AI 댓글 생성을 시작해요.")
 
     def _on_visit_changed(self, vid: int):
+        """분석 중엔 변경 신호가 아주 자주 와서, 잠깐(0.15초) 모았다가 한 번에 화면을 고친다(버벅임 방지)."""
+        if self.run_id is None:
+            return
+        self._changed_vids.add(vid)
+        if not self._refresh_timer.isActive():
+            self._refresh_timer.start()
+
+    def _flush_changes(self):
+        vids, self._changed_vids = self._changed_vids, set()
         if self.run_id is None:
             return
         self._refresh_run()
         if self._await_next and (self.current is None or self.current.status in ("done", "skipped")):
-            v = self.db.get_visit(vid)
-            if v is not None and v.run_id == self.run_id and v.status == "review":
-                self._select_next_review()
+            for vid in vids:
+                v = self.db.get_visit(vid)
+                if v is not None and v.run_id == self.run_id and v.status == "review":
+                    self._select_next_review()
+                    break
 
     def _on_table_select(self):
         rows = self.table.selectionModel().selectedRows()

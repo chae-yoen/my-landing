@@ -90,6 +90,7 @@ class NaverBrowser:
         self.channel_used = ""
         self.demo_server = None
         self._cdp_keep = {}
+        self._ahead_page = None
 
     # ------------------------------------------------------------------
     def _channels(self) -> list[str]:
@@ -177,6 +178,7 @@ class NaverBrowser:
         self._closed = True
         self.ctx = None
         self._work_page = None
+        self._ahead_page = None
         self._home_page = None
 
     def mark_closed(self):
@@ -216,13 +218,43 @@ class NaverBrowser:
             self._lighten(self._work_page)
         return self._work_page
 
-    @staticmethod
-    def _lighten(page):
+    @property
+    def ahead_page(self):
+        """다음 이웃 댓글 창을 미리 띄워 두는 두 번째 작업 탭(사진 없이 가볍게)."""
+        if not self.alive:
+            self.start()
+        if self._ahead_page is None or self._ahead_page.is_closed():
+            self._ahead_page = self.ctx.new_page()
+            self._lighten(self._ahead_page)
+        return self._ahead_page
+
+    def is_work_tab(self, p) -> bool:
+        return p is not None and (p is self._work_page or p is self._ahead_page)
+
+    _WORK_BLOCK = [
+        "*.jpg*", "*.jpeg*", "*.png*", "*.gif*", "*.webp*", "*.bmp*", "*.ico*",
+        "*.woff*", "*.ttf*", "*.otf*", "*.mp4*", "*.m3u8*", "*.webm*",
+        "*://*phinf.pstatic.net/*", "*://postfiles.pstatic.net/*", "*://blogfiles.pstatic.net/*",
+        "*://blogthumb.pstatic.net/*",
+    ]
+
+    def _lighten(self, page):
         """프로그램이 글을 '읽기만' 하는 작업 탭에서는 사진·영상·글꼴을 내려받지 않는다.
 
         (글자와 댓글만 필요하므로 훨씬 빨라지고 데이터도 덜 쓴다.
          사용자가 보는 탭(댓글 창, 원본 글 열기)은 그대로 다 보여준다.)
+        브라우저 안에서 바로 막아서(파이썬을 거치지 않음) 두 탭이 동시에 떠도 느려지지 않는다.
         """
+        if not self.demo:
+            try:
+                cdp = self.ctx.new_cdp_session(page)
+                cdp.send("Network.enable")
+                cdp.send("Network.setBlockedURLs", {"urls": self._WORK_BLOCK})
+                self._cdp_keep[id(page)] = cdp
+                return
+            except Exception:
+                pass  # 크로뮴 계열이 아니면 아래 방식으로
+
         def handler(route, request):
             if request.resource_type in ("image", "media", "font"):
                 return route.abort()
@@ -240,12 +272,13 @@ class NaverBrowser:
             time.sleep(wait)
         self._last_nav = time.time()
 
-    def goto(self, url: str, page=None, settle: bool = True, referer: str | None = None):
+    def goto(self, url: str, page=None, settle: bool = True, referer: str | None = None,
+             wait: str = "domcontentloaded"):
         """자동 페이지 이동(속도 제한 + 차단 감지 포함)."""
         page = page or self.page
         self._respect_gap()
         kw = {"referer": referer} if referer else {}
-        resp = page.goto(url, wait_until="domcontentloaded", timeout=30000, **kw)
+        resp = page.goto(url, wait_until=wait, timeout=30000, **kw)
         status = resp.status if resp else 0
         if status == 429:
             raise BlockedByNaver("네이버가 요청이 너무 많다고 응답했어요(429). 한참 쉬었다가 다시 시도해 주세요.")

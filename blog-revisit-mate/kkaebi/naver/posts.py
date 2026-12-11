@@ -262,9 +262,14 @@ class PostReader:
     def latest_post(self, blog_id: str) -> Post:
         return self.read_post(self.latest_ref(blog_id))
 
-    def latest_ref(self, blog_id: str) -> PostRef:
-        """공지·오래된 글 조건을 따져 답방할 최신 글 하나를 고른다(본문은 아직 안 읽음)."""
-        refs = self.list_recent(blog_id)
+    def latest_ref(self, blog_id: str, refs: list[PostRef] | None = None) -> PostRef:
+        """공지·오래된 글 조건을 따져 답방할 최신 글 하나를 고른다(본문은 아직 안 읽음).
+
+        refs: 미리 받아 둔 글 목록이 있으면 그걸 쓴다(브라우저 이동 없음).
+        """
+        if refs is not None and not refs:
+            raise SkipVisit("게시글이 없어서 답방 대상에서 제외했어요(글이 없거나 비공개 블로그)")
+        refs = refs or self.list_recent(blog_id)
         kw = self.b.sel["notice_keywords"]
         max_age = int(getattr(self.b.settings, "max_post_age_days", 0) or 0)
         for ref in refs[:6]:
