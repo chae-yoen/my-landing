@@ -16,6 +16,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections import deque
 from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -110,6 +111,8 @@ class RemoteServer:
         self.port = port
         self.token = token
         self.last_seen = 0.0
+        # 최근 접속 시도 (연결 문제 진단용) [(시각, 주소, 결과)]
+        self.attempts: deque = deque(maxlen=8)
         self._httpd: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
 
@@ -191,9 +194,13 @@ class RemoteServer:
                 m = c.get(COOKIE)
                 return bool(m and server.token and hmac.compare_digest(m.value, server.token))
 
+            def _note(self, result: str):
+                server.attempts.append((time.time(), self.client_address[0], result))
+
             def _allowed(self) -> bool:
                 if client_allowed(self.client_address[0]):
                     return True
+                self._note("막음(집 와이파이·Tailscale 주소가 아님)")
                 self._send(403, "이 주소에서는 접속할 수 없어요.".encode("utf-8"), "text/plain; charset=utf-8")
                 return False
 
@@ -206,16 +213,20 @@ class RemoteServer:
                     t = (parse_qs(u.query).get("t") or [""])[0]
                     if t:
                         if server.token and hmac.compare_digest(t, server.token):
+                            self._note("QR 로 접속 성공")
                             # 비밀 코드는 주소창에서 지우고 쿠키로만 기억(30일)
                             ck = f"{COOKIE}={server.token}; Path=/; Max-Age=2592000; HttpOnly; SameSite=Strict"
                             self._send(303, b"", "text/plain", {"Location": "/", "Set-Cookie": ck})
                         else:
+                            self._note("접속 코드가 맞지 않음(예전 QR)")
                             self._send(401, _msg_page("접속 코드가 맞지 않아요. PC 프로그램의 QR 을 다시 찍어 주세요."), "text/html; charset=utf-8")
                         return
                     if not self._authed():
+                        self._note("접속 코드 없음(QR 로 다시 열어야 함)")
                         self._send(401, _msg_page("PC 프로그램의 [📱 휴대폰으로 하기]에 있는 QR 을 휴대폰 카메라로 찍어 주세요."), "text/html; charset=utf-8")
                         return
                     server.last_seen = time.time()
+                    self._note("리모컨 화면 열림")
                     self._send(200, PAGE_HTML.encode("utf-8"), "text/html; charset=utf-8")
                     return
                 if u.path == "/api/state":

@@ -72,3 +72,28 @@ def test_server_requires_secret_code():
         assert srv.active
     finally:
         srv.stop()
+
+
+def test_firewall_script_only_opens_remote_ports_for_home_networks():
+    from kkaebi.remote import firewall
+
+    exe = r"C:\Users\me\Desktop\깨비의블로그답방메이트\깨비의'블로그.exe"
+    sc = firewall.build_script(exe)
+    assert "-Direction Inbound -Action Allow -Protocol TCP -LocalPort '8765-8774'" in sc
+    assert "'LocalSubnet','100.64.0.0/10'" in sc and "-Profile Any" in sc
+    assert "깨비의''블로그.exe'" in sc  # 따옴표가 든 경로도 안전하게
+    # 파이썬으로 실행 중일 때는 python.exe 규칙을 지우지 않음
+    assert "Get-NetFirewallApplicationFilter" not in firewall.build_script(None)
+    assert firewall.program_path() is None
+
+
+def test_server_records_attempts():
+    srv = RemoteServer(FakeApi(), 18780, "code-xyz")
+    port = srv.start()
+    try:
+        _req(f"http://127.0.0.1:{port}/")
+        _req(f"http://127.0.0.1:{port}/?t=code-xyz")
+        res = [a[2] for a in srv.attempts]
+        assert any("코드 없음" in r for r in res) and any("성공" in r for r in res)
+    finally:
+        srv.stop()
