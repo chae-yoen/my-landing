@@ -43,6 +43,8 @@ class DemoNaver:
     def handle(self, route, request):
         u = urlparse(request.url)
         host = u.netloc.lower()
+        if u.scheme == "file":  # 프로그램 안내 화면(내 PC 파일)은 그대로 연다
+            return route.continue_()
         if not (host == "naver.com" or host.endswith(".naver.com")):
             return route.abort()
         try:

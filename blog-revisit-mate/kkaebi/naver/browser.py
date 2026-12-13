@@ -23,6 +23,8 @@ from .errors import BlockedByNaver, BrowserUnavailable
 
 log = logging.getLogger(__name__)
 
+_NO_POPUP_JS = "try { window.open = function () { return null; }; } catch (e) {}"
+
 _SELECTORS_FILE = Path(__file__).with_name("selectors.json")
 
 
@@ -142,6 +144,8 @@ class NaverBrowser:
         self.demo_server = None
         self._cdp_keep = {}
         self._front_page = None  # 사용자에게 마지막으로 보여 준 탭
+        self._popups = []  # 분석용 탭에서 네이버 화면이 스스로 띄운 새 창(빈 창) → 바로 닫음
+        self.popups_closed = 0
         self._last_api = 0.0
         self.wait_hook = None  # 엔진이 넣어 줌: 기다리는 틈에 사용자 댓글 등록 확인
         self._ahead_page = None
@@ -224,6 +228,7 @@ class NaverBrowser:
             self.demo_server = DemoNaver()
             self.ctx.route("**/*", self.demo_server.handle)
             self.demo_server.install_login_cookie(self.ctx)
+        self.ctx.on("page", self._on_new_page)
         self._work_page = self.ctx.pages[0] if self.ctx.pages else self.ctx.new_page()
         self._lighten(self._work_page)
         self._label_work_tab(self._work_page)
@@ -291,12 +296,28 @@ class NaverBrowser:
         return p
 
     @staticmethod
-    def _label_work_tab(p):
+    def _local_page(name: str, content: str) -> str:
+        """안내 화면을 내 PC의 작은 파일로 만들어 그 주소를 돌려준다.
+
+        빈 탭(about:blank)에 글자만 넣어 두면, 엣지가 안 보는 탭을 재웠다가 다시 열 때 내용이 사라져
+        '빈 창'으로 보였다. 파일 주소로 열면 다시 열려도 그대로 보인다.
+        """
+        f = data_dir() / "pages" / name
+        f.parent.mkdir(parents=True, exist_ok=True)
+        if not f.exists() or f.read_text(encoding="utf-8") != content:
+            f.write_text(content, encoding="utf-8")
+        return f.resolve().as_uri()
+
+    @classmethod
+    def _label_work_tab(cls, p):
         try:
             if (p.url or "about:blank") == "about:blank":
-                p.set_content(_WORK_TAB_HTML)
+                p.goto(cls._local_page("work.html", _WORK_TAB_HTML), wait_until="domcontentloaded", timeout=5000)
         except Exception:
-            pass
+            try:
+                p.set_content(_WORK_TAB_HTML)
+            except Exception:
+                pass
 
     def front(self, p):
         """사용자가 볼 탭을 맨 앞에 세우고 기억해 둔다(새 탭이 생겨도 다시 이 탭을 앞으로)."""
@@ -428,6 +449,11 @@ async ([urls, ms, conc]) => {
          사용자가 보는 탭(댓글 창, 원본 글 열기)은 그대로 다 보여준다.)
         브라우저 안에서 바로 막아서(파이썬을 거치지 않음) 두 탭이 동시에 떠도 느려지지 않는다.
         """
+        try:
+            # 이 탭에서 네이버 화면이 새 창을 띄우지 못하게(사용자 눈엔 빈 창만 생김)
+            page.add_init_script(_NO_POPUP_JS)
+        except Exception:
+            pass
         if not self.demo:
             try:
                 cdp = self.ctx.new_cdp_session(page)
@@ -447,6 +473,32 @@ async ([urls, ms, conc]) => {
             page.route("**/*", handler)
         except Exception:
             pass
+
+    def _on_new_page(self, p):
+        """분석용 탭(사용자가 안 보는 탭)에서 열린 새 창은 사용자에게 빈 창으로 보이기만 하므로 닫을 목록에 넣는다.
+        (사용자가 댓글 창 등에서 직접 연 새 창은 건드리지 않음)"""
+        try:
+            op = p.opener()
+        except Exception:
+            return
+        if op is not None and (op is self._work_page or op is self._ahead_page):
+            self._popups.append(p)
+
+    def reap_popups(self) -> int:
+        """분석용 탭이 띄운 새 창을 닫는다(작업 스레드에서 자주 부름)."""
+        n = 0
+        while self._popups:
+            p = self._popups.pop()
+            try:
+                if not p.is_closed():
+                    p.close()
+                    n += 1
+            except Exception:
+                pass
+        if n:
+            self.popups_closed += n
+            self._restore_front()
+        return n
 
     def _respect_gap(self):
         gap = max(0.5, float(self.settings.nav_gap_sec))
@@ -527,10 +579,14 @@ async ([urls, ms, conc]) => {
         if p is None or p.is_closed():
             p = self.ctx.new_page()
             self._home_page = p
+        content = _HOME_HTML.replace("{msg}", html.escape(msg or _HOME_DEFAULT_MSG))
         try:
-            p.set_content(_HOME_HTML.replace("{msg}", html.escape(msg or _HOME_DEFAULT_MSG)))
+            p.goto(self._local_page("home.html", content), wait_until="domcontentloaded", timeout=5000)
         except Exception:
-            pass
+            try:
+                p.set_content(content)
+            except Exception:
+                pass
         if front:
             self.front(p)
         return p
@@ -708,13 +764,13 @@ async ([urls, ms, conc]) => {
         stop = stop or (lambda: False)
         filled = False
         last_err = ""
-        for attempt in range(3):
+        for attempt in range(2):  # 오래 붙잡고 있지 않게(분석도 그동안 멈춤): 안 되면 복사해 둔 걸 붙여넣기
             if stop():
                 return True
             if attempt:
                 # 댓글 창이 닫혔거나(바깥을 눌러 시트가 내려감 등) 화면이 바뀌었으면 댓글 창을 새로 연다
                 try:
-                    p.goto(url, wait_until="domcontentloaded")
+                    p.goto(url, wait_until="domcontentloaded", timeout=20000)
                 except Exception as e:
                     if "closed" in str(e).lower():
                         raise

@@ -288,6 +288,8 @@ class Engine(QThread):
 
     def _idle_tick(self):
         """할 일(작업 요청)이 없을 때 매번: 로그인·댓글 창·뒤에서 등록 확인."""
+        if self.browser is not None and self.browser._popups:
+            self.browser.reap_popups()
         if self._waiting_login and time.time() - self._last_login_poll > 2.5:
             self._last_login_poll = time.time()
             self._poll_login()
@@ -406,8 +408,9 @@ class Engine(QThread):
             return
         self._in_hook = True
         try:
-            if self._watch and time.time() - self._watch["last"] > 0.7:
-                self._poll_draft(allow_reread=False)
+            # 뒤에서 다른 블로그를 확인하는 중이어도 [승인하고 등록하러 가기]는 기다리지 않고 바로 연다
+            # (전엔 그 확인이 끝날 때까지 몇 초~수십 초 동안 '안 열리는' 것처럼 보였음)
+            self._service_user(light=True)
             if self._preload and time.time() - self._preload.get("last", 0) > 1.5:
                 self._poll_preload()
         finally:
@@ -434,6 +437,8 @@ class Engine(QThread):
         작업 탭을 이동해야 하는 '목록 다시 읽기' 확인은 하지 않는다.
         """
         self._check_deadline()
+        if self.browser is not None and self.browser._popups:
+            self.browser.reap_popups()
         allowed = self._LIGHT_JOBS if light else self._USER_JOBS
         later = []
         while True:
@@ -442,7 +447,14 @@ class Engine(QThread):
             except queue.Empty:
                 break
             if job[0] in allowed:
-                self._run_job(*job)
+                t0 = time.time()
+                try:
+                    self._run_job(*job)
+                finally:
+                    # 사용자 작업(댓글 창 열기 등)에 쓴 시간은 이웃 분석 시간 제한에서 빼 준다
+                    # (안 그러면 지금 분석하던 이웃이 '너무 오래 걸림'으로 잘못 넘어감)
+                    if self._step_deadline:
+                        self._step_deadline += time.time() - t0
             else:
                 later.append(job)
         for job in later:
@@ -500,7 +512,8 @@ class Engine(QThread):
 
         w = {"visit_id": visit_id, "page": page, "created": False, "last": time.time(),
              "started": time.time(), "checks": 0, "closed": False, "create_resps": [], "listed_hits": 0,
-             "mine0": None, "mine_at": 0.0, "had_text": False, "empty_since": 0.0, "noted": ""}
+             "mine0": None, "mine_at": 0.0, "had_text": False, "empty_since": 0.0, "noted": "",
+             "loads": 0, "loads_fill": 0, "refills": 0, "url": url}
 
         def on_response(resp):
             try:
@@ -514,9 +527,13 @@ class Engine(QThread):
         def on_close(_p=None):
             w["closed"] = True
 
+        def on_load(_p=None):
+            w["loads"] += 1  # 탭이 새로 불러와짐(엣지가 재웠다 깨움 등) → 써 둔 댓글이 사라졌을 수 있음
+
         # 써 넣기 '전에' 먼저 지켜보기 시작한다: 써 넣는 도중에 사용자가 [등록]을 눌러도 놓치지 않게
         page.on("response", on_response)
         page.on("close", on_close)
+        page.on("domcontentloaded", on_load)
         self._draft_listeners[visit_id] = (on_response, on_close)
         self._watch = w
         self._draft_pages[visit_id] = page
@@ -535,6 +552,7 @@ class Engine(QThread):
             filled = b.fill_draft(page, url, text, stop=user_posted, hold_sec=hold)
         finally:
             self.sig.busy.emit("")
+        w["loads_fill"] = w["loads"]
         if not (w["created"] or w["closed"]):
             r = self._tab_state(page, text)
             k = (r or {}).get("k") or {}
@@ -549,6 +567,39 @@ class Engine(QThread):
         else:
             self._log(f"{v.nickname}님 글 댓글 창을 열었어요. 댓글이 복사돼 있으니 붙여넣기(Ctrl+V) 후 [등록]을 눌러 주세요.")
         self.sig.draft_opened.emit(visit_id, filled)
+
+    def _refill_after_reload(self, v, w):
+        """댓글 창 탭이 저절로 새로고침돼(엣지가 안 보던 탭을 재웠다 깨우는 등) 써 둔 댓글이 사라졌으면 다시 써 넣는다.
+
+        [등록]은 여전히 사용자가 누른다. 등록 신호가 하나라도 있으면 다시 쓰지 않는다(두 번 등록 방지).
+        """
+        w["refills"] += 1
+        w["loads_fill"] = w["loads"]
+        page = w["page"]
+        text = v.comment_text or ""
+
+        def user_posted() -> bool:
+            return bool(w["created"] or w["closed"])
+
+        t0 = time.time()
+        try:
+            ok = self.browser.fill_draft(page, w["url"], text, stop=user_posted)
+        except Exception as e:
+            if _is_closed_error(e):
+                w["closed"] = True
+                return
+            log.warning("refill after reload failed: %s", e)
+            ok = False
+        finally:
+            w["loads_fill"] = w["loads"]
+            if self._step_deadline:  # 다시 써 넣는 시간은 이웃 분석 시간 제한에서 빼 준다
+                self._step_deadline += time.time() - t0
+        w["had_text"] = False
+        w["empty_since"] = 0.0
+        if ok and not user_posted():
+            self._log(f"{v.nickname}님 댓글 창이 새로고침돼서 댓글이 지워졌길래 다시 써 뒀어요. [등록]만 눌러 주세요!")
+        elif not ok:
+            self._log(f"{v.nickname}님 댓글 창이 새로고침돼서 댓글이 지워졌어요. 복사해 둔 댓글을 붙여넣기(Ctrl+V) 해 주세요.")
 
     def _close_other_comment_tabs(self, keep_visit: int):
         """지금 이웃 말고 다른 이웃 댓글 탭(미리 연 탭 포함)은 모두 닫는다 → 화면엔 댓글 창 하나만."""
@@ -1087,6 +1138,11 @@ class Engine(QThread):
             self._bg_schedule(v.id, 2)
             self._show_home_if_free()
             self._log(f"{v.nickname}님 댓글 창이 닫혔어요. 등록했는지는 뒤에서 알아서 확인할게요 👀")
+            return
+        if (not posted and not clicked and r and r.get("ready") and r["boxLen"] == 0 and not r["listed"]
+                and w["loads"] > w["loads_fill"] and w["refills"] < 3
+                and (w["mine0"] is None or r["mine"] <= w["mine0"])):
+            self._refill_after_reload(v, w)
             return
         if not posted:
             return

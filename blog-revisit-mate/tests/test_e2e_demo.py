@@ -677,3 +677,36 @@ def test_close_draft_job_closes_the_users_tab(env):
     db.update_visit(v.id, status="done", verify_method="user", completed_at=now())
     eng._job_close_draft(v.id)
     assert page.is_closed() and eng._watch is None and v.id not in eng._draft_pages
+
+
+def test_comment_is_written_back_after_tab_reloads(env):
+    """엣지가 댓글 탭을 재웠다 깨우는 등으로 새로고침되면, 지워진 댓글을 다시 써 둔다(등록은 안 함)."""
+    eng, db, store = env
+    rid = db.list_runs()[0]["id"]
+    v = _by_blog(db, rid)["forest_walk"]
+    _reset(eng, db, v)
+    text = "숲길 산책 사진 보니까 마음이 편해져요 다음 글도 기대할게요"
+    db.update_visit(v.id, status="approved", comment_text=text, approved_at=now())
+    eng._job_draft(v.id)
+    w = eng._watch
+    page = w["page"]
+    box = "e => (e.value !== undefined ? e.value : e.innerText) || ''"
+    assert text in page.eval_on_selector("#naverComment__write_textarea", box)
+    page.reload(wait_until="domcontentloaded")
+    page.wait_for_selector("#naverComment__write_textarea")
+    logs = []
+    eng.sig.log.connect(logs.append)
+    for _ in range(10):
+        w["last"] = 0
+        eng._poll_draft()
+        if w["refills"]:
+            break
+        time.sleep(0.3)
+    assert w["refills"] == 1, logs
+    assert text in page.eval_on_selector("#naverComment__write_textarea", box)
+    assert db.get_visit(v.id).status == "approved"  # 등록은 여전히 사용자가
+    assert any("다시 써 뒀어요" in m for m in logs), logs
+    # 그 뒤로는 새로고침이 없으면 또 쓰지 않음
+    eng._poll_draft()
+    assert w["refills"] == 1
+    eng._job_close_draft(v.id)
