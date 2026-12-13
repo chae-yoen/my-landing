@@ -233,6 +233,13 @@ def _finished_body(req) -> str | None:
         return None
 
 
+_READY_JS = """([sel, texts]) => {
+  try { if (document.querySelector(sel)) return 'ready'; } catch (e) {}
+  const b = document.body ? document.body.innerText : '';
+  return texts.some(t => b.includes(t)) ? 'text' : '';
+}"""
+
+
 class CommentReader:
     def __init__(self, browser):
         self.b = browser
@@ -351,16 +358,22 @@ async (urls) => {
                 if hook:
                     hook()  # 기다리는 동안 사용자 작업(댓글 창 열기 등)을 먼저 처리
 
+            # 댓글 영역이 뜨거나, '댓글을 사용하지 않는 글'·'비공개/삭제' 문구가 보이면 바로 다음으로
+            # (전엔 댓글을 막아 둔 글에서 10초 넘게 기다렸음)
+            stop_texts = list(self.b.sel["comment_disabled_texts"]) + list(self.b.sel["unavailable_texts"])
+            settled = "ready"
             deadline = time.time() + 10
             while time.time() < deadline:
                 try:
-                    if page.query_selector(ready_sel):
+                    settled = page.evaluate(_READY_JS, [ready_sel, stop_texts])
+                    if settled:
                         break
-                except Exception:
-                    pass
+                except Exception as e:
+                    if "closed" in str(e).lower():
+                        raise
                 tick()
-            # 댓글 목록 응답이 도착할 때까지만 잠깐 기다린다(최대 3초)
-            deadline = time.time() + 3
+            # 댓글 목록 응답이 도착할 때까지만 잠깐 기다린다(최대 3초, 댓글을 막아 둔 글은 기다리지 않음)
+            deadline = time.time() + (3 if settled == "ready" else 0)
             while not captured and time.time() < deadline:
                 tick()
             page.wait_for_timeout(200)

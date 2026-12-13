@@ -142,7 +142,9 @@ class MainWindow(QMainWindow):
         # 휴대폰 리모컨
         self.remote = None
         self.remote_api = None
-        self.setWindowTitle(APP_NAME)
+        from .. import RELEASE
+
+        self.setWindowTitle(f"{APP_NAME}  {RELEASE}")  # 어떤 버전을 켰는지 바로 보이게
         self.setWindowIcon(app_icon())
         self.resize(1320, 900)
         self._build()
@@ -461,6 +463,9 @@ class MainWindow(QMainWindow):
 
     # ================================================================ 시작 안내
     def _startup_notice(self):
+        from .. import RELEASE
+
+        self._append_log(f"깨비 답방 메이트 {RELEASE} 를 켰어요.")
         if self.reset_count:
             self._append_log(f"이전에 중단된 작업 {self.reset_count}건을 '대기'로 되돌렸어요. [작업 시작]으로 이어서 할 수 있어요.")
         if not secrets_store.get_api_key():

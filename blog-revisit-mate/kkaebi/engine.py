@@ -1429,7 +1429,7 @@ class Engine(QThread):
             self._pool.submit(self._generate, v.id)
         except SkipVisit as e:
             self.db.update_visit(v.id, status="skipped", error_reason=str(e), target_body=None)
-            self._log(f"{v.nickname}님 건너뜀: {e}")
+            self._log(f"{v.nickname}님 건너뜀: {e} ({time.time() - step_t0:.1f}초)")
             self._consecutive_errors = 0
         except StepTooSlow:
             self._stuck_retry(v, s)
