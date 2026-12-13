@@ -90,6 +90,16 @@ def rss_url(blog_id: str) -> str:
     return f"https://rss.blog.naver.com/{blog_id}.xml"
 
 
+def cbox_list_api_url(blog_no: str, log_no: str, page: int = 1) -> str:
+    """네이버 블로그 댓글 창이 부르는 댓글 목록(100개씩, 최신 댓글이 앞)."""
+    return "https://apis.naver.com/commentBox/cbox/web_naver_list_json.json?" + urlencode({
+        "ticket": "blog", "templateId": "default", "pool": "blogid", "_cv": "", "lang": "ko", "pageType": "more",
+        "country": "", "objectId": f"{blog_no}_201_{log_no}", "categoryId": "", "pageSize": 100, "indexSize": 10,
+        "groupId": blog_no, "listType": "OBJECT", "page": page, "initialize": "true", "followSize": 5,
+        "userType": "", "useAltSort": "true", "replyPageSize": 10, "showReply": "true",
+    })
+
+
 def post_list_api_url(blog_id: str) -> str:
     return f"https://m.blog.naver.com/api/blogs/{blog_id}/post-list?categoryNo=0&itemCount=10&page=1"
 

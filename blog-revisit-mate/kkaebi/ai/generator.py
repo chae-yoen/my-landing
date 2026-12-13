@@ -77,7 +77,7 @@ class CommentGenerator:
         if self._client is None:
             import anthropic
 
-            self._client = anthropic.Anthropic(api_key=self.api_key, timeout=90.0, max_retries=2)
+            self._client = anthropic.Anthropic(api_key=self.api_key, timeout=45.0, max_retries=2)  # 짧은 댓글: 오래 멈춰 있지 않게
         return self._client
 
     # ------------------------------------------------------------------

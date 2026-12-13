@@ -87,9 +87,24 @@ class PostListPrefetcher:
                     self._queue.append(bid)
             self._cv.notify()
 
+    def want_first(self, blog_id: str):
+        """지금 바로 필요한 이웃: 줄 맨 앞으로(뒤에 줄 서서 기다리지 않게)."""
+        with self._cv:
+            if not blog_id or blog_id in self._cache or blog_id == self._busy:
+                return
+            try:
+                self._queue.remove(blog_id)
+            except ValueError:
+                pass
+            self._queue.appendleft(blog_id)
+            self._cv.notify()
+
     def get(self, blog_id: str, wait: float = 0.0) -> list[PostRef] | None:
         """받아 둔 목록. [] = 글이 없거나 없는 블로그(확실), None = 모름(브라우저로 확인). 받는 중이면 wait 초까지 기다림."""
         end = time.time() + wait
+        if self._paused_until > time.time():
+            wait = 0.0  # 네이버가 쉬라고 해서 쉬는 중: 기다리지 말고 원래 방식으로
+            end = time.time()
         with self._cv:
             while blog_id not in self._cache and (blog_id == self._busy or blog_id in self._queue):
                 left = end - time.time()

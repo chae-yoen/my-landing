@@ -116,6 +116,35 @@ def comments_from_payload(payload) -> list[Comment]:
     return out
 
 
+def read_comments_direct(browser, blog_id: str, blog_no: str, log_no: str, max_pages: int) -> CommentPage | None:
+    """댓글 창을 열지 않고 댓글 목록만 바로 읽는다(최신 댓글부터 100개씩). 못 읽으면 None → 원래 방식으로."""
+    if not blog_no:
+        return None
+    referer = urls.comment_list_url(blog_id, log_no)
+    out: list[Comment] = []
+    pages = 0
+    for n in range(1, max(1, max_pages) + 1):
+        text = browser.api_get(urls.cbox_list_api_url(blog_no, log_no, n), referer)
+        if not text:
+            return None if n == 1 else CommentPage(comments=out, pages_checked=pages)
+        try:
+            data = parse_jsonp(text)
+        except Exception:
+            return None if n == 1 else CommentPage(comments=out, pages_checked=pages)
+        if not isinstance(data, dict) or data.get("success") is not True:
+            return None if n == 1 else CommentPage(comments=out, pages_checked=pages)
+        pages += 1
+        out.extend(comments_from_payload(data))
+        pm = (data.get("result") or {}).get("pageModel") or {}
+        try:
+            last = int(pm.get("lastPage") or pm.get("totalPages") or 1)
+        except (TypeError, ValueError):
+            last = 1
+        if n >= last:
+            break
+    return CommentPage(comments=out, pages_checked=pages)
+
+
 _DOM_JS = r"""
 (sel) => {
   const first = (root, list) => { for (const s of list) { try { const e = root.querySelector(s); if (e) return e; } catch (e) {} } return null; };

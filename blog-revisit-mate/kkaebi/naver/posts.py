@@ -25,6 +25,7 @@ class PostRef:
     category: str = ""
     published: datetime | None = None  # 알 수 있을 때만 (RSS pubDate 등)
     comments: int | None = None  # 이 글의 댓글 수 (글 목록 응답에서 알 수 있을 때만)
+    blog_no: str = ""  # 블로그 번호(글 목록 응답에 있을 때만) → 댓글 목록을 바로 읽을 때 씀
 
 
 def _parse_date(v) -> datetime | None:
@@ -105,6 +106,7 @@ def parse_post_list_json(data, blog_id: str) -> list[PostRef]:
                         blog_id, str(ln), re.sub(r"<[^>]+>", "", str(title)).strip(), str(o.get("categoryName") or ""),
                         _parse_date(o.get("addDate") or o.get("addDateTime")),
                         _to_int(o.get("commentCnt")),
+                        str(o.get("blogNo") or ""),
                     ))
                 return
             for v in o.values():

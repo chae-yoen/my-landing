@@ -23,6 +23,10 @@ from .errors import BlockedByNaver, BrowserUnavailable
 _SELECTORS_FILE = Path(__file__).with_name("selectors.json")
 
 
+_WORK_TAB_HTML = """<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>깨비 분석용 탭</title>
+<style>body{font-family:sans-serif;margin:0;display:flex;align-items:center;justify-content:center;height:90vh;color:#555;background:#f7faf8}
+div{text-align:center;line-height:1.7}b{color:#03C75A;font-size:20px}</style></head>
+<body><div><b>🔎 깨비 분석용 탭</b><br>프로그램이 이웃 글을 읽을 때 쓰는 탭이에요.<br>신경 쓰지 않아도 돼요. (닫으면 필요할 때 다시 열려요)</div></body></html>"""
 _HOME_DEFAULT_MSG = "다음 '검토 대기' 이웃을 준비하고 있어요. 준비되면 그 이웃의 댓글 창이 자동으로 열려요."
 _HOME_HTML = """<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>깨비 답방 메이트</title>
 <style>body{font-family:'Malgun Gothic','Apple SD Gothic Neo',sans-serif;background:#fff;color:#222;
@@ -133,6 +137,8 @@ class NaverBrowser:
         self.channel_used = ""
         self.demo_server = None
         self._cdp_keep = {}
+        self._front_page = None  # 사용자에게 마지막으로 보여 준 탭
+        self._last_api = 0.0
         self.wait_hook = None  # 엔진이 넣어 줌: 기다리는 틈에 사용자 댓글 등록 확인
         self._ahead_page = None
 
@@ -216,6 +222,7 @@ class NaverBrowser:
             self.demo_server.install_login_cookie(self.ctx)
         self._work_page = self.ctx.pages[0] if self.ctx.pages else self.ctx.new_page()
         self._lighten(self._work_page)
+        self._label_work_tab(self._work_page)
         self.log(f"브라우저 실행 완료 ({self.channel_used}{', 데모' if self.demo else ''})")
 
     def _on_closed(self):
@@ -224,6 +231,7 @@ class NaverBrowser:
         self._work_page = None
         self._ahead_page = None
         self._home_page = None
+        self._front_page = None
 
     def mark_closed(self):
         """창이 닫혔다는 것을 확실히 표시(Playwright 자체는 유지해서 다음에 바로 다시 열 수 있게)."""
@@ -258,8 +266,7 @@ class NaverBrowser:
         if not self.alive:
             self.start()
         if self._work_page is None or self._work_page.is_closed():
-            self._work_page = self.ctx.new_page()
-            self._lighten(self._work_page)
+            self._work_page = self._new_work_tab()
         return self._work_page
 
     @property
@@ -268,9 +275,80 @@ class NaverBrowser:
         if not self.alive:
             self.start()
         if self._ahead_page is None or self._ahead_page.is_closed():
-            self._ahead_page = self.ctx.new_page()
-            self._lighten(self._ahead_page)
+            self._ahead_page = self._new_work_tab()
         return self._ahead_page
+
+    def _new_work_tab(self):
+        """분석용 탭을 새로 만든다: 빈(about:blank) 탭으로 두지 않고, 사용자가 보던 탭이 계속 앞에 있게."""
+        p = self.ctx.new_page()
+        self._lighten(p)
+        self._label_work_tab(p)
+        self._restore_front()
+        return p
+
+    @staticmethod
+    def _label_work_tab(p):
+        try:
+            if (p.url or "about:blank") == "about:blank":
+                p.set_content(_WORK_TAB_HTML)
+        except Exception:
+            pass
+
+    def front(self, p):
+        """사용자가 볼 탭을 맨 앞에 세우고 기억해 둔다(새 탭이 생겨도 다시 이 탭을 앞으로)."""
+        try:
+            p.bring_to_front()
+            self._front_page = p
+        except Exception:
+            pass
+
+    def _restore_front(self):
+        p = self._front_page
+        if p is not None and not p.is_closed():
+            try:
+                p.bring_to_front()
+            except Exception:
+                pass
+
+    _API_FETCH_JS = """
+async ([u, ms]) => {
+  const ac = new AbortController();
+  const t = setTimeout(() => ac.abort(), ms);
+  try {
+    const r = await fetch(u, {credentials: 'include', cache: 'no-store', signal: ac.signal});
+    return r.ok ? await r.text() : null;
+  } catch (e) { return null; } finally { clearTimeout(t); }
+}
+"""
+
+    def api_get(self, url: str, referer: str = "", timeout_ms: int = 10000) -> str | None:
+        """탭을 새로 열거나 이동하지 않고, 이미 네이버 블로그 화면인 분석용 탭에서 네이버가 화면에서
+        부르는 목록(글자만)을 그대로 받아 온다(로그인 쿠키 그대로). 댓글 창을 여는 것보다 훨씬 빠르다.
+
+        쓸 수 있는 탭이 없거나 데모면 None → 원래 방식(댓글 창 열기)으로.
+        """
+        if self.demo or not self.alive:
+            return None
+        page = None
+        for p in (self._work_page, self._ahead_page):
+            try:
+                if p is not None and not p.is_closed() and (p.url or "").startswith("https://m.blog.naver.com/"):
+                    page = p
+                    break
+            except Exception:
+                continue
+        if page is None:
+            return None
+        gap = 0.35 - (time.time() - self._last_api)
+        if gap > 0:
+            time.sleep(gap)
+        self._last_api = time.time()
+        try:
+            return page.evaluate(self._API_FETCH_JS, [url, timeout_ms])
+        except Exception as e:
+            if "closed" in str(e).lower() and page.is_closed() and not self.alive:
+                raise
+            return None
 
     def is_work_tab(self, p) -> bool:
         return p is not None and (p is self._work_page or p is self._ahead_page)
@@ -374,7 +452,7 @@ class NaverBrowser:
             self.start()
         p = self.ctx.new_page()
         p.goto(urls.LOGIN_URL, wait_until="domcontentloaded")
-        p.bring_to_front()
+        self.front(p)
 
     def show_home(self, msg: str = "", front: bool = True):
         """안내 탭을 보여 준다.
@@ -393,10 +471,7 @@ class NaverBrowser:
         except Exception:
             pass
         if front:
-            try:
-                p.bring_to_front()
-            except Exception:
-                pass
+            self.front(p)
         return p
 
     def has_home(self) -> bool:
@@ -429,7 +504,7 @@ class NaverBrowser:
             self.start()
         p = self.ctx.new_page()
         p.goto(url, wait_until="domcontentloaded")
-        p.bring_to_front()
+        self.front(p)
         return p
 
     # 댓글 창 탭에서는 글 본문 사진·영상은 받지 않는다(댓글 칸만 필요 → 훨씬 빨리 뜨고 덜 버벅임).
@@ -475,8 +550,14 @@ class NaverBrowser:
             pass
         try:
             p.goto(url, wait_until="commit", timeout=15000)
-        except Exception:
-            pass
+        except Exception as e:
+            if "closed" in str(e).lower():
+                raise
+            # 네이버가 늦게 답하면 빈 탭으로 남지 않게 한 번 더 열어 본다
+            try:
+                p.goto(url, wait_until="commit", timeout=20000)
+            except Exception:
+                pass
         return p
 
     def preload_page(self, url: str, front: bool = True, keep=None):
@@ -490,13 +571,15 @@ class NaverBrowser:
         p = self._new_comment_tab(url)
         try:
             if front:
-                p.bring_to_front()
+                self.front(p)
             elif keep is not None and not keep.is_closed():
-                keep.bring_to_front()
+                self.front(keep)
+            elif self._front_page is not None and not self._front_page.is_closed() and self._front_page is not p:
+                self._restore_front()
             else:
                 for other in reversed(self.ctx.pages):
-                    if other is not p and other is not self._work_page and not other.is_closed():
-                        other.bring_to_front()
+                    if other is not p and not self.is_work_tab(other) and not other.is_closed():
+                        self.front(other)
                         break
         except Exception:
             pass
@@ -510,10 +593,7 @@ class NaverBrowser:
             p = page
         else:
             p = self._new_comment_tab(url)
-        try:
-            p.bring_to_front()
-        except Exception:
-            pass
+        self.front(p)
         return p
 
     def open_comment_draft(self, url: str, text: str, page=None, stop=None, hold_sec: int = 0):
