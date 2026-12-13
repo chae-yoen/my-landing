@@ -219,19 +219,7 @@ class Engine(QThread):
                 if job:
                     self._run_job(*job)
                     continue
-                if self._waiting_login and time.time() - self._last_login_poll > 2.5:
-                    self._last_login_poll = time.time()
-                    self._poll_login()
-                if self._watch and time.time() - self._watch["last"] > 0.7:
-                    self._poll_draft()
-                if self._preload and time.time() - self._preload.get("last", 0) > 1.5:
-                    self._poll_preload()
-                if not self._watch_active():
-                    # 사용자가 댓글 창에 있는 동안엔 다른 블로그 확인(몇 초씩 걸림)을 미뤄서
-                    # 지금 등록하는 댓글을 놓치지 않게 한다
-                    self._bg_verify_tick()
-                    if not self.pipeline_on or self.paused:
-                        self._bg_review_tick()
+                self._idle_tick()
                 if (self.pipeline_on and not self.paused and time.time() >= self._next_step_at
                         and not self._user_is_posting()):
                     self._pipeline_step()
@@ -250,6 +238,26 @@ class Engine(QThread):
             self._pool.shutdown(wait=False, cancel_futures=True)
             if self._prefetch:
                 self._prefetch.stop()
+
+    def _idle_tick(self):
+        """할 일(작업 요청)이 없을 때 매번: 로그인·댓글 창·뒤에서 등록 확인."""
+        if self._waiting_login and time.time() - self._last_login_poll > 2.5:
+            self._last_login_poll = time.time()
+            self._poll_login()
+        if self._watch and time.time() - self._watch["last"] > 0.7:
+            self._poll_draft()
+        if self._preload and time.time() - self._preload.get("last", 0) > 1.5:
+            self._poll_preload()
+        if not self._watch_active():
+            # 사용자가 댓글 창에 있는 동안엔 다른 블로그 확인(몇 초씩 걸림)을 미뤄서
+            # 지금 등록하는 댓글을 놓치지 않게 한다
+            self._bg_verify_tick()
+            if not self.pipeline_on or self.paused:
+                self._bg_review_tick()
+        else:
+            # 단, 휴대폰으로 등록하는 중인 댓글은 PC 댓글 창이 열려 있어도 계속 확인한다
+            # (읽는 동안에도 PC 댓글 창은 계속 살핀다: hook)
+            self._bg_verify_tick(phone_only=True)
 
     def _run_job(self, name: str, args: tuple):
         fn = getattr(self, f"_job_{name}", None)
@@ -354,6 +362,12 @@ class Engine(QThread):
                 self._poll_preload()
         finally:
             self._in_hook = False
+
+    def _wait_with_hook(self, sec: float):
+        end = time.time() + sec
+        while time.time() < end and not self._quit:
+            time.sleep(0.15)
+            self._gap_hook()
 
     def _user_is_posting(self) -> bool:
         """사용자가 막 댓글 창을 열고 써 두는 순간(몇 초)에는 이웃 분석을 잠깐 쉬어 반응을 빠르게 한다.
@@ -771,8 +785,14 @@ class Engine(QThread):
     # ---------------- 휴대폰 리모컨 ----------------
     def _job_phone_watch(self, visit_id: int):
         """휴대폰에서 승인한 댓글: 사용자가 휴대폰으로 붙여넣고 등록할 때까지 몇 분 동안 자주 확인한다."""
+        # 휴대폰으로 넘어갔으니 PC 의 다른 댓글 창은 닫는다(댓글 창은 한 번에 하나만).
+        # 그쪽 댓글도 등록했는지는 뒤에서 계속 확인한다.
+        if self._watch and self._watch["visit_id"] != visit_id:
+            self._stop_watch()
+        self._close_other_comment_tabs(visit_id)
+        self._show_home_if_free()
         t = time.time()
-        self._bg[visit_id] = {"next": t + 10, "n": 0, "old": False, "dense_until": t + 240}
+        self._bg[visit_id] = {"next": t + 8, "n": 0, "old": False, "dense_until": t + 600}
         self.phone_notes[visit_id] = "휴대폰에서 등록하면 몇 초 안에 알아채요. 바로 확인하려면 [✅ 등록했어요]를 눌러 주세요."
 
     def _job_phone_verify(self, visit_id: int):
@@ -783,6 +803,10 @@ class Engine(QThread):
         self.phone_notes[visit_id] = "🔍 등록됐는지 확인하는 중이에요…"
         try:
             ok = self._job_verify(visit_id, auto=True, quiet=True)
+            if not ok and self.db.get_visit(visit_id).status == "approved":
+                # 막 [등록]한 댓글은 네이버 목록에 늦게 뜰 수 있어 잠깐 뒤 한 번 더
+                self._wait_with_hook(2.5)
+                ok = self._job_verify(visit_id, auto=True, quiet=True)
         except BlockedByNaver:
             self.phone_notes[visit_id] = "네이버 보안 확인이 떠서 확인을 멈췄어요. PC 브라우저를 봐 주세요."
             raise
@@ -790,7 +814,7 @@ class Engine(QThread):
             t = time.time()
             self.phone_notes[visit_id] = "아직 내 댓글이 안 보여요. 등록을 눌렀다면 잠깐만 기다려 주세요. 몇 초마다 다시 확인할게요."
             e = self._bg.get(visit_id) or {"n": 0, "old": False}
-            e.update(next=t + 5, dense_until=max(e.get("dense_until", 0), t + 180))
+            e.update(next=t + 5, dense_until=max(e.get("dense_until", 0), t + 300))
             self._bg[visit_id] = e
 
     # ---------------- 뒤에서 등록 여부 확인 (탭을 닫아도 알아챔) ----------------
@@ -818,7 +842,7 @@ class Engine(QThread):
             if vid not in self._bg:
                 self._bg[vid] = {"next": t + 3, "n": 0, "old": self._age_sec(at) > 86400}
 
-    def _bg_verify_tick(self):
+    def _bg_verify_tick(self, phone_only: bool = False):
         t = time.time()
         if t - self._bg_sync_at > 5:
             self._bg_sync_at = t
@@ -826,7 +850,8 @@ class Engine(QThread):
         if not self._bg or not self.logged_in or t - self._bg_last < self._BG_MIN_GAP:
             return
         watched = self._watch["visit_id"] if self._watch else None
-        due = [(e["next"], vid) for vid, e in self._bg.items() if vid != watched and e["next"] <= t]
+        due = [(e["next"], vid) for vid, e in self._bg.items()
+               if vid != watched and e["next"] <= t and (not phone_only or e.get("dense_until", 0) > t)]
         if not due:
             return
         _, vid = min(due)

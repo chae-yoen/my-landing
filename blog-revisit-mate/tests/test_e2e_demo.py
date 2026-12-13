@@ -505,3 +505,64 @@ def test_start_rechecks_review_items_and_skips_already_commented(env):
     got = db.get_visit(v.id)
     assert got.status == "skipped" and "이미 내 댓글" in got.error_reason
     eng.stop(silent=True)
+
+
+def _phone_post(eng, v, text):
+    """휴대폰에서 등록하는 것 흉내: PC 프로그램이 모르는 별도 탭에서 등록하고 닫는다."""
+    page = eng.browser.ctx.new_page()
+    page.goto(urls.comment_list_url(v.blog_id, v.target_log_no))
+    _post_in(page, text)
+    page.close()
+
+
+def test_phone_registered_button_confirms_and_moves_on(env):
+    """휴대폰 리모컨: 휴대폰에서 등록 → [등록했어요] → 완료 (PC 에 다른 댓글 창이 열려 있어도)."""
+    eng, db, store = env
+    rid = db.list_runs()[0]["id"]
+    vs = _by_blog(db, rid)
+    v, other = vs["cafe_hopper"], vs["review_bear"]
+    _reset(eng, db, v)
+    eng._watch = None
+    eng._drop_preload()
+    # PC 에는 다른 이웃 댓글 창이 열린 채(감시 중)
+    _reset(eng, db, other)
+    db.update_visit(other.id, status="approved", comment_text="PC 에 써 둔 댓글", approved_at=now())
+    eng._job_draft(other.id)
+    assert eng._watch_active()
+    db.update_visit(v.id, status="approved", comment_text="휴대폰으로 붙여넣은 댓글이에요 카페 좋아요", approved_at=now())
+    eng._job_phone_watch(v.id)
+    # 휴대폰으로 넘어가면 PC 의 다른 댓글 창은 닫힌다(한 번에 하나만)
+    assert not eng._watch_active() and other.id not in eng._draft_pages
+    _phone_post(eng, v, "휴대폰으로 붙여넣은 댓글이에요 카페 좋아요")
+    eng._job_phone_verify(v.id)
+    assert db.get_visit(v.id).status == "done"
+    eng._stop_watch()
+
+
+def test_phone_post_detected_without_pressing_button(env):
+    """휴대폰에서 등록만 하면 [등록했어요]를 안 눌러도 뒤에서 알아채야 한다(PC 댓글 창이 열려 있어도)."""
+    eng, db, store = env
+    rid = db.list_runs()[0]["id"]
+    vs = _by_blog(db, rid)
+    v, other = vs["forest_walk"], vs["food_lover"]
+    _reset(eng, db, v)
+    _reset(eng, db, other)
+    eng._watch = None
+    eng._drop_preload()
+    eng.logged_in = True
+    db.update_visit(v.id, status="approved", comment_text="폰에서 단 댓글", approved_at=now())
+    eng._job_phone_watch(v.id)
+    # 그 뒤에 PC 에서 다른 댓글 창을 열어 둬도(감시 중) 휴대폰 댓글은 계속 확인해야 한다
+    db.update_visit(other.id, status="approved", comment_text="PC 에 써 둔 댓글2", approved_at=now())
+    eng._job_draft(other.id)
+    assert eng._watch_active()
+    _phone_post(eng, v, "폰에서 단 댓글 (조금 고쳐서)")
+    eng._bg[v.id]["next"] = 0
+    eng._bg_last = 0
+    for _ in range(40):
+        if db.get_visit(v.id).status == "done":
+            break
+        eng._idle_tick()
+        time.sleep(0.25)
+    assert db.get_visit(v.id).status == "done"
+    eng._stop_watch()

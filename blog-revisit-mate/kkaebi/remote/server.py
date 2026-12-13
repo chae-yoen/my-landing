@@ -122,8 +122,10 @@ class RemoteServer:
 
     @property
     def active(self) -> bool:
-        """최근 1분 30초 안에 휴대폰이 접속해 있었는지(휴대폰으로 작업 중인지)."""
-        return self.running and time.time() - self.last_seen < 90
+        """최근 3분 안에 휴대폰이 접속해 있었는지(휴대폰으로 작업 중인지).
+
+        휴대폰은 네이버 앱에서 댓글을 쓰는 동안 리모컨 화면이 멈추므로 넉넉하게 본다."""
+        return self.running and time.time() - self.last_seen < 180
 
     def start(self) -> int:
         if self._httpd:
