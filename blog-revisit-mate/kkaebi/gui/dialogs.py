@@ -133,8 +133,11 @@ class SettingsDialog(QDialog):
             sp.setSuffix(suffix)
             return sp
 
-        self.min_delay = spin(s.min_delay_sec, 1, 120, " 초", True)
-        self.max_delay = spin(s.max_delay_sec, 2, 300, " 초", True)
+        self.min_delay = spin(s.min_delay_sec, 0.5, 120, " 초", True)
+        self.max_delay = spin(s.max_delay_sec, 0.8, 300, " 초", True)
+        for sp in (self.min_delay, self.max_delay):
+            sp.setDecimals(1)
+            sp.setSingleStep(0.1)
         self.nav_gap = spin(s.nav_gap_sec, 1.0, 30, " 초", True)
         self.max_blogs = spin(s.max_blogs_per_run, 1, 200, " 개")
         self.daily = spin(s.daily_comment_limit, 1, 200, " 개")
@@ -155,7 +158,7 @@ class SettingsDialog(QDialog):
         f3.addRow("댓글 더보기 최대 확인 횟수", self.max_pages)
         f3.addRow("최신 글이 이보다 오래되면 제외", self.post_age)
         f3.addRow("최신 글 댓글이 이보다 적으면 제외", self.min_cmt)
-        self.auto_fill = QCheckBox("답방을 끝내면 다음 '검토 대기' 이웃 댓글 칸에 후보 1을 바로 써 두기")
+        self.auto_fill = QCheckBox("댓글을 등록하면 그 탭은 닫고, 다음 '검토 대기' 이웃 댓글 창을 열어 후보 1을 바로 써 두기")
         self.auto_fill.setChecked(s.auto_fill_next)
         f3.addRow("다음 이웃 자동으로 써 두기", self.auto_fill)
         f3.addRow("", _muted(

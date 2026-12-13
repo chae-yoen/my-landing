@@ -7,6 +7,7 @@ import os
 import sys
 import tempfile
 import time
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -622,3 +623,57 @@ def test_one_slow_neighbor_does_not_block_the_run(env, monkeypatch):
     assert got.status == "error" and "너무 오래" in got.error_reason
     assert eng._step_deadline == 0.0
     eng.stop(silent=True)
+
+
+def test_old_pending_confirmations_are_judged_while_another_tab_is_open(env):
+    """지난 '등록 확인 중' 이웃도 (지금 다른 이웃 댓글 창이 열려 있어도) 알아서 판단:
+    등록했으면 답방 완료, 안 했으면 10분 뒤 '검토 대기'로 되돌림. 로그인 표시가 없어도 내 문장으로 찾음."""
+    eng, db, store = env
+    rid = db.list_runs()[0]["id"]
+    vs = _by_blog(db, rid)
+    posted, unposted, current = vs["cafe_hopper"], vs["review_bear"], vs["food_lover"]
+    for v in (posted, unposted, current):
+        _reset(eng, db, v)
+    eng._watch = None
+    eng._drop_preload()
+    eng.logged_in = False  # 로그인 확인 전이어도
+    old = (datetime.now() - timedelta(minutes=30)).isoformat(timespec="seconds")
+    text = "지난번에 써 둔 카페 댓글이에요 빵이 정말 맛있어 보여요"
+    db.update_visit(posted.id, status="approved", comment_text=text, approved_at=old)
+    db.update_visit(unposted.id, status="approved", comment_text="등록 안 하고 둔 댓글이에요 곰돌이 귀여워요", approved_at=old)
+    _phone_post(eng, posted, text)  # 예전에 등록해 둔 댓글
+    db.update_visit(current.id, status="approved", comment_text="지금 쓰는 중인 댓글", approved_at=now())
+    eng._job_draft(current.id)
+    assert eng._watch_active()
+    eng._bg_sync_at = 0
+    logs = []
+    eng.sig.log.connect(logs.append)
+    for _ in range(80):
+        if db.get_visit(posted.id).status == "done" and db.get_visit(unposted.id).status == "review":
+            break
+        for e in eng._bg.values():
+            e["next"] = min(e["next"], time.time())
+        eng._bg_last = 0
+        eng._idle_tick()
+        time.sleep(0.1)
+    assert db.get_visit(posted.id).status == "done"
+    got = db.get_visit(unposted.id)
+    assert got.status == "review" and got.comment_text is None, got.status
+    assert any("검토 대기'로 되돌렸어요" in m for m in logs), logs
+    # 지금 열어 둔 이웃은 건드리지 않음
+    assert db.get_visit(current.id).status == "approved"
+    eng._stop_watch()
+
+
+def test_close_draft_job_closes_the_users_tab(env):
+    """[등록했어요]·[건너뛰기]를 누르면 그 이웃 댓글 탭을 닫는다."""
+    eng, db, store = env
+    rid = db.list_runs()[0]["id"]
+    v = _by_blog(db, rid)["forest_walk"]
+    _reset(eng, db, v)
+    db.update_visit(v.id, status="approved", comment_text="숲길 사진이 정말 시원해 보여요", approved_at=now())
+    eng._job_draft(v.id)
+    page = eng._draft_pages[v.id]
+    db.update_visit(v.id, status="done", verify_method="user", completed_at=now())
+    eng._job_close_draft(v.id)
+    assert page.is_closed() and eng._watch is None and v.id not in eng._draft_pages

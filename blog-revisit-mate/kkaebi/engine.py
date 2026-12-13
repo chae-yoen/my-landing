@@ -74,7 +74,8 @@ class Engine(QThread):
         self._processed = 0
         self._consecutive_errors = 0
         self._ai_errors = 0
-        self._pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="ai")
+        # AI 댓글 만들기는 여러 이웃을 동시에(6명까지) → 블로그 읽는 속도를 AI가 따라가게
+        self._pool = ThreadPoolExecutor(max_workers=6, thread_name_prefix="ai")
         # 댓글 '미리 써 두기' 후 사용자의 [등록] 클릭을 지켜보는 상태
         self._watch: dict | None = None
         # 검토 중인 이웃의 댓글 창을 미리 열어 둔 탭 {"visit_id", "page", "t"}
@@ -301,9 +302,11 @@ class Engine(QThread):
             if not self.pipeline_on or self.paused:
                 self._bg_review_tick()
         else:
-            # 단, 휴대폰으로 등록하는 중인 댓글은 PC 댓글 창이 열려 있어도 계속 확인한다
-            # (읽는 동안에도 PC 댓글 창은 계속 살핀다: hook)
+            # 휴대폰으로 등록하는 중인 댓글은 PC 댓글 창이 열려 있어도 자주 확인하고,
+            # 지난 '등록 확인 중' 이웃들도 조금 느긋하게(8초에 한 번) 계속 확인한다.
+            # (읽는 동안에도 지금 댓글 창은 계속 살핀다: hook + 탭 안 감시 스크립트)
             self._bg_verify_tick(phone_only=True)
+            self._bg_verify_tick(min_gap=8.0)
 
     def _run_job(self, name: str, args: tuple):
         fn = getattr(self, f"_job_{name}", None)
@@ -379,7 +382,7 @@ class Engine(QThread):
         try:
             if self.browser and self.browser.alive and not self._user_tab_open():
                 self.browser.show_home("로그인 완료! 이제 프로그램에서 [댓글 작성자 불러오기] → [작업 시작]을 눌러 주세요. "
-                                       "'검토 대기' 이웃이 생기면 그 이웃의 댓글 창이 여기에 하나씩 열려요.", front=True)
+                                       "'검토 대기' 이웃을 골라 [승인하고 등록하러 가기]를 누르면 그 이웃의 댓글 창이 여기에 하나씩 열려요.", front=True)
         except Exception:
             pass
         self.sig.login_changed.emit(True, self.my_blog_id or "")
@@ -390,8 +393,8 @@ class Engine(QThread):
 
     # ---------------- 사용자 작업 우선 처리 ----------------
     _STEP_LIMIT = 90.0  # 이웃 한 명 분석 최대 시간(초)
-    _USER_JOBS = ("draft", "open", "verify", "check_login", "preload", "phone_watch", "phone_verify")
-    _LIGHT_JOBS = ("draft", "open", "preload")
+    _USER_JOBS = ("draft", "open", "verify", "check_login", "preload", "phone_watch", "phone_verify", "close_draft")
+    _LIGHT_JOBS = ("draft", "open", "preload", "close_draft")
 
     def _watch_active(self) -> bool:
         w = self._watch
@@ -475,7 +478,14 @@ class Engine(QThread):
             self._unlisten_preload(self._preload)
             self._preload = None
         url = urls.comment_list_url(v.blog_id, v.target_log_no)
-        page = b.comment_page(url, page=pre)
+        try:
+            page = b.comment_page(url, page=pre)
+        except RuntimeError as e:  # 네이버가 끝내 댓글 창을 안 열어 줌(빈 탭은 남기지 않음)
+            self._log(f"{v.nickname}님 {e}. 잠시 뒤 [✍ 다시 써 넣기]를 눌러 주세요. (복사는 돼 있어요)")
+            self._bg_schedule(visit_id, 5)
+            self.sig.draft_opened.emit(visit_id, False)
+            self._show_home_if_free()
+            return
         b.watch_tab(page)  # 탭 안에서도 [등록] 순간을 기록해 두게
 
         if pre is not None and pre is old:
@@ -718,7 +728,11 @@ class Engine(QThread):
         b = self._ensure_browser()
         self._close_other_comment_tabs(visit_id)
         self._drop_preload()
-        page = b.preload_page(urls.comment_list_url(v.blog_id, v.target_log_no), front=True)
+        try:
+            page = b.preload_page(urls.comment_list_url(v.blog_id, v.target_log_no), front=True)
+        except RuntimeError as e:
+            self._log(f"{v.nickname}님 {e}")
+            return
         self._set_preload(visit_id, page)
 
     def _set_preload(self, visit_id: int, page):
@@ -790,6 +804,23 @@ class Engine(QThread):
         w, self._watch = self._watch, None
         if w:
             self._bg_schedule(w["visit_id"], 15)
+
+    def _job_close_draft(self, visit_id: int):
+        """사용자가 [등록했어요]·[건너뛰기]로 끝낸 이웃의 댓글 탭을 닫는다."""
+        if self._watch and self._watch["visit_id"] == visit_id:
+            self._watch = None
+        resp_fn, _close_fn = self._draft_listeners.pop(visit_id, (None, None))
+        page = self._draft_pages.get(visit_id)
+        try:
+            if page is not None and resp_fn is not None and not page.is_closed():
+                page.remove_listener("response", resp_fn)
+        except Exception:
+            pass
+        if self._preload and self._preload["visit_id"] == visit_id:
+            self._drop_preload()
+        self._bg.pop(visit_id, None)
+        self._close_draft_page(visit_id)
+        self._show_home_if_free()
 
     def _close_draft_page(self, visit_id: int):
         """등록이 확인된 이웃의 댓글 탭을 닫는다."""
@@ -884,12 +915,13 @@ class Engine(QThread):
             if vid not in self._bg:
                 self._bg[vid] = {"next": t + 3, "n": 0, "old": self._age_sec(at) > 86400}
 
-    def _bg_verify_tick(self, phone_only: bool = False):
+    def _bg_verify_tick(self, phone_only: bool = False, min_gap: float | None = None):
         t = time.time()
         if t - self._bg_sync_at > 5:
             self._bg_sync_at = t
             self._bg_sync()
-        if not self._bg or not self.logged_in or t - self._bg_last < self._BG_MIN_GAP:
+        # 로그인 확인 전이어도 확인한다: 댓글 목록은 공개라서 '내가 승인한 문장'으로 찾을 수 있음
+        if not self._bg or t - self._bg_last < (min_gap or self._BG_MIN_GAP):
             return
         watched = self._watch["visit_id"] if self._watch else None
         due = [(e["next"], vid) for vid, e in self._bg.items()
@@ -907,7 +939,8 @@ class Engine(QThread):
         if e.get("dense_until", 0) > t:
             e["next"] = t + 6  # 휴대폰에서 등록하는 중: 처음 몇 분은 자주 확인
         else:
-            e["next"] = float("inf") if too_old else t + self._BG_DELAYS[min(e["n"], len(self._BG_DELAYS) - 1)]
+            # 오래된 것도 포기하지 않고 30분에 한 번씩은 다시 본다
+            e["next"] = t + (1800 if too_old else self._BG_DELAYS[min(e["n"], len(self._BG_DELAYS) - 1)])
         try:
             ok = self._job_verify(vid, auto=True, quiet=True)
         except BlockedByNaver as ex:
@@ -925,6 +958,34 @@ class Engine(QThread):
         if ok:
             self._bg.pop(vid, None)
             self._close_draft_page(vid)
+            return
+        self._maybe_revert_unposted(v.id, e, t)
+
+    _REVERT_AFTER = 10 * 60  # 승인 후 이만큼 지났는데도
+    _REVERT_MISSES = 2  # 댓글 탭이 닫힌 채로 목록을 이만큼 읽어도 내 댓글이 없으면
+
+    def _maybe_revert_unposted(self, visit_id: int, e: dict, t: float):
+        """등록하지 않은 채 남은 '등록 확인 중' 이웃을 '검토 대기'로 되돌린다(완료로 잘못 기록하지 않게, 다시 할 수 있게).
+
+        지금 열려 있는 댓글 탭의 이웃이나, 휴대폰으로 등록 중인 이웃은 건드리지 않는다.
+        """
+        v = self.db.get_visit(visit_id)
+        if v is None or v.status != "approved":
+            return
+        page = self._draft_pages.get(visit_id)
+        tab_open = page is not None and not page.is_closed()
+        if tab_open or e.get("dense_until", 0) > t or (self._watch and self._watch["visit_id"] == visit_id):
+            e["miss"] = 0
+            return
+        e["miss"] = e.get("miss", 0) + 1
+        if e["miss"] < self._REVERT_MISSES or self._age_sec(v.approved_at or "") < self._REVERT_AFTER:
+            return
+        self.db.update_visit(visit_id, status="review", comment_text=None, approved_at=None)
+        self._bg.pop(visit_id, None)
+        self._log(f"{v.nickname}님 글에서 내 댓글을 찾지 못했어요(아직 등록 안 한 것 같아요) → '검토 대기'로 되돌렸어요. "
+                  "다시 하려면 [승인하고 등록하러 가기]를 눌러 주세요.")
+        self.sig.visit_changed.emit(visit_id)
+        self.sig.run_changed.emit(v.run_id)
 
     _REVIEW_GAP = 30.0  # '검토 대기' 이웃 확인 사이 간격(쉬는 중일 때만)
     _REVIEW_EACH = 600.0  # 같은 이웃은 10분에 한 번만
@@ -1084,19 +1145,29 @@ class Engine(QThread):
         if self.my_blog_id and owner != self.my_blog_id:
             self._log(f"⚠ 입력한 글({owner})이 로그인한 계정({self.my_blog_id})의 글이 아닌 것 같아요. 두 계정 모두 목록에서 제외해요.")
         self._log(f"댓글 목록을 읽는 중: {owner}/{log_no}")
-        page = CommentReader(b).read(owner, log_no, s.max_comment_pages, owner_is_me=True)
+        t0 = time.time()
+        page = None
+        if mode != MODE_DEMO:
+            # 빠른 길: 댓글 창을 열지 않고 네이버가 주는 댓글 목록(글자만)을 여러 쪽 한꺼번에 받는다
+            try:
+                no = self._blog_no(owner)
+                if no and b.ensure_api_tab(owner):
+                    page = read_comments_direct(b, owner, no, log_no, s.max_comment_pages, strict=True)
+            except Exception as e:
+                if _is_closed_error(e):
+                    raise
+                log.info("quick collect failed: %s", e)
+                page = None
+        if page is None:  # 안 되면 원래대로 댓글 창을 열어서 읽기
+            page = CommentReader(b).read(owner, log_no, s.max_comment_pages, owner_is_me=True)
+        log.info("collect read %d comments in %.1fs", len(page.comments), time.time() - t0)
         commenters, st = unique_commenters(page.comments, my_id)
         commenters = [c for c in commenters if c.blog_id not in (owner, my_id)]
         run_id = self.db.get_or_create_run(urls.canonical_post_url(owner, log_no), my_id, mode)
-        added = skipped = 0
-        for c in commenters:
-            if c.blog_id:
-                if self.db.add_visit(run_id, c.nickname, c.blog_id, c.blog_url):
-                    added += 1
-            else:
-                if self.db.add_visit(run_id, c.nickname, f"?{c.nickname}", "", status="skipped",
-                                     reason="블로그 주소를 확인할 수 없는 계정(비공개·탈퇴·익명 등)"):
-                    skipped += 1
+        rows = [(c.nickname, c.blog_id, c.blog_url, "pending", None) if c.blog_id else
+                (c.nickname, f"?{c.nickname}", "", "skipped", "블로그 주소를 확인할 수 없는 계정(비공개·탈퇴·익명 등)")
+                for c in commenters]
+        added, skipped = self.db.add_visits(run_id, rows)  # 수백 명도 한 번에 저장
         self.db.touch_run(run_id)
         self._log(
             f"댓글 {st['comments']}개 확인(페이지 {page.pages_checked}개) → 새 이웃 {added}명 추가, "
@@ -1481,7 +1552,7 @@ class Engine(QThread):
         cpage = self._read_comments(v, max(1, min(int(s.max_comment_pages), 3)))
         if self.db.get_visit(visit_id).status == "done":
             return True  # 읽는 사이 화면에서 먼저 확인됨
-        mine = find_my_comment(cpage, self.my_blog_id)
+        mine = find_my_comment(cpage, self.my_blog_id, v.comment_text)
         if mine:
             self._mark_done(v, mine.text or None, "댓글 목록에서 내 댓글 확인")
             return True

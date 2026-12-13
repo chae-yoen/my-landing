@@ -116,32 +116,62 @@ def comments_from_payload(payload) -> list[Comment]:
     return out
 
 
-def read_comments_direct(browser, blog_id: str, blog_no: str, log_no: str, max_pages: int) -> CommentPage | None:
-    """댓글 창을 열지 않고 댓글 목록만 바로 읽는다(최신 댓글부터 100개씩). 못 읽으면 None → 원래 방식으로."""
+def read_comments_direct(browser, blog_id: str, blog_no: str, log_no: str, max_pages: int,
+                         strict: bool = False) -> CommentPage | None:
+    """댓글 창을 열지 않고 댓글 목록만 바로 읽는다(최신 댓글부터 100개씩). 못 읽으면 None → 원래 방식으로.
+
+    첫 쪽에서 전체 쪽 수를 알면 나머지 쪽은 한꺼번에(동시에 몇 개씩) 받아 온다.
+    strict=True(댓글 작성자 불러오기): 한 쪽이라도 끝내 못 받으면 None → 빠짐없이 읽는 원래 방식으로.
+    """
     if not blog_no:
         return None
     referer = urls.comment_list_url(blog_id, log_no)
-    out: list[Comment] = []
-    pages = 0
-    for n in range(1, max(1, max_pages) + 1):
-        text = browser.api_get(urls.cbox_list_api_url(blog_no, log_no, n), referer)
+
+    def parse(text):
         if not text:
-            return None if n == 1 else CommentPage(comments=out, pages_checked=pages)
+            return None
         try:
             data = parse_jsonp(text)
         except Exception:
-            return None if n == 1 else CommentPage(comments=out, pages_checked=pages)
+            return None
         if not isinstance(data, dict) or data.get("success") is not True:
-            return None if n == 1 else CommentPage(comments=out, pages_checked=pages)
-        pages += 1
-        out.extend(comments_from_payload(data))
-        pm = (data.get("result") or {}).get("pageModel") or {}
-        try:
-            last = int(pm.get("lastPage") or pm.get("totalPages") or 1)
-        except (TypeError, ValueError):
-            last = 1
-        if n >= last:
+            return None
+        return data
+
+    first = parse(browser.api_get(urls.cbox_list_api_url(blog_no, log_no, 1), referer))
+    if first is None:
+        return None
+    out: list[Comment] = list(comments_from_payload(first))
+    pm = (first.get("result") or {}).get("pageModel") or {}
+    try:
+        last = int(pm.get("lastPage") or pm.get("totalPages") or 1)
+    except (TypeError, ValueError):
+        last = 1
+    want = list(range(2, min(last, max(1, max_pages)) + 1))
+    if not want:
+        return CommentPage(comments=out, pages_checked=1)
+    got: dict[int, dict] = {}
+    many = getattr(browser, "api_get_many", None)
+    texts = many([urls.cbox_list_api_url(blog_no, log_no, n) for n in want]) if many else None
+    for n, t in zip(want, texts or []):
+        d = parse(t)
+        if d is not None:
+            got[n] = d
+    for n in want:  # 못 받은 쪽은 하나씩 한 번 더
+        if n not in got:
+            d = parse(browser.api_get(urls.cbox_list_api_url(blog_no, log_no, n), referer))
+            if d is not None:
+                got[n] = d
+            elif strict:
+                return None
+            else:
+                break
+    pages = 1
+    for n in want:
+        if n not in got:
             break
+        out.extend(comments_from_payload(got[n]))
+        pages += 1
     return CommentPage(comments=out, pages_checked=pages)
 
 
@@ -469,11 +499,22 @@ def unique_commenters(comments: list[Comment], my_blog_id: str) -> tuple[list[Co
     return list(seen.values()) + list(no_blog.values()), stats
 
 
-def find_my_comment(page: CommentPage, my_blog_id: str) -> Comment | None:
+def _text_key(s: str) -> str:
+    return re.sub(r"[\s\u200b]+", "", s or "")[:25]
+
+
+def find_my_comment(page: CommentPage, my_blog_id: str, my_text: str | None = None) -> Comment | None:
+    """목록에서 내 댓글 찾기: 네이버의 '내 댓글' 표시, 내 블로그 주소, 또는 내가 승인한 댓글 내용(앞 25자)과 같은 글.
+
+    (블로그 주소가 네이버 아이디와 다르거나 로그인 정보가 목록에 안 실려도, 내가 쓴 그 문장이 올라왔으면 내 댓글로 본다)
+    """
+    key = _text_key(my_text or "")
     for c in page.comments:
         if c.deleted:
             continue
         if c.mine or (my_blog_id and c.blog_id == my_blog_id):
+            return c
+        if len(key) >= 10 and key in re.sub(r"[\s\u200b]+", "", c.text or ""):
             return c
     return None
 

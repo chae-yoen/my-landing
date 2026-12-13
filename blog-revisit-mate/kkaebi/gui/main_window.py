@@ -352,7 +352,9 @@ class MainWindow(QMainWindow):
         r2 = QHBoxLayout()
         self.btn_approve = QPushButton("✅ 승인하고 등록하러 가기")
         self.btn_approve.setObjectName("primary")
-        self.btn_verify = QPushButton("🔍 등록 확인")
+        self.btn_verify = QPushButton("✅ 등록했어요 (답방 완료)")
+        self.btn_verify.setToolTip("브라우저에서 [등록]을 눌렀으면 눌러 주세요. 바로 답방 완료로 기록하고, 그 탭은 닫고 다음 이웃으로 넘어가요.\n"
+                                   "(누르지 않아도 프로그램이 뒤에서 내 댓글이 올라왔는지 알아서 확인해요)")
         self.btn_manual = QPushButton("직접 확인했어요")
         self.btn_refill = QPushButton("✍ 다시 써 넣기")
         self.btn_refill.setToolTip("브라우저 댓글 칸에 댓글이 안 써졌으면 눌러 주세요. 같은 탭에 다시 써 넣어요.")
@@ -425,7 +427,7 @@ class MainWindow(QMainWindow):
         self.btn_skip.clicked.connect(self._skip)
         self.btn_requeue.clicked.connect(self._requeue)
         self.btn_approve.clicked.connect(self._approve)
-        self.btn_verify.clicked.connect(self._verify)
+        self.btn_verify.clicked.connect(self._manual_confirm)
         self.btn_manual.clicked.connect(self._manual_confirm)
         self.btn_refill.clicked.connect(self._refill)
         self.btn_unapprove.clicked.connect(self._unapprove)
@@ -653,14 +655,20 @@ class MainWindow(QMainWindow):
         self._refresh_run()
         cur = self.db.get_visit(self.current.id) if self.current else None
         if cur is not None and cur.id in vids and was in ("review", "approved") and cur.status in ("done", "skipped"):
-            # 보고 있던 이웃이 (내 댓글이 이미 있어서 등) 끝났으면 다음 '검토 대기' 이웃으로
-            self._select_next_review()
+            # 보고 있던 이웃이 끝났으면 다음 '검토 대기' 이웃으로.
+            # 내가 댓글을 등록해서 끝난 경우에만 다음 이웃 댓글 창을 열어 줌(그 탭은 엔진이 이미 닫음)
+            self._select_next_review(open_it=(was == "approved" and cur.status == "done"))
             return
-        if self._await_next and (self.current is None or self.current.status in ("done", "skipped")):
+        # 새 '검토 대기' 이웃이 생겼을 때:
+        #  - 방금 등록을 마치고 다음 이웃을 기다리던 중이면 → 그 이웃 댓글 창을 열어 써 둠
+        #  - 아니면 목록에서 골라 보여 주기만 함(브라우저엔 안 엶 → [승인하고 등록하러 가기]를 눌러야 열림)
+        #  ([다시 분석]하려고 고른 '오류' 이웃은 건드리지 않음)
+        idle = self.current is None or self.current.status in ("done", "skipped", "pending")
+        if self._await_next or idle:
             for vid in vids:
                 v = self.db.get_visit(vid)
                 if v is not None and v.run_id == self.run_id and v.status == "review":
-                    self._select_next_review()
+                    self._select_next_review(open_it=self._await_next)
                     break
 
     def _on_table_select(self):
@@ -687,11 +695,7 @@ class MainWindow(QMainWindow):
     # ================================================================ 상세 패널
     def _show_visit(self, v: Visit | None):
         self.current = v
-        if (v is not None and v.status == "review" and v.target_log_no and v.id != getattr(self, "_preloaded_id", None)
-                and not self.remote_active()):
-            # 승인하면 바로 쓸 수 있게 이 이웃의 댓글 창을 브라우저 뒤에서 미리 열어 둔다
-            self._preloaded_id = v.id
-            self.engine.submit("preload", v.id)
+        # 고르기만 해서는 브라우저에 아무것도 열지 않는다: [승인하고 등록하러 가기]를 눌러야 그 이웃 댓글 창이 열림
         has = v is not None
         for b in (self.btn_blog, self.btn_regen, self.btn_copy, self.btn_open_post, self.btn_skip,
                   self.btn_approve, self.btn_verify, self.btn_manual, self.btn_requeue,
@@ -762,8 +766,6 @@ class MainWindow(QMainWindow):
             self.btn_requeue.setVisible(True)
             self.btn_requeue.setEnabled(True)
         if v.status == "approved":
-            self.btn_manual.setVisible(True)
-            self.btn_manual.setEnabled(v.id in self._verify_failed)
             self.btn_approve.setVisible(False)
             for b in (self.btn_refill, self.btn_unapprove):
                 b.setVisible(True)
@@ -778,12 +780,12 @@ class MainWindow(QMainWindow):
         elif v.status == "review":
             g = ("📝 마음에 드는 후보를 고르고 필요하면 직접 고친 뒤 [승인하고 등록하러 가기]를 눌러 주세요.\n"
                  + ("테스트 모드라 승인해도 실제 등록하지 않고 기록만 남겨요." if mode == MODE_TEST else
-                    "이 이웃의 댓글 창은 브라우저에 미리 열어 뒀어요. 승인하면 입력칸에 댓글이 바로 써져요. 확인 후 [등록]만 직접 눌러 주세요."))
+                    "누르면 브라우저에 이 이웃 글의 댓글 창이 열리고 입력칸에 댓글이 바로 써져요. 확인 후 [등록]만 직접 눌러 주세요."))
         elif v.status == "approved":
             g = ("1) 브라우저 댓글 칸에 미리 써 둔 내용을 확인하고 (비어 있으면 [✍ 다시 써 넣기], 다른 후보로 바꾸려면 [↩ 승인 취소])\n"
                  "2) 빨간 테두리 [등록] 버튼을 직접 클릭\n"
                  "3) 등록되면 자동으로 확인해서 답방 완료로 기록하고, 그 탭은 닫고 다음 이웃 댓글 창을 열어요.\n"
-                 "탭을 닫아 버려도 괜찮아요. 등록했는지는 뒤에서 알아서 다시 확인해요. (바로 확인하려면 [🔍 등록 확인])")
+                 "자동 확인이 늦으면 [✅ 등록했어요]를 누르면 바로 답방 완료로 기록돼요. 등록 안 하고 둔 이웃은 10분쯤 뒤 '검토 대기'로 돌아와요.")
         elif v.status == "done":
             g = "🎉 답방 완료! 다음 '검토 대기' 이웃으로 넘어가 볼까요?"
         elif v.status == "pending":
@@ -877,7 +879,10 @@ class MainWindow(QMainWindow):
     def _skip(self):
         if not self.current:
             return
+        was_open = self.current.status == "approved"
         self.db.update_visit(self.current.id, status="skipped", error_reason="사용자가 건너뜀", target_body=None)
+        if was_open:
+            self.engine.submit("close_draft", self.current.id)  # 열려 있던 그 이웃 댓글 탭도 닫기
         self._append_log(f"{self.current.nickname}님을 건너뛰었어요.")
         self._select_next_review()
 
@@ -951,7 +956,7 @@ class MainWindow(QMainWindow):
         QGuiApplication.clipboard().setText(text)
         who = f"다음 이웃 {v.nickname}님 댓글(지금 고른 후보)을 자동으로" if auto else f"{v.nickname}님 댓글을 승인했어요. 브라우저 댓글 칸에"
         # 바로 써 두고, 스팸 방지 간격이 남았으면 그 시간 동안만 브라우저의 [등록] 버튼을 잠가 둔다
-        self.engine.submit("draft", v.id, wait_sec, None if self.remote_active() else self._next_review_id(v.id))
+        self.engine.submit("draft", v.id, wait_sec)
         self._append_log(f"{who} 바로 써 둘게요(복사도 해 뒀어요)."
                          + (f" 스팸 방지로 {wait_sec}초 동안은 [등록]이 잠겨 있어요." if wait_sec else "")
                          + (" 다른 후보로 바꾸려면 [↩ 승인 취소]를 눌러 주세요." if auto else ""))
@@ -980,7 +985,7 @@ class MainWindow(QMainWindow):
             cur = self.db.get_visit(self.current.id) if self.current else None
             # 지금 보던 이웃이 끝났거나(또는 이미 끝난 이웃을 보고 있으면) 다음 '검토 대기' 이웃으로
             if cur is None or cur.id == vid or cur.status in ("done", "skipped", "error"):
-                self._select_next_review()
+                self._select_next_review(open_it=True)
         else:
             self._verify_failed.add(vid)
             QMessageBox.information(self, "등록 확인", msg + "\n\n화면에서 직접 확인했다면 [직접 확인했어요]를 눌러도 돼요.")
@@ -1016,14 +1021,15 @@ class MainWindow(QMainWindow):
                              "[✍ 다시 써 넣기]를 누르거나, 브라우저 댓글 칸에 붙여넣기(Ctrl+V) 해 주세요.")
 
     def _manual_confirm(self):
-        v = self.current
+        """[등록했어요]: 사용자가 직접 등록했다고 알려 주면 확인 창 없이 바로 답방 완료로 기록한다."""
+        v = self.db.get_visit(self.current.id) if self.current else None
         if not v or v.status != "approved":
             return
-        r = QMessageBox.question(self, "직접 확인", "브라우저에서 내 댓글이 실제로 등록된 것을 직접 확인하셨나요?\n(확인하지 않았다면 '아니요'를 눌러 주세요)")
-        if r == QMessageBox.Yes:
-            self.db.update_visit(v.id, status="done", completed_at=now(), verify_method="user", target_body=None)
-            self._append_log(f"✅ {v.nickname}님 답방 완료(직접 확인)로 기록했어요.")
-            self._select_next_review()
+        self.db.update_visit(v.id, status="done", completed_at=now(), verify_method="user", target_body=None)
+        self._verify_failed.discard(v.id)
+        self.engine.submit("close_draft", v.id)  # 그 이웃 댓글 탭은 닫고
+        self._append_log(f"✅ {v.nickname}님 답방 완료로 기록했어요(직접 등록 확인).")
+        self._select_next_review(open_it=True)  # 다음 '검토 대기' 이웃 댓글 창을 열어 써 둠
 
     def _next_review_id(self, after_id: int) -> int | None:
         """이 이웃을 끝낸 뒤 _select_next_review 가 고를 '검토 대기' 이웃(목록 위에서부터)."""
@@ -1034,7 +1040,8 @@ class MainWindow(QMainWindow):
                 return v.id
         return None
 
-    def _select_next_review(self):
+    def _select_next_review(self, open_it: bool = False):
+        """다음 '검토 대기' 이웃을 고른다. open_it=True(방금 댓글 등록을 마침)일 때만 그 이웃 댓글 창을 열고 후보 1을 써 둔다."""
         self._refresh_run()
         for i in range(self.table.rowCount()):
             vid = self.table.item(i, 0).data(Qt.UserRole)
@@ -1046,11 +1053,11 @@ class MainWindow(QMainWindow):
                     self.table.selectRow(i)
                 finally:
                     self._prog_select = False
-                if (self.store.get().auto_fill_next and self.current and self.current.id == v.id
+                if (open_it and self.store.get().auto_fill_next and self.current and self.current.id == v.id
                         and not self.remote_active()):
                     self._approve(auto=True)
                 return
-        self._await_next = True
+        self._await_next = open_it  # 아직 다음 이웃이 없으면, 분석이 끝나는 대로 열어 줌(등록을 마친 경우만)
         self._show_visit(self.db.get_visit(self.current.id) if self.current else None)
 
     # ================================================================ 휴대폰 리모컨

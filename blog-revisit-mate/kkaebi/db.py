@@ -111,6 +111,9 @@ class Database:
         self.conn.row_factory = sqlite3.Row
         with self._lock:
             self.conn.execute("PRAGMA journal_mode=WAL")
+            # WAL 에서는 NORMAL 이어도 안전(전원이 꺼져도 DB가 깨지지 않음)하고, 저장할 때마다 디스크를
+            # 기다리지 않아 윈도우에서 훨씬 빠르다(이웃 수백 명 추가·상태 갱신)
+            self.conn.execute("PRAGMA synchronous=NORMAL")
             self.conn.execute("PRAGMA foreign_keys=ON")
             self.conn.executescript(SCHEMA)
             self.conn.commit()
@@ -175,6 +178,32 @@ class Database:
             if nickname:
                 self._exec("UPDATE visits SET nickname=? WHERE run_id=? AND blog_id=?", (nickname, run_id, blog_id))
             return False
+
+    def add_visits(self, run_id: int, rows: list[tuple]) -> tuple[int, int]:
+        """이웃 여러 명을 한 번에 추가(한 번만 저장해서 빠름). rows: (nickname, blog_id, blog_url, status, reason)
+        반환: (새로 추가된 '대기' 수, 새로 추가된 '건너뜀' 수)"""
+        added = skipped = 0
+        t = now()
+        with self._lock:
+            try:
+                for nick, bid, url, status, reason in rows:
+                    cur = self.conn.execute(
+                        """INSERT OR IGNORE INTO visits(run_id, nickname, blog_id, blog_url, status, error_reason,
+                           created_at, updated_at) VALUES(?,?,?,?,?,?,?,?)""",
+                        (run_id, nick, bid, url, status, reason, t, t),
+                    )
+                    if cur.rowcount:
+                        if status == "skipped":
+                            skipped += 1
+                        else:
+                            added += 1
+                    elif nick:
+                        self.conn.execute("UPDATE visits SET nickname=? WHERE run_id=? AND blog_id=?", (nick, run_id, bid))
+                self.conn.commit()
+            except Exception:
+                self.conn.rollback()
+                raise
+        return added, skipped
 
     def _row_to_visit(self, row) -> Visit:
         d = dict(row)

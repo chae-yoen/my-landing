@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import html
 import json
+import logging
 import os
 import random
 import re
@@ -20,6 +21,8 @@ from ..config import browser_profile_dir, data_dir, debug_dir
 from . import urls
 from .errors import BlockedByNaver, BrowserUnavailable
 
+log = logging.getLogger(__name__)
+
 _SELECTORS_FILE = Path(__file__).with_name("selectors.json")
 
 
@@ -27,7 +30,8 @@ _WORK_TAB_HTML = """<!doctype html><html lang="ko"><head><meta charset="utf-8"><
 <style>body{font-family:sans-serif;margin:0;display:flex;align-items:center;justify-content:center;height:90vh;color:#555;background:#f7faf8}
 div{text-align:center;line-height:1.7}b{color:#03C75A;font-size:20px}</style></head>
 <body><div><b>🔎 깨비 분석용 탭</b><br>프로그램이 이웃 글을 읽을 때 쓰는 탭이에요.<br>신경 쓰지 않아도 돼요. (닫으면 필요할 때 다시 열려요)</div></body></html>"""
-_HOME_DEFAULT_MSG = "다음 '검토 대기' 이웃을 준비하고 있어요. 준비되면 그 이웃의 댓글 창이 자동으로 열려요."
+_HOME_DEFAULT_MSG = ("깨비 프로그램에서 '검토 대기' 이웃을 고르고 [승인하고 등록하러 가기]를 누르면 "
+                     "여기에 그 이웃 글의 댓글 창이 열리고 댓글이 써져요.")
 _HOME_HTML = """<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>깨비 답방 메이트</title>
 <style>body{font-family:'Malgun Gothic','Apple SD Gothic Neo',sans-serif;background:#fff;color:#222;
 display:flex;align-items:center;justify-content:center;height:100vh;margin:0}
@@ -303,12 +307,13 @@ class NaverBrowser:
             pass
 
     def _restore_front(self):
-        p = self._front_page
-        if p is not None and not p.is_closed():
-            try:
-                p.bring_to_front()
-            except Exception:
-                pass
+        for p in (self._front_page, self._home_page):
+            if p is not None and not p.is_closed():
+                try:
+                    p.bring_to_front()
+                    return
+                except Exception:
+                    pass
 
     _API_FETCH_JS = """
 async ([u, ms]) => {
@@ -349,6 +354,62 @@ async ([u, ms]) => {
             if "closed" in str(e).lower() and page.is_closed() and not self.alive:
                 raise
             return None
+
+    _API_FETCH_MANY_JS = """
+async ([urls, ms, conc]) => {
+  const out = new Array(urls.length).fill(null);
+  let i = 0;
+  const one = async (u) => {
+    const ac = new AbortController();
+    const t = setTimeout(() => ac.abort(), ms);
+    try {
+      const r = await fetch(u, {credentials: 'include', cache: 'no-store', signal: ac.signal});
+      return r.ok ? await r.text() : null;
+    } catch (e) { return null; } finally { clearTimeout(t); }
+  };
+  const worker = async () => { while (i < urls.length) { const k = i++; out[k] = await one(urls[k]); } };
+  await Promise.all(Array.from({length: Math.max(1, Math.min(conc, urls.length))}, worker));
+  return out;
+}
+"""
+
+    def _api_tab(self):
+        for p in (self._work_page, self._ahead_page):
+            try:
+                if p is not None and not p.is_closed() and (p.url or "").startswith("https://m.blog.naver.com/"):
+                    return p
+            except Exception:
+                continue
+        return None
+
+    def api_get_many(self, urls_: list[str], timeout_ms: int = 10000, conc: int = 4) -> list | None:
+        """api_get 을 여러 개 한꺼번에(동시에 conc 개씩). 쓸 수 있는 탭이 없으면 None."""
+        if self.demo or not self.alive or not urls_:
+            return None
+        page = self._api_tab()
+        if page is None:
+            return None
+        self._last_api = time.time()
+        try:
+            return page.evaluate(self._API_FETCH_MANY_JS, [urls_, timeout_ms, conc])
+        except Exception as e:
+            if "closed" in str(e).lower() and page.is_closed() and not self.alive:
+                raise
+            return None
+
+    def ensure_api_tab(self, blog_id: str) -> bool:
+        """목록을 바로 읽을 수 있게 분석용 탭을 네이버 블로그 주소(글자만 있는 가벼운 글 목록)로 옮겨 둔다."""
+        if self.demo or not self.alive:
+            return False
+        if self._api_tab() is not None:
+            return True
+        try:
+            self.page.goto(urls.post_list_api_url(blog_id), wait_until="domcontentloaded", timeout=15000)
+        except Exception as e:
+            if "closed" in str(e).lower() and not self.alive:
+                raise
+            return False
+        return self._api_tab() is not None
 
     def is_work_tab(self, p) -> bool:
         return p is not None and (p is self._work_page or p is self._ahead_page)
@@ -541,24 +602,32 @@ async ([u, ms]) => {
             pass
 
     def _new_comment_tab(self, url: str):
+        """새 댓글 창 탭: 뒤에서 네이버 화면이 뜰 때까지 다 불러온 다음에 쓴다(빈 탭이 앞에 보이지 않게).
+
+        끝내 못 열면 빈 탭을 남기지 않고 닫은 뒤 오류를 낸다.
+        """
         p = self.ctx.new_page()
+        self._restore_front()  # 새 탭은 빈 화면으로 앞에 튀어나오므로, 보던 탭을 다시 앞으로
         self._light_comment_tab(p)
         try:
             p.add_init_script(WATCH_JS)
             p._kkaebi_init = True
         except Exception:
             pass
-        try:
-            p.goto(url, wait_until="commit", timeout=15000)
-        except Exception as e:
-            if "closed" in str(e).lower():
-                raise
-            # 네이버가 늦게 답하면 빈 탭으로 남지 않게 한 번 더 열어 본다
+        last = None
+        for t in (20000, 25000):
             try:
-                p.goto(url, wait_until="commit", timeout=20000)
-            except Exception:
-                pass
-        return p
+                p.goto(url, wait_until="domcontentloaded", timeout=t)
+                return p
+            except Exception as e:
+                if "closed" in str(e).lower() and p.is_closed():
+                    raise
+                last = e
+        try:
+            p.close()
+        except Exception:
+            pass
+        raise RuntimeError(f"네이버 댓글 창을 열지 못했어요(네이버 응답 지연): {str(last).splitlines()[0][:80] if last else ''}")
 
     def preload_page(self, url: str, front: bool = True, keep=None):
         """다음에 답방할 이웃의 댓글 창을 미리 열어 둔다(입력은 하지 않음).
@@ -594,7 +663,35 @@ async ([u, ms]) => {
         else:
             p = self._new_comment_tab(url)
         self.front(p)
+        self.raise_window(p)
         return p
+
+    def raise_window(self, p):
+        """브라우저 창이 깨비 프로그램 창 뒤에 숨어 있거나 최소화돼 있으면 화면 맨 앞으로 꺼낸다.
+
+        (탭만 앞으로 세우면 창 자체는 뒤에 있어서 '안 열린 것처럼' 보였음)
+        사용자가 [승인하고 등록하러 가기]를 눌렀을 때만 쓴다.
+        """
+        if os.environ.get("KKAEBI_HEADLESS") == "1" or self.ctx is None:
+            return
+        s = None
+        try:
+            s = self.ctx.new_cdp_session(p)
+            wid = s.send("Browser.getWindowForTarget")["windowId"]
+            state = (s.send("Browser.getWindowBounds", {"windowId": wid}).get("bounds") or {}).get("windowState")
+            back = state if state in ("normal", "maximized", "fullscreen") else "maximized"
+            # 최소화했다가 되살리면 운영체제가 그 창을 맨 앞으로 올려 준다
+            s.send("Browser.setWindowBounds", {"windowId": wid, "bounds": {"windowState": "minimized"}})
+            s.send("Browser.setWindowBounds", {"windowId": wid, "bounds": {"windowState": back}})
+            p.bring_to_front()
+        except Exception as e:
+            log.debug("raise window failed: %s", e)
+        finally:
+            try:
+                if s is not None:
+                    s.detach()
+            except Exception:
+                pass
 
     def open_comment_draft(self, url: str, text: str, page=None, stop=None, hold_sec: int = 0):
         """댓글 창을 열고 입력칸에 댓글을 '미리 써 두기'만 한다. 반환: (page, filled)"""

@@ -78,3 +78,78 @@ def test_old_defaults_move_to_new_limits_but_custom_values_stay():
     p.write_text(json.dumps({"settings_rev": 3, "max_blogs_per_run": 50, "daily_comment_limit": 25}))
     s = SettingsStore(p).get()
     assert s.max_blogs_per_run == 50 and s.daily_comment_limit == 25
+
+
+class FakeManyBrowser(FakeBrowser):
+    """여러 쪽을 한꺼번에 받는 브라우저 흉내. fail: 한꺼번에 받을 때 실패하는 쪽 번호."""
+
+    def __init__(self, pages, fail=(), fail_single=()):
+        super().__init__(pages)
+        self.fail, self.fail_single, self.batches = set(fail), set(fail_single), []
+
+    def api_get(self, url, referer=""):
+        n = int(url.split("page=")[1].split("&")[0])
+        self.asked.append(url)
+        return None if n in self.fail_single else self.pages.get(n)
+
+    def api_get_many(self, urls_):
+        self.batches.append(len(urls_))
+        out = []
+        for u in urls_:
+            n = int(u.split("page=")[1].split("&")[0])
+            out.append(None if n in self.fail else self.pages.get(n))
+        return out
+
+
+def _cm(i):
+    return [{"commentNo": i, "userName": f"n{i}", "profileUserId": f"id{i}", "contents": f"댓글{i}"}]
+
+
+def test_direct_read_fetches_remaining_pages_together_and_retries_missing():
+    pages = {n: _page(n, 5, _cm(n)) for n in range(1, 6)}
+    b = FakeManyBrowser(pages, fail={3})
+    page = read_comments_direct(b, "x", "1", "2", 15, strict=True)
+    assert b.batches == [4]  # 2~5쪽은 한 번에
+    assert page.pages_checked == 5 and [c.text for c in page.comments] == [f"댓글{i}" for i in range(1, 6)]
+    # 한 쪽이 끝내 안 오면: 작성자 불러오기(strict)는 원래 방식으로, 확인용은 받은 데까지
+    b2 = FakeManyBrowser(pages, fail={3}, fail_single={3})
+    assert read_comments_direct(b2, "x", "1", "2", 15, strict=True) is None
+    part = read_comments_direct(FakeManyBrowser(pages, fail={3}, fail_single={3}), "x", "1", "2", 15)
+    assert part.pages_checked == 2
+
+
+def test_my_comment_found_by_the_text_i_approved():
+    from kkaebi.naver.comments import Comment, CommentPage
+
+    mine_text = "오늘 올려주신 성수동 감자전 정말 바삭해 보여요! 저도 꼭 가 볼게요 😊"
+    page = CommentPage(comments=[
+        Comment("다른분", "other", "잘 보고 가요", False, False, "json"),
+        # 로그인 정보가 없고, 블로그 주소도 내 아이디와 다르게 잡힌 내 댓글
+        Comment("깨비", "kkaebi_blog2", mine_text.replace(" ", "  "), False, False, "json"),
+    ], pages_checked=1)
+    assert find_my_comment(page, "kkaebi", mine_text).nickname == "깨비"
+    assert find_my_comment(page, "kkaebi", "전혀 다른 문장이에요 정말로요") is None
+    assert find_my_comment(page, "kkaebi", "짧아") is None  # 너무 짧은 문장으로는 판단하지 않음
+
+
+def test_delay_defaults_move_to_faster_values():
+    d = Path(tempfile.mkdtemp())
+    p = d / "s.json"
+    p.write_text(json.dumps({"settings_rev": 5, "min_delay_sec": 2.0, "max_delay_sec": 4.0}))
+    s = SettingsStore(p).get()
+    assert (s.min_delay_sec, s.max_delay_sec) == (0.8, 1.6)
+    p.write_text(json.dumps({"settings_rev": 5, "min_delay_sec": 3.0, "max_delay_sec": 4.0}))
+    s = SettingsStore(p).get()
+    assert (s.min_delay_sec, s.max_delay_sec) == (3.0, 4.0)  # 직접 바꾼 값은 그대로
+
+
+def test_bulk_add_visits_counts_new_and_skipped():
+    from kkaebi.db import Database
+
+    db = Database(Path(tempfile.mkdtemp()) / "k.db")
+    rid = db.get_or_create_run("https://blog.naver.com/me/1", "me", 0)
+    rows = [("가", "a", "", "pending", None), ("나", "b", "", "pending", None), ("?다", "?다", "", "skipped", "x")]
+    assert db.add_visits(rid, rows) == (2, 1)
+    assert db.add_visits(rid, [("가2", "a", "", "pending", None), ("라", "d", "", "pending", None)]) == (1, 0)
+    names = {v.blog_id: v.nickname for v in db.list_visits(rid)}
+    assert names["a"] == "가2" and len(names) == 4
