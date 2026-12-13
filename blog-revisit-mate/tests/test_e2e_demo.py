@@ -288,19 +288,25 @@ def test_user_posts_while_filling_is_not_refilled(env):
     assert len(mine) == 1
 
 
-def test_draft_locks_submit_during_interval_and_preloads_next(env):
-    """스팸 방지 간격이 남았으면 바로 써 두되 [등록]을 잠가 두고, 다음 이웃 댓글 창은 뒤에서 미리 연다."""
+def test_draft_locks_submit_and_keeps_one_comment_tab(env):
+    """스팸 방지 간격이 남았으면 바로 써 두되 [등록]을 잠가 두고, 댓글 창은 한 번에 하나만 열어 둔다."""
     eng, db, store = env
     rid = db.list_runs()[0]["id"]
     vs = _by_blog(db, rid)
-    v, nxt = vs["forest_walk"], vs["food_lover"]
-    db.update_visit(nxt.id, status="review")
-    db.update_visit(v.id, status="approved", comment_text="전나무 숲길 사진 보니까 마음이 차분해지네요 ㅎㅎ", approved_at=now())
+    a, v, nxt = vs["cafe_hopper"], vs["forest_walk"], vs["food_lover"]
+    for x in (a, v, nxt):
+        db.update_visit(x.id, status="review", comment_text=None)
     eng._watch = None
+    # 앞 이웃 댓글 창이 (등록 안 된 채) 열려 있던 상황
+    db.update_visit(a.id, status="approved", comment_text="앞 이웃에게 써 둔 댓글이에요 빵 최고", approved_at=now())
+    eng._job_draft(a.id)
+    first = eng._watch["page"]
+    db.update_visit(v.id, status="approved", comment_text="전나무 숲길 사진 보니까 마음이 차분해지네요 ㅎㅎ", approved_at=now())
     eng._job_draft(v.id, 3, nxt.id)
     page = eng._watch["page"]
-    assert "forest_walk" not in (eng._preload or {}).get("page").url  # 다음 이웃 탭
-    assert eng._preload["visit_id"] == nxt.id
+    assert first.is_closed()  # 앞 이웃 탭은 닫힘
+    assert eng._preload is None and list(eng._draft_pages) == [v.id]  # 다음 이웃 탭을 미리 띄우지 않음(하나씩)
+    assert a.id in eng._bg  # 앞 이웃은 뒤에서 등록 여부 확인
     st = page.evaluate("() => [getComputedStyle(document.getElementById('demoUpload')).pointerEvents,"
                        " (document.getElementById('kkaebi-hold') || {}).textContent || '']")
     assert st[0] == "none" and "초" in st[1]
@@ -308,7 +314,9 @@ def test_draft_locks_submit_during_interval_and_preloads_next(env):
     st = page.evaluate("() => [getComputedStyle(document.getElementById('demoUpload')).pointerEvents,"
                        " !!document.getElementById('kkaebi-hold')]")
     assert st == ["auto", False]
-    db.update_visit(v.id, status="review", comment_text=None)
+    for x in (a, v):
+        db.update_visit(x.id, status="review", comment_text=None)
+    eng._bg.pop(a.id, None)
     eng._watch = None
     page.close()
 
@@ -424,3 +432,76 @@ def test_background_check_finds_comment_on_review_item(env):
         if db.get_visit(v.id).status == "done":
             break
     assert db.get_visit(v.id).status == "done"
+
+
+def test_in_tab_watcher_catches_post_without_any_other_signal(env):
+    """브라우저 응답 신호도, 내 블로그 주소도 없고 글까지 고쳐 써도: 탭 안 감시 스크립트가 등록 성공을 알아챔."""
+    eng, db, store = env
+    rid = db.list_runs()[0]["id"]
+    v = _by_blog(db, rid)["cafe_hopper"]
+    _reset(eng, db, v)
+    eng._watch = None
+    eng._drop_preload()
+    db.update_visit(v.id, status="approved", comment_text="처음 써 둔 댓글 내용이에요 빵 맛있겠다", approved_at=now())
+    eng._job_draft(v.id)
+    w = eng._watch
+    page = w["page"]
+    page.remove_listener("response", eng._draft_listeners[v.id][0])
+    saved, eng.my_blog_id = eng.my_blog_id, ""
+    try:
+        _post_in(page, "완전히 다른 내용으로 바꿔서 등록!!")
+        w["last"] = 0
+        eng._poll_draft(allow_reread=False)
+        assert db.get_visit(v.id).status == "done"
+    finally:
+        eng.my_blog_id = saved
+
+
+def test_post_noticed_while_engine_waits_between_pages(env):
+    """분석이 다음 페이지로 넘어가려고 기다리는 동안에 등록해도 바로 알아채야 한다(밀리지 않게)."""
+    eng, db, store = env
+    rid = db.list_runs()[0]["id"]
+    v = _by_blog(db, rid)["forest_walk"]
+    _reset(eng, db, v)
+    eng._watch = None
+    eng._drop_preload()
+    db.update_visit(v.id, status="approved", comment_text="숲길 산책 사진 덕분에 힐링하고 가요~", approved_at=now())
+    eng._job_draft(v.id)
+    page = eng._watch["page"]
+    # 0.5초 뒤에 사람이 [등록]을 누름
+    page.evaluate("() => setTimeout(() => document.getElementById('demoUpload').click(), 500)")
+    b = eng.browser
+    old_gap = b.settings.nav_gap_sec
+    b.settings.nav_gap_sec = 3.0
+    try:
+        b._last_nav = time.time()
+        t0 = time.time()
+        b._respect_gap()  # 분석이 기다리는 중
+        assert db.get_visit(v.id).status == "done"
+        assert time.time() - t0 < 6
+    finally:
+        b.settings.nav_gap_sec = old_gap
+
+
+def test_start_rechecks_review_items_and_skips_already_commented(env):
+    """작업을 시작하면 '검토 대기' 이웃도 다시 보고, 내 댓글이 이미 있으면 알아서 건너뜀."""
+    eng, db, store = env
+    rid = db.list_runs()[0]["id"]
+    vs = _by_blog(db, rid)
+    v, other = vs["review_bear"], vs["cafe_hopper"]
+    _reset(eng, db, v)
+    db.update_visit(other.id, status="review", comment_text=None)
+    eng._watch = None
+    eng._drop_preload()
+    # review_bear 글에는 (앞 테스트에서) 이미 내 댓글이 있음, cafe_hopper 글은 없게 새 글처럼 취급
+    eng.logged_in = True
+    assert eng.start_pipeline(rid) is None
+    assert v.id in eng._recheck
+    for _ in range(12):
+        if not eng._recheck:
+            break
+        eng._next_step_at = 0
+        eng._pipeline_step()
+    got = db.get_visit(v.id)
+    assert got.status == "skipped" and "이미 내 댓글" in got.error_reason
+    eng.stop(silent=True)

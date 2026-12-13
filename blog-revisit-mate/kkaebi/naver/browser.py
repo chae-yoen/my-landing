@@ -60,6 +60,49 @@ _MARK_SUBMIT_JS = """([sels, hold]) => {
 }"""
 
 
+# 댓글 창 탭 안에서 '등록' 순간을 직접 알아채는 작은 감시 스크립트(읽기만 함, 아무것도 누르지 않음).
+# 네이버가 등록 요청을 보내고 받은 '성공' 응답, [등록] 클릭 시각을 window.__kkaebi 에 적어 둔다.
+WATCH_JS = r"""(() => {
+  if (window.__kkaebiHooked) return true;
+  window.__kkaebiHooked = true;
+  const k = window.__kkaebi = {created: 0, ok: false, seen: 0, clicked: 0};
+  const isCreate = (u) => { u = String(u || ''); return u.indexOf('commentBox') >= 0 && /create/i.test(u); };
+  const mark = (txt) => {
+    k.created = Date.now();
+    try { const s = txt.indexOf('{'), e = txt.lastIndexOf('}');
+          const d = JSON.parse(txt.slice(s, e + 1)); if (d && d.success === true) k.ok = true; } catch (e) {}
+  };
+  try {
+    const XO = XMLHttpRequest.prototype.open, XS = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.open = function (m, u) { this.__kkU = u; return XO.apply(this, arguments); };
+    XMLHttpRequest.prototype.send = function () {
+      if (isCreate(this.__kkU)) this.addEventListener('load', () => { try { mark(this.responseText || ''); } catch (e) {} });
+      return XS.apply(this, arguments);
+    };
+  } catch (e) {}
+  try {
+    if (window.fetch) {
+      const F = window.fetch;
+      window.fetch = function (r) {
+        const u = typeof r === 'string' ? r : (r && r.url);
+        const p = F.apply(this, arguments);
+        if (isCreate(u)) p.then(res => res.clone().text().then(mark)).catch(() => {});
+        return p;
+      };
+    }
+  } catch (e) {}
+  try {  // 스크립트 태그 방식 요청도 '보냈다'는 것만은 알 수 있게
+    new PerformanceObserver(l => l.getEntries().forEach(en => { if (isCreate(en.name)) k.seen = Date.now(); }))
+      .observe({type: 'resource', buffered: true});
+  } catch (e) {}
+  document.addEventListener('click', (e) => {
+    const t = e.target && e.target.closest && e.target.closest('.u_cbox_btn_upload, [class*="btn_upload"]');
+    if (t) k.clicked = Date.now();
+  }, true);
+  return true;
+})()"""
+
+
 def _norm(s: str) -> str:
     return re.sub(r"\s+", "", s or "")
 
@@ -90,6 +133,7 @@ class NaverBrowser:
         self.channel_used = ""
         self.demo_server = None
         self._cdp_keep = {}
+        self.wait_hook = None  # 엔진이 넣어 줌: 기다리는 틈에 사용자 댓글 등록 확인
         self._ahead_page = None
 
     # ------------------------------------------------------------------
@@ -267,9 +311,18 @@ class NaverBrowser:
 
     def _respect_gap(self):
         gap = max(0.5, float(self.settings.nav_gap_sec))
-        wait = self._last_nav + gap + random.uniform(0, gap * 0.6) - time.time()
-        if wait > 0:
-            time.sleep(wait)
+        end = self._last_nav + gap + random.uniform(0, gap * 0.6)
+        while True:
+            left = end - time.time()
+            if left <= 0:
+                break
+            time.sleep(min(left, 0.15))
+            if self.wait_hook:
+                try:
+                    self.wait_hook()  # 기다리는 동안에도 사용자가 등록했는지 계속 살핀다
+                except Exception as e:
+                    if "closed" in str(e).lower():
+                        raise
         self._last_nav = time.time()
 
     def goto(self, url: str, page=None, settle: bool = True, referer: str | None = None,
@@ -399,9 +452,27 @@ class NaverBrowser:
         except Exception:
             pass
 
+    def watch_tab(self, p):
+        """댓글 창 탭에 등록 감시 스크립트를 넣는다(새로고침해도 다시 들어가게)."""
+        try:
+            if not getattr(p, "_kkaebi_init", False):
+                p.add_init_script(WATCH_JS)
+                p._kkaebi_init = True
+        except Exception:
+            pass
+        try:
+            p.evaluate(WATCH_JS)
+        except Exception:
+            pass
+
     def _new_comment_tab(self, url: str):
         p = self.ctx.new_page()
         self._light_comment_tab(p)
+        try:
+            p.add_init_script(WATCH_JS)
+            p._kkaebi_init = True
+        except Exception:
+            pass
         try:
             p.goto(url, wait_until="commit", timeout=15000)
         except Exception:

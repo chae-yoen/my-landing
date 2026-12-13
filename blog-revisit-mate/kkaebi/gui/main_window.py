@@ -624,7 +624,13 @@ class MainWindow(QMainWindow):
         vids, self._changed_vids = self._changed_vids, set()
         if self.run_id is None:
             return
+        was = self.current.status if self.current else None
         self._refresh_run()
+        cur = self.db.get_visit(self.current.id) if self.current else None
+        if cur is not None and cur.id in vids and was in ("review", "approved") and cur.status in ("done", "skipped"):
+            # 보고 있던 이웃이 (내 댓글이 이미 있어서 등) 끝났으면 다음 '검토 대기' 이웃으로
+            self._select_next_review()
+            return
         if self._await_next and (self.current is None or self.current.status in ("done", "skipped")):
             for vid in vids:
                 v = self.db.get_visit(vid)
@@ -946,7 +952,9 @@ class MainWindow(QMainWindow):
             self._verify_failed.discard(vid)
             self._append_log(msg)
             self._refresh_run()
-            if self.current and self.current.id == vid:
+            cur = self.db.get_visit(self.current.id) if self.current else None
+            # 지금 보던 이웃이 끝났거나(또는 이미 끝난 이웃을 보고 있으면) 다음 '검토 대기' 이웃으로
+            if cur is None or cur.id == vid or cur.status in ("done", "skipped", "error"):
                 self._select_next_review()
         else:
             self._verify_failed.add(vid)

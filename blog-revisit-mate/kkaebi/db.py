@@ -283,6 +283,11 @@ class Database:
         )
         return [r["id"] for r in rows]
 
+    def review_ids(self, run_id: int) -> list[int]:
+        rows = self._all("SELECT id FROM visits WHERE run_id=? AND status='review' AND target_log_no IS NOT NULL ORDER BY id",
+                         (run_id,))
+        return [r["id"] for r in rows]
+
     def last_approval_time(self) -> datetime | None:
         row = self._one(
             """SELECT MAX(v.approved_at) t FROM visits v JOIN runs r ON r.id=v.run_id WHERE r.is_test=0"""

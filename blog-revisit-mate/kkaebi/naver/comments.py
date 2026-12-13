@@ -133,7 +133,7 @@ _DOM_JS = r"""
       href: linkEl ? linkEl.href : '',
       links,
       text: textEl ? textEl.innerText.trim() : '',
-      mine: sel.comment_mine_class.some(c => cls.includes(c)),
+      mine: sel.comment_mine_class.some(c => cls.includes(c)) || /mine\s*:\s*true/.test(li.getAttribute('data-info') || ''),
       hasDel: sel.comment_delete_btn.some(s => { try { return !!li.querySelector(s); } catch (e) { return false; } }),
       deleted: sel.comment_deleted_class.some(c => cls.includes(c)),
     });
