@@ -228,6 +228,15 @@ class Database:
         )
         return cur.rowcount
 
+    def reset_stuck(self, keep: set | None = None) -> int:
+        """[새로고침]: '분석 중/생성 중'에 멈춘 이웃을 '대기'로 (지금 AI 가 만드는 중인 이웃은 제외)."""
+        rows = self._all("SELECT id FROM visits WHERE status IN ('analyzing','generating')")
+        ids = [r["id"] for r in rows if r["id"] not in (keep or set())]
+        for vid in ids:
+            self._exec("UPDATE visits SET status='pending', updated_at=? WHERE id=? AND status IN ('analyzing','generating')",
+                       (now(), vid))
+        return len(ids)
+
     def stats(self, run_id: int) -> dict:
         rows = self._all("SELECT status, COUNT(*) c FROM visits WHERE run_id=? GROUP BY status", (run_id,))
         by = {r["status"]: r["c"] for r in rows}

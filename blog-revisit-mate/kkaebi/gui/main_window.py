@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import time
 
 from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QGuiApplication
@@ -230,7 +231,10 @@ class MainWindow(QMainWindow):
         self.btn_resume = QPushButton("⏵  재개")
         self.btn_stop = QPushButton("⏹  종료")
         self.btn_stop.setObjectName("danger")
-        for b in (self.btn_start, self.btn_pause, self.btn_resume, self.btn_stop):
+        self.btn_refresh = QPushButton("🔄  새로고침")
+        self.btn_refresh.setToolTip("멈추거나 꼬였을 때: 하던 일을 정리하고 브라우저를 새로 열어요.\n"
+                                    "분석 중이었다면 멈춘 이웃부터 다시 시작해요. (로그인·기록은 그대로)")
+        for b in (self.btn_start, self.btn_pause, self.btn_resume, self.btn_stop, self.btn_refresh):
             ctl.addWidget(b)
         ctl.addSpacing(12)
         self.state_label = QLabel("준비됨")
@@ -410,6 +414,7 @@ class MainWindow(QMainWindow):
         self.btn_pause.clicked.connect(self.engine.pause)
         self.btn_resume.clicked.connect(self.engine.resume)
         self.btn_stop.clicked.connect(self.engine.stop)
+        self.btn_refresh.clicked.connect(self._refresh_everything)
         self.filter.currentIndexChanged.connect(lambda _: self._refresh_table())
         self.table.itemSelectionChanged.connect(self._on_table_select)
         self.btn_blog.clicked.connect(lambda: self.current and self._open_in_browser(urls.blog_home_url(self.current.blog_id)))
@@ -595,6 +600,26 @@ class MainWindow(QMainWindow):
             self.login_chip.setText("● 로그인 필요")
             self.login_chip.setStyleSheet("background:#F3F4F6; color:#6B7280;")
             self.btn_login.setText("네이버 로그인")
+
+    def _refresh_everything(self):
+        """[🔄 새로고침]: 작업 스레드에 정리를 부탁하고, 4초 안에 답이 없으면(멈춰 있으면)
+        깨비 전용 브라우저만 강제로 닫아서 멈춘 곳을 풀어 준다."""
+        t = time.time()
+        restart = bool(self.engine.pipeline_on and not self.engine.paused)
+        self._append_log("🔄 새로고침 중이에요… 잠깐만 기다려 주세요." + (" 끝나면 분석을 이어서 할게요." if restart else ""))
+        self.btn_refresh.setEnabled(False)
+        self.engine.request_refresh(restart)
+        QTimer.singleShot(4000, lambda: self._refresh_watchdog(t))
+        QTimer.singleShot(8000, lambda: self.btn_refresh.setEnabled(True))
+
+    def _refresh_watchdog(self, t: float):
+        if self.engine.refreshed_at >= t:
+            return
+        from ..config import browser_profile_dir
+        from ..naver.proc import kill_profile_browsers
+
+        self._append_log("프로그램이 어딘가에서 멈춰 있어서, 깨비 브라우저 창만 닫고 다시 열게요. (평소 쓰는 브라우저는 그대로예요)")
+        kill_profile_browsers(browser_profile_dir(demo=self.store.get().demo_mode))
 
     def _on_state(self, st: str):
         running, paused = st == "running", st == "paused"

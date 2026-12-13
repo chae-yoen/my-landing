@@ -25,7 +25,7 @@ from .naver import urls
 from .naver.browser import NaverBrowser
 from .naver.comments import (CommentReader, find_my_comment, html_to_text, parse_jsonp, read_comments_direct,
                              unique_commenters)
-from .naver.errors import BlockedByNaver, BrowserUnavailable, SkipVisit, is_closed_error
+from .naver.errors import BlockedByNaver, BrowserUnavailable, SkipVisit, StepTooSlow, is_closed_error
 from .naver.posts import PostReader, ref_url
 from .naver.prefetch import PostListPrefetcher, fetch_post_list
 
@@ -89,6 +89,9 @@ class Engine(QThread):
         # 휴대폰 리모컨에 보여 줄 짧은 안내 {visit_id: 메시지}
         self.phone_notes: dict[int, str] = {}
         self._blog_nos: dict[str, str] = {}  # 블로그 아이디 → 블로그 번호(댓글 목록 바로 읽기용)
+        self._step_deadline = 0.0  # 이웃 한 명 분석 제한 시각(넘으면 그 이웃은 넘어감)
+        self._gen_inflight: set[int] = set()  # 지금 AI 가 만들고 있는 이웃
+        self.refreshed_at = 0.0
         # 분석 속도: 다음 이웃들 글 목록 미리 받기 + 다음 이웃 댓글 창을 두 번째 작업 탭에 미리 띄우기
         self._prefetch: PostListPrefetcher | None = None
         self._prefetch_demo: bool | None = None
@@ -129,6 +132,47 @@ class Engine(QThread):
         self._log(f"작업 시작 (최대 {s.max_blogs_per_run}개 블로그, {MODE_LABELS[mode]} 모드)"
                   + (f" · 검토 대기 {len(self._recheck)}명도 내 댓글이 이미 있는지 다시 확인할게요" if self._recheck else ""))
         return None
+
+    def request_refresh(self, restart: bool):
+        """[🔄 새로고침]: 화면 스레드에서 부른다. 실제 정리는 작업 스레드에서(_job_refresh)."""
+        self.submit("refresh", restart, self.run_id)
+
+    def _job_refresh(self, restart: bool, run_id):
+        """멈추거나 꼬였을 때: 하던 일을 정리하고 브라우저를 새로 띄운 뒤, 필요하면 작업을 다시 시작."""
+        self.stop(silent=True)
+        self._step_deadline = 0.0
+        self._stop_watch()
+        self._drop_preload()
+        self._watch = None
+        self._ahead = None
+        self._draft_pages.clear()
+        self._draft_listeners.clear()
+        self._bg.clear()
+        self._recheck = []
+        if self._prefetch:
+            self._prefetch.stop()
+            self._prefetch = None
+        if self.browser is not None:
+            try:
+                self.browser.close()
+            except Exception:
+                pass
+            self.browser = None
+        n = self.db.reset_stuck(keep=set(self._gen_inflight))
+        self.refreshed_at = time.time()
+        self._log("🔄 새로고침했어요. 브라우저를 새로 열고" + (f", 멈춰 있던 이웃 {n}명은 '대기'로 되돌렸어요." if n else " 깨끗하게 정리했어요."))
+        if run_id is not None:
+            self.sig.run_changed.emit(run_id)
+        if restart and run_id is not None:
+            err = self.start_pipeline(run_id)
+            if err:
+                self._log(f"다시 시작하지 못했어요: {err}")
+        else:
+            try:
+                self._ensure_browser()
+                self.browser.show_home(front=True)
+            except Exception as e:
+                self._log(f"브라우저를 여는 중 문제가 있었어요: {e}")
 
     def pause(self):
         if self.pipeline_on:
@@ -345,6 +389,7 @@ class Engine(QThread):
         b.open_for_user(url)
 
     # ---------------- 사용자 작업 우선 처리 ----------------
+    _STEP_LIMIT = 90.0  # 이웃 한 명 분석 최대 시간(초)
     _USER_JOBS = ("draft", "open", "verify", "check_login", "preload", "phone_watch", "phone_verify")
     _LIGHT_JOBS = ("draft", "open", "preload")
 
@@ -385,6 +430,7 @@ class Engine(QThread):
         light=True 는 분석이 작업 탭을 쓰는 중일 때: 새 탭만 쓰는 작업만 처리하고,
         작업 탭을 이동해야 하는 '목록 다시 읽기' 확인은 하지 않는다.
         """
+        self._check_deadline()
         allowed = self._LIGHT_JOBS if light else self._USER_JOBS
         later = []
         while True:
@@ -1081,6 +1127,7 @@ class Engine(QThread):
             return
         self._processed += 1
         step_t0 = time.time()
+        self._step_deadline = step_t0 + self._STEP_LIMIT
         self._next_step_at = step_t0 + random.uniform(s.min_delay_sec, max(s.min_delay_sec, s.max_delay_sec))
         self.db.update_visit(v.id, status="analyzing", error_reason=None)
         self.sig.visit_changed.emit(v.id)
@@ -1134,6 +1181,14 @@ class Engine(QThread):
             self.db.update_visit(v.id, status="skipped", error_reason=str(e), target_body=None)
             self._log(f"{v.nickname}님 건너뜀: {e}")
             self._consecutive_errors = 0
+        except StepTooSlow as e:
+            self.db.update_visit(v.id, status="error", error_reason=f"{e} (나중에 [다시 분석] 가능)")
+            self._log(f"⏱ {v.nickname}님: {e}. 다음 이웃으로 넘어갈게요.")
+            self._drop_ahead()
+            self._consecutive_errors += 1
+            if self._consecutive_errors >= s.max_consecutive_errors:
+                self._pause_with_alert("네이버 응답 지연", "여러 이웃에서 연속으로 네이버가 답하지 않아 잠깐 멈췄어요.\n"
+                                       "인터넷 연결을 확인하고 [재개] 또는 [🔄 새로고침]을 눌러 주세요.")
         except BlockedByNaver as e:
             self.db.update_visit(v.id, status="pending")
             self._processed -= 1
@@ -1166,6 +1221,7 @@ class Engine(QThread):
                 if self._consecutive_errors >= s.max_consecutive_errors:
                     self._pause_with_alert("연속 오류", f"오류가 {self._consecutive_errors}번 연속 발생해서 안전을 위해 일시정지했어요.\n마지막 오류: {reason}")
         finally:
+            self._step_deadline = 0.0
             if nav0 is not None and self.browser is not None and self.browser._last_nav == nav0:
                 # 네이버 화면을 하나도 열지 않고(미리 받은 목록으로) 끝난 경우 기다릴 필요 없음
                 self._next_step_at = time.time() + 0.05
@@ -1271,6 +1327,11 @@ class Engine(QThread):
             self._prefetch_demo = demo
         return self._prefetch
 
+    def _check_deadline(self):
+        if self._step_deadline and time.time() > self._step_deadline:
+            self._step_deadline = 0.0
+            raise StepTooSlow("네이버가 너무 오래 답하지 않아서 이 이웃은 넘어갔어요")
+
     def _pf_get(self, pf, blog_id: str, wait: float):
         end = time.time() + wait
         while True:
@@ -1363,6 +1424,7 @@ class Engine(QThread):
             return
         run = self.db.get_run(v.run_id)
         s = self.store.get()
+        self._gen_inflight.add(visit_id)
         self.db.update_visit(visit_id, status="generating")
         self.sig.visit_changed.emit(visit_id)
         try:
@@ -1386,6 +1448,7 @@ class Engine(QThread):
             log.error("generate error: %s", traceback.format_exc())
             self.db.update_visit(visit_id, status="error", error_reason=f"AI 생성 오류: {e}")
         finally:
+            self._gen_inflight.discard(visit_id)
             self.sig.visit_changed.emit(visit_id)
             self.sig.run_changed.emit(v.run_id)
             self.sig.usage_changed.emit()

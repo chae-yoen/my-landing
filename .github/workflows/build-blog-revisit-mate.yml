@@ -70,6 +70,27 @@ jobs:
           if ($LASTEXITCODE) { throw "rule_exists failed" }
           Remove-NetFirewallRule -DisplayName 'Kkaebi Phone Remote'
 
+      - name: Refresh closes only Kkaebi's browser (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $edge = @("${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe", "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+          $mine = Join-Path $env:RUNNER_TEMP "kk test's profile"
+          $other = Join-Path $env:RUNNER_TEMP "someone_else_profile"
+          Start-Process $edge -ArgumentList "--headless=new","--user-data-dir=`"$mine`"","about:blank"
+          Start-Process $edge -ArgumentList "--headless=new","--user-data-dir=`"$other`"","about:blank"
+          Start-Sleep -Seconds 6
+          function Count($p) { @(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($p) }).Count }
+          "before: mine=$(Count $mine) other=$(Count $other)"
+          if ((Count $mine) -lt 1 -or (Count $other) -lt 1) { throw "test browsers did not start" }
+          python -c "import sys; from pathlib import Path; from kkaebi.naver.proc import kill_profile_browsers; sys.exit(0 if kill_profile_browsers(Path(sys.argv[1])) else 1)" "$mine"
+          if ($LASTEXITCODE) { throw "kill failed" }
+          Start-Sleep -Seconds 3
+          "after: mine=$(Count $mine) other=$(Count $other)"
+          if ((Count $mine) -ne 0) { throw "Kkaebi browser still running" }
+          if ((Count $other) -lt 1) { throw "closed a browser that is not Kkaebi's" }
+          Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($other) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+
       - name: Self-test packaged app (macOS, demo data, headless)
         if: runner.os == 'macOS'
         env:

@@ -192,6 +192,17 @@ _CLICK_MORE_JS = r"""
 """
 
 
+def _finished_body(req) -> str | None:
+    """다 받아진 댓글 목록 요청의 본문(성공 응답만). Request 대신 Response 가 와도 처리."""
+    try:
+        resp = req.response() if hasattr(req, "failure") else req
+        if resp is None or resp.status != 200:
+            return None
+        return resp.text()
+    except Exception:
+        return None
+
+
 class CommentReader:
     def __init__(self, browser):
         self.b = browser
@@ -207,19 +218,20 @@ class CommentReader:
         page = page or self.b.page
         captured: list = []
 
-        def on_response(resp):
+        # 응답이 '다 받아진' 뒤에만 기록한다(중간에 멈춘 응답을 읽다가 끝없이 기다리지 않게)
+        def on_response(req):
             try:
-                u = resp.url
-                if ("commentBox" in u or "cbox" in u.lower()) and "list" in u.lower() and resp.status == 200:
-                    captured.append(resp)
+                u = req.url
+                if ("commentBox" in u or "cbox" in u.lower()) and "list" in u.lower():
+                    captured.append(req)
             except Exception:
                 pass
 
-        page.on("response", on_response)
+        page.on("requestfinished", on_response)
         try:
             self.b.goto(urls.comment_list_url(blog_id, log_no), page=page, settle=False, wait=wait)
         except Exception:
-            page.remove_listener("response", on_response)
+            page.remove_listener("requestfinished", on_response)
             raise
         return {"page": page, "captured": captured, "listener": on_response, "blog_id": blog_id, "log_no": log_no}
 
@@ -231,10 +243,12 @@ async (urls) => {
   async function worker() {
     while (next < urls.length) {
       const i = next++;
+      const ac = new AbortController();
+      const t = setTimeout(() => ac.abort(), 10000);  // 네이버가 답이 없으면 10초 뒤 포기(끝없이 기다리지 않게)
       try {
-        const r = await fetch(urls[i], {credentials: 'include'});
+        const r = await fetch(urls[i], {credentials: 'include', signal: ac.signal});
         out[i] = r.ok ? await r.text() : '';
-      } catch (e) { out[i] = ''; }
+      } catch (e) { out[i] = ''; } finally { clearTimeout(t); }
       await new Promise(res => setTimeout(res, 100));
     }
   }
@@ -251,9 +265,11 @@ async (urls) => {
         if not captured:
             return None
         try:
-            first = captured[0]
+            first = next((r for r in captured if _finished_body(r)), None)
+            if first is None:
+                return None
             url = first.url
-            data = parse_jsonp(first.text())
+            data = parse_jsonp(_finished_body(first))
             pm = (data.get("result") or {}).get("pageModel") or {}
             total = int(pm.get("lastPage") or pm.get("totalPages") or 1)
             cur = int(pm.get("page") or 1)
@@ -282,7 +298,7 @@ async (urls) => {
     def discard(h: dict | None):
         if h:
             try:
-                h["page"].remove_listener("response", h["listener"])
+                h["page"].remove_listener("requestfinished", h["listener"])
             except Exception:
                 pass
 
@@ -351,16 +367,15 @@ async (urls) => {
                 except Exception:
                     post_data = None
             bodies = []
-            for resp in captured:
-                try:
-                    if resp.url in skip_urls:
-                        continue  # 직접 받아 온 쪽(아래 extra_bodies)과 같은 응답
-                    bodies.append(resp.text())
-                except Exception:
-                    pass
+            for req in list(captured):
+                if req.url in skip_urls:
+                    continue  # 직접 받아 온 쪽(아래 extra_bodies)과 같은 응답
+                t = _finished_body(req)
+                if t:
+                    bodies.append(t)
             bodies.extend(extra_bodies)
         finally:
-            page.remove_listener("response", on_response)
+            page.remove_listener("requestfinished", on_response)
 
         result = CommentPage(pages_checked=pages)
         if post_data and post_data.get("body"):

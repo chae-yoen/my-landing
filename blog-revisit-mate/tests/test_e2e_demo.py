@@ -588,3 +588,37 @@ def test_comment_reader_fetches_remaining_pages_directly(env):
     key = lambda c: (c.nickname, c.blog_id, c.text)  # noqa: E731
     assert sorted(map(key, fast.comments)) == sorted(map(key, slow.comments))
     assert fast.pages_checked == slow.pages_checked
+
+
+def test_refresh_resets_stuck_items_and_reopens_browser(env):
+    """[🔄 새로고침]: '분석 중'에 멈춘 이웃은 '대기'로, 브라우저는 새로 열기."""
+    eng, db, store = env
+    rid = db.list_runs()[0]["id"]
+    v = _by_blog(db, rid)["review_bear"]
+    db.update_visit(v.id, status="analyzing")
+    old = eng._ensure_browser()
+    eng._job_refresh(False, rid)
+    assert db.get_visit(v.id).status == "pending"
+    assert eng.browser is not None and eng.browser is not old and eng.browser.alive
+    assert eng.refreshed_at > 0 and not eng.pipeline_on
+
+
+def test_one_slow_neighbor_does_not_block_the_run(env, monkeypatch):
+    """이웃 한 명이 너무 오래 걸리면(네이버가 답이 없음) 그 이웃만 넘어가고 계속 진행."""
+    eng, db, store = env
+    rid = db.list_runs()[0]["id"]
+    v = _by_blog(db, rid)["review_bear"]
+    db.update_visit(v.id, status="pending", error_reason=None)
+    for x in db.list_visits(rid):
+        if x.id != v.id and x.status == "pending":
+            db.update_visit(x.id, status="skipped")
+    eng.logged_in = True
+    assert eng.start_pipeline(rid) is None
+    eng._recheck = []
+    monkeypatch.setattr(type(eng), "_STEP_LIMIT", -1.0)  # 바로 시간 초과
+    eng._next_step_at = 0
+    eng._pipeline_step()
+    got = db.get_visit(v.id)
+    assert got.status == "error" and "너무 오래" in got.error_reason
+    assert eng._step_deadline == 0.0
+    eng.stop(silent=True)

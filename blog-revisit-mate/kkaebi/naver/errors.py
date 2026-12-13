@@ -20,3 +20,7 @@ def is_closed_error(e: BaseException) -> bool:
     return ("has been closed" in s or "target closed" in s or "browser has been closed" in s
             or "target page, context or browser" in s or "connection closed" in s
             or "inside the asyncio loop" in s)
+
+
+class StepTooSlow(Exception):
+    """이웃 한 명을 분석하는 데 너무 오래 걸림(네이버가 답이 없음) → 이 이웃은 넘어가고 다음으로."""
