@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import random
 import re
+import time
 from dataclasses import dataclass, field
 
 from .prompts import COMMENT_SCHEMA, build_system_prompt, build_user_message
@@ -17,6 +18,15 @@ from .style_check import check_comment
 
 # 서버 측 대체 모델(거절 시 자동 재시도)을 지원하는 모델
 _FALLBACK_MODELS = {"claude-opus-5-5", "claude-sonnet-5-5"}
+# 빠른 모드(speed="fast")를 쓸 수 있는 모델 (베타 신청 없이)
+FAST_MODELS = {"claude-opus-5-5"}
+# 빠른 모드 요청이 거절(400)되면 이 시각까지는 보통 속도로만 (이웃마다 생성기를 새로 만들기 때문에 모듈에 기억)
+_fast_off_until = 0.0
+
+
+def _set_fast_off(sec: float) -> None:
+    global _fast_off_until
+    _fast_off_until = time.time() + sec
 
 
 class AIError(Exception):
@@ -98,9 +108,10 @@ class CommentGenerator:
             "effort": s.effort,
             "format": {"type": "json_schema", "schema": COMMENT_SCHEMA},
         }
-        try:
+
+        def send(c, **extra):
             if s.model in _FALLBACK_MODELS:
-                resp = client.beta.messages.create(
+                return c.beta.messages.create(
                     model=s.model,
                     max_tokens=8000,
                     system=system,
@@ -108,15 +119,33 @@ class CommentGenerator:
                     output_config=output_config,
                     betas=["server-side-fallback-2026-07-01"],
                     fallbacks="default",
+                    **extra,
                 )
-            else:
-                resp = client.messages.create(
-                    model=s.model,
-                    max_tokens=8000,
-                    system=system,
-                    messages=messages,
-                    output_config=output_config,
-                )
+            return c.messages.create(
+                model=s.model,
+                max_tokens=8000,
+                system=system,
+                messages=messages,
+                output_config=output_config,
+                **extra,
+            )
+
+        try:
+            resp = None
+            if getattr(s, "ai_fast_mode", False) and s.model in FAST_MODELS and time.time() >= _fast_off_until:
+                # 빠른 모드는 한도가 따로라서, 막히면 기다리지 않고 바로 보통 속도로 다시 보낸다
+                try:
+                    resp = send(client.with_options(max_retries=0), speed="fast")
+                except (anthropic.BadRequestError, anthropic.PermissionDeniedError):
+                    # 이 계정·요청에서 빠른 모드를 받지 않음 → 30분 동안은 보통 속도로만
+                    _set_fast_off(1800)
+                    resp = None
+                except (anthropic.AuthenticationError, anthropic.NotFoundError):
+                    raise
+                except (anthropic.RateLimitError, anthropic.APIStatusError, anthropic.APIConnectionError):
+                    resp = None
+            if resp is None:
+                resp = send(client)
         except anthropic.AuthenticationError as e:
             raise AIError("API 키가 올바르지 않아요. 설정 > AI API 키를 확인해 주세요.") from e
         except anthropic.PermissionDeniedError as e:
@@ -143,6 +172,9 @@ class CommentGenerator:
             cache_read_tokens=getattr(u, "cache_read_input_tokens", 0) or 0,
             cache_write_tokens=getattr(u, "cache_creation_input_tokens", 0) or 0,
         )
+        speed = getattr(u, "speed", None)
+        if speed == "fast":
+            usage.model = f"{usage.model}:fast"  # 사용량 표에 빠른 모드로 따로 보이고, 2배 가격으로 계산
         usage.cost_usd = calc_cost(s.price_for(usage.model) or s.price_for(s.model), usage)
 
         if resp.stop_reason == "refusal":

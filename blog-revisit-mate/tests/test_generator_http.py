@@ -108,3 +108,59 @@ def test_refusal_and_auth_errors():
     except AIError as e:
         assert "API 키" in str(e)
     srv.shutdown()
+
+
+def _fast_msg():
+    st, p = _msg(json.dumps(GOOD, ensure_ascii=False))
+    p["usage"]["speed"] = "fast"
+    return st, p
+
+
+def test_fast_mode_sends_speed_and_bills_fast_price():
+    import kkaebi.ai.generator as gm
+
+    gm._fast_off_until = 0.0
+    REQUESTS.clear()
+    RESPONSES[:] = [_fast_msg()]
+    g, srv = _gen()
+    g.settings.ai_fast_mode = True
+    res = g.generate("t", "본문 " * 20, [])
+    srv.shutdown()
+    body = REQUESTS[0]["body"]
+    assert body["speed"] == "fast" and body["fallbacks"] == "default"
+    assert res.usage[0].model == "claude-opus-5-5:fast"
+    assert abs(res.usage[0].cost_usd - (2500 * 8 + 400 * 40) / 1e6) < 1e-9
+
+
+def test_fast_mode_limit_falls_back_to_standard_speed():
+    import kkaebi.ai.generator as gm
+
+    gm._fast_off_until = 0.0
+    REQUESTS.clear()
+    RESPONSES[:] = [(429, {"type": "error", "error": {"type": "rate_limit_error", "message": "fast limit"}}),
+                    _msg(json.dumps(GOOD, ensure_ascii=False))]
+    g, srv = _gen()
+    g.settings.ai_fast_mode = True
+    res = g.generate("t", "본문 " * 20, [])
+    assert REQUESTS[0]["body"].get("speed") == "fast" and "speed" not in REQUESTS[1]["body"]
+    assert res.usage[0].model == "claude-opus-5-5"
+    assert abs(res.usage[0].cost_usd - (2500 * 4 + 400 * 20) / 1e6) < 1e-9
+    # 빠른 모드를 받지 않는 계정(400)이면 다음부터는 바로 보통 속도로
+    REQUESTS.clear()
+    RESPONSES[:] = [(400, {"type": "error", "error": {"type": "invalid_request_error", "message": "speed not allowed"}}),
+                    _msg(json.dumps(GOOD, ensure_ascii=False)), _msg(json.dumps(GOOD, ensure_ascii=False))]
+    g.generate("t", "본문 " * 20, [])
+    g.generate("t", "본문 " * 20, [])
+    srv.shutdown()
+    assert [("speed" in r["body"]) for r in REQUESTS] == [True, False, False]
+    gm._fast_off_until = 0.0
+
+
+def test_fast_mode_ignored_for_other_models():
+    REQUESTS.clear()
+    RESPONSES[:] = [_msg(json.dumps(GOOD, ensure_ascii=False), "claude-sonnet-5-5")]
+    g, srv = _gen("claude-sonnet-5-5")
+    g.settings.ai_fast_mode = True
+    g.generate("t", "본문 " * 20, [])
+    srv.shutdown()
+    assert "speed" not in REQUESTS[0]["body"]

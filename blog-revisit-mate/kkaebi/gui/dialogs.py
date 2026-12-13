@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
 
 from .. import secrets_store
 from ..ai.prompts import DEFAULT_EXAMPLES, DEFAULT_RULES
+from ..ai.generator import FAST_MODELS
 from ..config import MODEL_CHOICES, SettingsStore, data_dir
 from ..db import STATUS_LABELS, Database
 from ..export import export_csv, export_xlsx
@@ -80,6 +81,12 @@ class SettingsDialog(QDialog):
             self.effort.addItem(lb, v)
         self.effort.setCurrentIndex(max(0, self.effort.findData(s.effort)))
         f.addRow("생각 깊이(effort)", self.effort)
+        self.fast = QCheckBox("⚡ AI 빠른 모드 — 댓글 쓰는 속도 최대 2.5배, 대신 AI 요금 2배 (Claude Opus 5.5 전용)")
+        self.fast.setChecked(s.ai_fast_mode)
+        self.fast.setToolTip("AI가 글자를 써 내려가는 속도만 빨라져요(대답을 시작하기까지의 시간은 같아요).\n"
+                             "빠른 모드 한도에 걸리면 그 댓글은 알아서 보통 속도로 만들어요.")
+        self.fast.toggled.connect(self._update_estimate)
+        f.addRow("빠른 모드", self.fast)
         self.max_body = QSpinBox()
         self.max_body.setRange(800, 20000)
         self.max_body.setSingleStep(500)
@@ -247,7 +254,9 @@ class SettingsDialog(QDialog):
     def _update_estimate(self):
         s = self.store.get()
         mid = self.model.currentData()
-        p = s.price_for(mid)
+        fast_ok = mid in FAST_MODELS
+        self.fast.setEnabled(fast_ok)
+        p = s.price_for(f"{mid}:fast" if fast_ok and self.fast.isChecked() else mid)
         if not p:
             self.estimate.setText("가격 정보 없음")
             return
@@ -284,6 +293,7 @@ class SettingsDialog(QDialog):
         self.store.update(
             model=self.model.currentData(),
             effort=self.effort.currentData(),
+            ai_fast_mode=self.fast.isChecked(),
             max_body_chars=self.max_body.value(),
             auto_regenerate_on_violation=self.auto_regen.isChecked(),
             style_rules=self.rules.toPlainText().strip() or DEFAULT_RULES,

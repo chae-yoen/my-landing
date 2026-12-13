@@ -19,6 +19,8 @@ APP_ID = "KkaebiBlogMate"
 # 1M 토큰당 USD 가격 (2026-11 기준 공개 가격). 설정 파일에서 덮어쓸 수 있다.
 DEFAULT_PRICES = {
     "claude-opus-5-5": {"input": 4.00, "output": 20.00, "cache_read": 0.20},
+    # 빠른 모드(speed="fast")로 처리된 요청: 2배 가격(캐시 배율은 그 위에 적용)
+    "claude-opus-5-5:fast": {"input": 8.00, "output": 40.00, "cache_read": 0.40},
     "claude-sonnet-5-5": {"input": 2.00, "output": 10.00, "cache_read": 0.10},
     "claude-haiku-5-5": {"input": 0.10, "output": 0.50, "cache_read": 0.01},
     # 서버 측 대체(fallback) 모델이 응답한 경우를 위한 가격
@@ -80,6 +82,7 @@ class Settings:
     # --- AI ---
     model: str = "claude-opus-5-5"
     effort: str = "low"  # 짧은 댓글이라 low 로 충분. 설정에서 변경 가능
+    ai_fast_mode: bool = False  # AI 빠른 모드(Opus 5.5 전용): 글 쓰는 속도 최대 2.5배, 요금 2배
     max_body_chars: int = 4000
     auto_regenerate_on_violation: bool = True
     similarity_threshold: float = 0.55
