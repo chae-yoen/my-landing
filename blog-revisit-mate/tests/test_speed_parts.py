@@ -71,7 +71,10 @@ def test_old_defaults_move_to_new_limits_but_custom_values_stay():
     p = d / "a.json"
     p.write_text(json.dumps({"settings_rev": 2, "max_blogs_per_run": 30, "daily_comment_limit": 40}))
     s = SettingsStore(p).get()
-    assert s.max_blogs_per_run == 150 and s.daily_comment_limit == 150
+    assert s.max_blogs_per_run == 200 and s.daily_comment_limit == 200
+    p.write_text(json.dumps({"settings_rev": 4, "max_blogs_per_run": 150, "daily_comment_limit": 150}))
+    s = SettingsStore(p).get()
+    assert s.max_blogs_per_run == 200 and s.daily_comment_limit == 200
     p.write_text(json.dumps({"settings_rev": 3, "max_blogs_per_run": 50, "daily_comment_limit": 25}))
     s = SettingsStore(p).get()
     assert s.max_blogs_per_run == 50 and s.daily_comment_limit == 25
