@@ -7,6 +7,8 @@
 """
 from __future__ import annotations
 
+import json
+
 import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
@@ -183,23 +185,15 @@ class PostReader:
     # ---------------- 최신 글 목록 ----------------
     def list_recent(self, blog_id: str) -> list[PostRef]:
         page = self.b.page
-        # 1) RSS
+        # 1) 모바일 글 목록 JSON (로그인한 브라우저로 읽으니 내가 볼 수 있는 이웃 공개 글도 나오고, 댓글 수도 같이 옴)
+        refs = self.logged_in_list(blog_id)
+        if refs:
+            return refs
+        # 2) RSS
         try:
             resp = self.b.goto(urls.rss_url(blog_id), settle=False)
             if resp is not None and resp.status == 200:
                 refs = parse_rss(resp.text(), blog_id)
-                if refs:
-                    return refs
-        except BlockedByNaver:
-            raise
-        except Exception as e:
-            if is_closed_error(e):
-                raise  # 창이 닫힌 것: '글 없음'으로 잘못 건너뛰지 않도록 그대로 올려 보냄
-        # 2) 모바일 글 목록 JSON
-        try:
-            resp = self.b.goto(urls.post_list_api_url(blog_id), settle=False, referer=urls.mobile_home_url(blog_id))
-            if resp is not None and resp.status == 200:
-                refs = parse_post_list_json(resp.json(), blog_id)
                 if refs:
                     return refs
         except BlockedByNaver:
@@ -239,7 +233,7 @@ class PostReader:
         page = self.b.page
         self.b.goto(urls.mobile_post_url(ref.blog_id, ref.log_no), settle=False)
         try:
-            page.wait_for_selector(",".join(self.b.sel["post_content"]), timeout=8000)
+            page.wait_for_selector(",".join(self.b.sel["post_content"]), timeout=self.b.wait_ms(page, 8000))
         except Exception:
             pass
         data = page.evaluate(_EXTRACT_JS, self.b.sel)
@@ -264,13 +258,39 @@ class PostReader:
     def latest_post(self, blog_id: str) -> Post:
         return self.read_post(self.latest_ref(blog_id))
 
+    def logged_in_list(self, blog_id: str) -> list[PostRef] | None:
+        """로그인한 브라우저로 글 목록을 읽는다(내가 볼 수 있는 이웃 공개 글 포함). 못 읽으면 None.
+
+        분석용 탭이 이미 네이버 모바일 블로그 화면이면 화면 이동 없이 그 안에서 받아 온다(빠름).
+        """
+        url = urls.post_list_api_url(blog_id)
+        try:
+            text = self.b.api_get(url, timeout_ms=6000)
+            if text:
+                return parse_post_list_json(json.loads(text), blog_id)
+        except BlockedByNaver:
+            raise
+        except Exception as e:
+            if is_closed_error(e):
+                raise
+        try:
+            resp = self.b.goto(url, settle=False, referer=urls.mobile_home_url(blog_id))
+            if resp is not None and resp.status == 200:
+                return parse_post_list_json(resp.json(), blog_id)
+        except BlockedByNaver:
+            raise
+        except Exception as e:
+            if is_closed_error(e):
+                raise
+        return None
+
     def latest_ref(self, blog_id: str, refs: list[PostRef] | None = None) -> PostRef:
         """공지·오래된 글 조건을 따져 답방할 최신 글 하나를 고른다(본문은 아직 안 읽음).
 
         refs: 미리 받아 둔 글 목록이 있으면 그걸 쓴다(브라우저 이동 없음).
         """
         if refs is not None and not refs:
-            raise SkipVisit("게시글이 없어서 답방 대상에서 제외했어요(글이 없거나 비공개 블로그)")
+            raise SkipVisit("게시글이 없어서 답방 대상에서 제외했어요(글이 없거나 비공개 블로그)", kind="no_posts")
         refs = refs or self.list_recent(blog_id)
         kw = self.b.sel["notice_keywords"]
         max_age = int(getattr(self.b.settings, "max_post_age_days", 0) or 0)
@@ -281,7 +301,7 @@ class PostReader:
             if max_age and age is not None and age > max_age:
                 raise SkipVisit(
                     f"최근 {max_age}일 동안 새 글이 없어서 답방 대상에서 제외했어요"
-                    f"(마지막 글: {ref.published.astimezone().strftime('%Y-%m-%d')})"
+                    f"(마지막 글: {ref.published.astimezone().strftime('%Y-%m-%d')})", kind="too_old"
                 )
             self._check_comment_count(blog_id, ref)
             return ref

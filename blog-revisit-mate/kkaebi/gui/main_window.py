@@ -1137,7 +1137,7 @@ class MainWindow(QMainWindow):
         깨비 브라우저만 닫았다가 다시 열어서 그 이웃부터 이어서 하게 한다(평소 쓰는 브라우저는 그대로).
         단, 사용자가 댓글을 쓰는 중인 탭이 있으면 그 글이 날아가지 않게 닫지 않고 알려만 준다."""
         e = self.engine
-        if not e.pipeline_on or e.paused or e.stuck_for() < 40 or time.time() - self._unstick_at < 120:
+        if not e.pipeline_on or e.paused or e.stuck_for() < 30 or time.time() - self._unstick_at < 120:
             return
         done = e._done_tab["visit_id"] if e._done_tab else None
         if any(k != done for k in list(e._draft_pages)):

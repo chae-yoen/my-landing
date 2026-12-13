@@ -630,7 +630,7 @@ def test_refresh_resets_stuck_items_and_reopens_browser(env):
 
 
 def test_one_slow_neighbor_does_not_block_the_run(env, monkeypatch):
-    """이웃 한 명이 너무 오래 걸리면(네이버가 답이 없음) 그 이웃만 넘어가고 계속 진행."""
+    """이웃 한 명 분석이 제한 시간(20초) 안에 안 끝나면 이유와 함께 건너뛰고 계속 진행."""
     eng, db, store = env
     rid = db.list_runs()[0]["id"]
     v = _by_blog(db, rid)["review_bear"]
@@ -644,21 +644,17 @@ def test_one_slow_neighbor_does_not_block_the_run(env, monkeypatch):
     monkeypatch.setattr(type(eng), "_STEP_LIMIT", -1.0)  # 바로 시간 초과
     logs = []
     eng.sig.log.connect(logs.append)
-    eng._stuck_tries.clear()
     renew0 = eng.browser.work_tab_renewals if eng.browser else 0
     eng._next_step_at = 0
     eng._pipeline_step()
-    # 처음 막히면: 분석용 탭을 새로 열고 그 이웃을 바로 한 번 더(대기로 되돌림)
+    # 20초 안에 안 끝나면: 다시 시도하지 않고 바로 건너뜀 + 어느 단계에서 막혔는지 이유를 적음
     got = db.get_visit(v.id)
-    assert got.status == "pending", got.status
-    assert eng.browser.work_tab_renewals > renew0
-    assert any("다시 해 볼게요" in m for m in logs), logs
-    # 또 막히면 그 이웃만 '오류'로 두고 다음으로
-    eng._next_step_at = 0
-    eng._pipeline_step()
-    got = db.get_visit(v.id)
-    assert got.status == "error" and "너무 오래" in got.error_reason
-    assert eng._step_deadline == 0.0
+    assert got.status == "skipped", got.status
+    assert "초 안에 분석이 안 끝나서" in got.error_reason and "단계에서" in got.error_reason, got.error_reason
+    assert "[다시 분석]" in got.error_reason
+    assert eng.browser.work_tab_renewals > renew0  # 다음 이웃은 새 분석용 탭으로
+    assert any("⏱" in m and "건너뜀" in m for m in logs), logs
+    assert eng._step_deadline == 0.0 and eng._stage == ""
     eng.stop(silent=True)
 
 
@@ -769,3 +765,22 @@ def test_comment_is_written_back_after_tab_reloads(env):
     eng._poll_draft()
     assert w["refills"] == 1
     eng._job_close_draft(v.id)
+
+
+def test_word_private_in_post_body_is_not_mistaken_for_private_post(env):
+    """본문에 '비공개'·'이웃공개' 낱말이 있어도 댓글 창이 뜨기 전에 '비공개 글'로 잘못 판단하지 않는다(v22 버그).
+    게시글 본문이 아예 없는 안내 화면일 때만 비공개/삭제로 본다."""
+    from kkaebi.naver.comments import _READY_JS
+
+    eng, db, store = env
+    b = eng._ensure_browser()
+    p = b.page
+    sel = b.sel
+    args = [",".join(sel["comment_item"] + sel["comment_write_area"]), list(sel["comment_disabled_texts"]),
+            list(sel["unavailable_texts"]), ",".join(sel["post_content"])]
+    p.set_content("<div class='se-main-container'><p>이웃공개로 쓰던 글을 비공개에서 풀었어요</p></div>")
+    assert p.evaluate(_READY_JS, args) == ""  # 아직 댓글 창이 안 떴을 뿐 → 계속 기다림
+    p.set_content("<p>비공개 블로그입니다. 이 블로그에 접근할 수 없어요.</p>")
+    assert p.evaluate(_READY_JS, args) == "text"  # 진짜 안내 화면
+    p.set_content("<div class='se-main-container'><p>본문</p></div><p>댓글을 사용하지 않는 글입니다</p>")
+    assert p.evaluate(_READY_JS, args) == "text"

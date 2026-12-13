@@ -233,11 +233,21 @@ def _finished_body(req) -> str | None:
         return None
 
 
-_READY_JS = """([sel, texts]) => {
+_READY_JS = """([sel, disabled, gone, postSel]) => {
   try { if (document.querySelector(sel)) return 'ready'; } catch (e) {}
   const b = document.body ? document.body.innerText : '';
-  return texts.some(t => b.includes(t)) ? 'text' : '';
+  // '댓글을 사용하지 않는 글' 같은 분명한 문구만 바로 판단한다
+  if (disabled.some(t => b.includes(t))) return 'text';
+  // '비공개'·'이웃공개' 같은 낱말은 본문에도 흔히 나오므로, 게시글 본문이 아예 없는 화면(안내 화면)일 때만 판단한다
+  // (v22 에선 본문에 이 낱말만 있어도 댓글 창이 뜨기 전에 '비공개 글'로 잘못 건너뛰었음)
+  let hasPost = false;
+  try { hasPost = !!document.querySelector(postSel); } catch (e) {}
+  if (!hasPost && gone.some(t => b.includes(t))) return 'text';
+  return '';
 }"""
+
+
+_HAS_JS = "(s) => { try { return !!document.querySelector(s); } catch (e) { return false; } }"
 
 
 class CommentReader:
@@ -346,7 +356,7 @@ async (urls) => {
         blog_id, log_no = h["blog_id"], h["log_no"]
         try:
             try:
-                page.wait_for_load_state("domcontentloaded", timeout=15000)
+                page.wait_for_load_state("domcontentloaded", timeout=self.b.wait_ms(page, 15000))
             except Exception as e:
                 if "closed" in str(e).lower():
                     raise
@@ -360,18 +370,33 @@ async (urls) => {
 
             # 댓글 영역이 뜨거나, '댓글을 사용하지 않는 글'·'비공개/삭제' 문구가 보이면 바로 다음으로
             # (전엔 댓글을 막아 둔 글에서 10초 넘게 기다렸음)
-            stop_texts = list(self.b.sel["comment_disabled_texts"]) + list(self.b.sel["unavailable_texts"])
+            post_sel = ",".join(self.b.sel["post_content"])
+            ready_args = [ready_sel, list(self.b.sel["comment_disabled_texts"]),
+                          list(self.b.sel["unavailable_texts"]), post_sel]
             settled = "ready"
             deadline = time.time() + 10
             while time.time() < deadline:
                 try:
-                    settled = page.evaluate(_READY_JS, [ready_sel, stop_texts])
+                    settled = page.evaluate(_READY_JS, ready_args)
                     if settled:
                         break
                 except Exception as e:
                     if "closed" in str(e).lower():
                         raise
                 tick()
+            if settled == "ready":
+                # 댓글 목록이 입력창보다 먼저 뜨는 경우가 있어서, 입력창도 잠깐(최대 2.5초) 기다린다
+                # (v22 에선 이 틈에 읽어서 멀쩡한 글을 '댓글 입력창이 없음'으로 건너뛰기도 했음)
+                wsel = ",".join(self.b.sel["comment_write_area"])
+                deadline = time.time() + 2.5
+                while time.time() < deadline:
+                    try:
+                        if page.evaluate(_HAS_JS, wsel):
+                            break
+                    except Exception as e:
+                        if "closed" in str(e).lower():
+                            raise
+                    tick()
             # 댓글 목록 응답이 도착할 때까지만 잠깐 기다린다(최대 3초, 댓글을 막아 둔 글은 기다리지 않음)
             deadline = time.time() + (3 if settled == "ready" else 0)
             while not captured and time.time() < deadline:
@@ -450,7 +475,13 @@ async (urls) => {
             if not dom.get("hasContainer") and not dom["items"]:
                 # 댓글 영역 자체가 없음: 차단 화면인지 먼저 확인
                 self.b.check_block_text(page)
-                if any(t in body for t in self.b.sel["unavailable_texts"]):
+                has_post = bool(post_data and post_data.get("body"))
+                if not has_post:
+                    try:
+                        has_post = bool(page.evaluate(_HAS_JS, ",".join(self.b.sel["post_content"])))
+                    except Exception:
+                        has_post = False
+                if not has_post and any(t in body for t in self.b.sel["unavailable_texts"]):
                     raise SkipVisit("비공개이거나 삭제된 게시글이에요")
                 path = self.b.save_snapshot(page, f"comments_{blog_id}_{log_no}")
                 raise SkipVisit(

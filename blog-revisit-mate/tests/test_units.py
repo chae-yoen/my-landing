@@ -186,3 +186,48 @@ def test_settings_move_old_default_model_to_auto(tmp_path):
     assert SettingsStore(p).get().model == "claude-sonnet-5-5"  # 직접 고른 모델은 그대로
     p.write_text(json.dumps({"model": "claude-opus-5-5", "settings_rev": 7}), encoding="utf-8")
     assert SettingsStore(p).get().model == "claude-opus-5-5"  # 자동 이후에 고른 Opus 는 그대로
+
+
+def test_public_list_no_posts_is_confirmed_with_logged_in_list():
+    """로그인 없이 받은 공개 목록이 '글 없음/오래됨'이면, 건너뛰기 전에 로그인한 목록으로 한 번 더 본다
+    (이웃 공개 글만 있는 이웃을 놓치지 않게 — 첫 버전처럼)."""
+    from types import SimpleNamespace
+
+    from kkaebi.engine import Engine
+    from kkaebi.naver.errors import SkipVisit
+    from kkaebi.naver.posts import PostRef
+
+    new = PostRef("nb", "222", "이웃 공개 새 글")
+
+    class FakePR:
+        def __init__(self, mine):
+            self.mine, self.asked = mine, 0
+
+        def latest_ref(self, blog_id, refs):
+            if not refs:
+                raise SkipVisit("게시글이 없어서", kind="no_posts")
+            return refs[0]
+
+        def logged_in_list(self, blog_id):
+            self.asked += 1
+            return self.mine
+
+    v = SimpleNamespace(blog_id="nb")
+    eng = SimpleNamespace(logged_in=True)
+    pr = FakePR([new])
+    assert Engine._pick_post(eng, pr, v, []) is new and pr.asked == 1
+    # 로그인해서 봐도 글이 없으면 그대로 건너뜀
+    pr = FakePR([])
+    try:
+        Engine._pick_post(eng, pr, v, [])
+        raise AssertionError("should skip")
+    except SkipVisit as e:
+        assert e.kind == "no_posts"
+    # 로그인 안 했으면 다시 확인하지 않음 / 다른 이유(댓글 적음 등)도 다시 확인하지 않음
+    eng.logged_in = False
+    pr = FakePR([new])
+    try:
+        Engine._pick_post(eng, pr, v, [])
+        raise AssertionError("should skip")
+    except SkipVisit:
+        assert pr.asked == 0

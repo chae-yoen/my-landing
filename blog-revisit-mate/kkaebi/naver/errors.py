@@ -1,5 +1,13 @@
 class SkipVisit(Exception):
-    """이 이웃은 건너뛴다(사유 기록)."""
+    """이 이웃은 건너뛴다(사유 기록).
+
+    kind: 'no_posts'(공개 글 목록이 비어 있음), 'too_old'(최근 글이 오래됨) 처럼
+    로그인한 목록으로 한 번 더 확인해 볼 만한 경우에만 붙인다.
+    """
+
+    def __init__(self, msg: str = "", kind: str = ""):
+        super().__init__(msg)
+        self.kind = kind
 
 
 class BlockedByNaver(Exception):

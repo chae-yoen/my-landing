@@ -148,6 +148,7 @@ class NaverBrowser:
         self.popups_closed = 0
         self._last_api = 0.0
         self.wait_hook = None  # 엔진이 넣어 줌: 기다리는 틈에 사용자 댓글 등록 확인
+        self.deadline_fn = None  # 엔진이 넣어 줌: 이웃 한 명 분석에 남은 시간(초) 또는 None
         self._ahead_page = None
         self.work_tab_renewals = 0  # 멈춘 분석용 탭을 새로 바꾼 횟수
 
@@ -496,6 +497,18 @@ async ([urls, ms, conc]) => {
     def is_work_tab(self, p) -> bool:
         return p is not None and (p is self._work_page or p is self._ahead_page)
 
+    def wait_ms(self, page, default_ms: int) -> int:
+        """분석용 탭에서 기다릴 최대 시간: 이웃 한 명 분석 제한(20초)에 남은 시간을 넘지 않게."""
+        if not self.is_work_tab(page) or self.deadline_fn is None:
+            return default_ms
+        try:
+            left = self.deadline_fn()
+        except Exception:
+            left = None
+        if left is None:
+            return default_ms
+        return int(max(1500, min(default_ms, left * 1000)))
+
     _WORK_BLOCK = [
         "*.jpg*", "*.jpeg*", "*.png*", "*.gif*", "*.webp*", "*.bmp*", "*.ico*",
         "*.woff*", "*.ttf*", "*.otf*", "*.mp4*", "*.m3u8*", "*.webm*",
@@ -584,14 +597,14 @@ async ([urls, ms, conc]) => {
         self._respect_gap()
         kw = {"referer": referer} if referer else {}
         # 분석용 탭은 네이버 화면이 보통 2~3초면 뜬다: 15초 넘게 안 뜨면 멈춘 걸로 보고 빨리 포기(→ 탭을 새로 바꿔 다시 시도)
-        resp = page.goto(url, wait_until=wait, timeout=15000 if self.is_work_tab(page) else 30000, **kw)
+        resp = page.goto(url, wait_until=wait, timeout=self.wait_ms(page, 15000) if self.is_work_tab(page) else 30000, **kw)
         status = resp.status if resp else 0
         if status == 429:
             raise BlockedByNaver("네이버가 요청이 너무 많다고 응답했어요(429). 한참 쉬었다가 다시 시도해 주세요.")
         self.check_block_url(page)
         if settle:
             try:
-                page.wait_for_load_state("networkidle", timeout=7000)
+                page.wait_for_load_state("networkidle", timeout=self.wait_ms(page, 7000))
             except Exception:
                 pass
         return resp
