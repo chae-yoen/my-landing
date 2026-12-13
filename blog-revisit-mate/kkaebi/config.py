@@ -30,7 +30,8 @@ DEFAULT_PRICES = {
 }
 
 MODEL_CHOICES = [
-    ("claude-opus-5-5", "Claude Opus 5.5 (가장 자연스러움 · 기본값)"),
+    ("auto", "⚡ 자동 (가장 빠른 모델을 알아서 골라 씀 · 추천)"),
+    ("claude-opus-5-5", "Claude Opus 5.5 (가장 자연스러움 · 느림)"),
     ("claude-sonnet-5-5", "Claude Sonnet 5.5 (품질/비용 균형)"),
     ("claude-haiku-5-5", "Claude Haiku 5.5 (가장 저렴)"),
 ]
@@ -80,7 +81,7 @@ def settings_path() -> Path:
 @dataclass
 class Settings:
     # --- AI ---
-    model: str = "claude-opus-5-5"
+    model: str = "auto"  # 자동: 쓸 수 있는 모델 중 실제로 가장 빠른 모델로
     effort: str = "low"  # 짧은 댓글이라 low 로 충분. 설정에서 변경 가능
     ai_fast_mode: bool = False  # AI 빠른 모드(Opus 5.5 전용): 글 쓰는 속도 최대 2.5배, 요금 2배
     max_body_chars: int = 4000
@@ -101,7 +102,7 @@ class Settings:
     min_comment_interval_sec: int = 20  # 댓글 승인 사이 최소 간격
     max_consecutive_errors: int = 3  # 연속 오류 시 자동 일시정지
     max_comment_pages: int = 15  # 댓글 '더보기'/페이지 최대 확인 횟수
-    settings_rev: int = 6  # 설정 형식 버전(기본값 변경 시 이전 기본값을 옮겨 주기 위함)
+    settings_rev: int = 7  # 설정 형식 버전(기본값 변경 시 이전 기본값을 옮겨 주기 위함)
     max_post_age_days: int = 30  # 최신 글이 이보다 오래됐으면 답방 대상에서 제외 (0 = 제한 없음)
     min_post_comments: int = 10  # 이웃 최신 글 댓글 수가 이보다 적으면 자동으로 건너뜀 (0 = 확인 안 함)
     auto_fill_next: bool = True  # 답방 완료 후 다음 '검토 대기' 이웃 댓글 창을 열면서 후보 1을 바로 써 두기
@@ -120,6 +121,8 @@ class Settings:
     my_blog_id: str = ""
 
     def price_for(self, model: str) -> dict | None:
+        if model == "auto":
+            model = "claude-haiku-5-5"  # 자동은 보통 가장 빠른 Haiku 5.5로 만들어짐(실제 요금은 쓴 모델로 계산)
         return self.prices.get(model) or DEFAULT_PRICES.get(model)
 
 
@@ -164,6 +167,9 @@ class SettingsStore:
         # 블로그 사이 대기 기본값 2~4초 → 0.8~1.6초 (예전 기본값을 그대로 쓰던 사람만)
         if raw_rev < 6 and s.min_delay_sec == 2.0 and s.max_delay_sec == 4.0:
             s.min_delay_sec, s.max_delay_sec = Settings.min_delay_sec, Settings.max_delay_sec
+        # 예전 기본 모델(Opus 5.5)을 그대로 쓰던 사람 → '⚡ 자동(가장 빠른 모델)'로 한 번만 바꿔 준다
+        if raw_rev < 7 and s.model == "claude-opus-5-5":
+            s.model = Settings.model
         s.settings_rev = Settings.settings_rev
         # 새 모델 가격이 추가된 경우 병합
         for m, p in DEFAULT_PRICES.items():

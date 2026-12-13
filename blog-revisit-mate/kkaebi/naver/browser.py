@@ -149,6 +149,7 @@ class NaverBrowser:
         self._last_api = 0.0
         self.wait_hook = None  # 엔진이 넣어 줌: 기다리는 틈에 사용자 댓글 등록 확인
         self._ahead_page = None
+        self.work_tab_renewals = 0  # 멈춘 분석용 탭을 새로 바꾼 횟수
 
     # ------------------------------------------------------------------
     def _channels(self) -> list[str]:
@@ -286,6 +287,66 @@ class NaverBrowser:
         if self._ahead_page is None or self._ahead_page.is_closed():
             self._ahead_page = self._new_work_tab()
         return self._ahead_page
+
+    def _tab_responds(self, p, ms: int = 3000) -> bool:
+        """탭이 살아서 대답하는지(엣지가 재운 탭·멈춘 탭은 대답이 없음). 시간 제한이 있어 여기서 멈추지 않는다."""
+        try:
+            p.wait_for_function("() => true", timeout=ms)
+            return True
+        except Exception as e:
+            if "closed" in str(e).lower():
+                raise
+            return False
+
+    def _wake(self, p):
+        """엣지 '잠자는 탭' 등으로 얼어 있는 탭을 깨운다."""
+        s = None
+        try:
+            s = self.ctx.new_cdp_session(p)
+            s.send("Page.setWebLifecycleState", {"state": "active"})
+        except Exception as e:
+            log.debug("wake tab failed: %s", e)
+        finally:
+            try:
+                if s is not None:
+                    s.detach()
+            except Exception:
+                pass
+
+    def renew_work_tabs(self):
+        """분석용 탭(들)을 닫고 새로 연다(멈춘 탭 대신). 다음에 쓸 때 새 탭이 만들어진다."""
+        for name in ("_work_page", "_ahead_page"):
+            p = getattr(self, name)
+            setattr(self, name, None)
+            if p is not None:
+                try:
+                    if not p.is_closed():
+                        p.close(run_before_unload=False)
+                except Exception:
+                    pass
+        self.work_tab_renewals += 1
+
+    def ensure_work_tabs_ok(self) -> str:
+        """분석 전에 분석용 탭이 대답하는지 본다. 멈춰 있으면 깨우고, 그래도 안 되면 새 탭으로 바꾼다.
+
+        반환: '' (괜찮음) / 'woke' (깨워서 해결) / 'renewed' (새 탭으로 바꿈)
+        """
+        if not self.alive:
+            return ""
+        bad = []
+        for p in (self._work_page, self._ahead_page):
+            if p is None or p.is_closed():
+                continue
+            if not self._tab_responds(p):
+                bad.append(p)
+        if not bad:
+            return ""
+        for p in bad:
+            self._wake(p)
+        if all(self._tab_responds(p, 2000) for p in bad):
+            return "woke"
+        self.renew_work_tabs()
+        return "renewed"
 
     def _new_work_tab(self):
         """분석용 탭을 새로 만든다: 빈(about:blank) 탭으로 두지 않고, 사용자가 보던 탭이 계속 앞에 있게."""
@@ -522,7 +583,8 @@ async ([urls, ms, conc]) => {
         page = page or self.page
         self._respect_gap()
         kw = {"referer": referer} if referer else {}
-        resp = page.goto(url, wait_until=wait, timeout=30000, **kw)
+        # 분석용 탭은 네이버 화면이 보통 2~3초면 뜬다: 15초 넘게 안 뜨면 멈춘 걸로 보고 빨리 포기(→ 탭을 새로 바꿔 다시 시도)
+        resp = page.goto(url, wait_until=wait, timeout=15000 if self.is_work_tab(page) else 30000, **kw)
         status = resp.status if resp else 0
         if status == 429:
             raise BlockedByNaver("네이버가 요청이 너무 많다고 응답했어요(429). 한참 쉬었다가 다시 시도해 주세요.")

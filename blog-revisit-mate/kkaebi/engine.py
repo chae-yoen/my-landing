@@ -18,7 +18,7 @@ from datetime import datetime
 from PySide6.QtCore import QObject, QThread, Signal
 
 from . import secrets_store
-from .ai.generator import AIError, CommentGenerator, MockGenerator
+from .ai.generator import MODEL_SHORT, AIError, CommentGenerator, MockGenerator
 from .config import SettingsStore
 from .db import Database, now
 from .naver import urls
@@ -47,10 +47,17 @@ class EngineSignals(QObject):
     draft_opened = Signal(int, bool)  # (visit_id, 입력칸에 미리 써 두기 성공 여부)
     usage_changed = Signal()
     busy = Signal(str)  # 현재 하는 일 (빈 문자열이면 한가함)
+    next_requested = Signal()  # 브라우저 댓글 창의 [▶ 다음 블로그로]를 누름
 
 
 def _is_closed_error(e: Exception) -> bool:
     return is_closed_error(e)
+
+
+def _is_pw_timeout(e: Exception) -> bool:
+    """Playwright 의 '제한 시간 초과'(화면이 안 뜸 등) 오류인지."""
+    t = type(e)
+    return t.__name__ == "TimeoutError" and "playwright" in (t.__module__ or "")
 
 
 class Engine(QThread):
@@ -74,6 +81,8 @@ class Engine(QThread):
         self._processed = 0
         self._consecutive_errors = 0
         self._ai_errors = 0
+        self._stuck_tries: dict[int, int] = {}
+        self._done_tab: dict | None = None  # 방금 답방을 마친 댓글 탭([▶ 다음 블로그로] 버튼을 띄워 둠)  # 멈춰서 다시 해 본 이웃(한 번만 다시)
         # AI 댓글 만들기는 여러 이웃을 동시에(6명까지) → 블로그 읽는 속도를 AI가 따라가게
         self._pool = ThreadPoolExecutor(max_workers=6, thread_name_prefix="ai")
         # 댓글 '미리 써 두기' 후 사용자의 [등록] 클릭을 지켜보는 상태
@@ -149,6 +158,8 @@ class Engine(QThread):
         self._draft_pages.clear()
         self._draft_listeners.clear()
         self._bg.clear()
+        self._stuck_tries.clear()
+        self._done_tab = None
         self._recheck = []
         if self._prefetch:
             self._prefetch.stop()
@@ -295,12 +306,15 @@ class Engine(QThread):
             self._poll_login()
         if self._watch and time.time() - self._watch["last"] > 0.7:
             self._poll_draft()
+        if self._done_tab:
+            self._poll_done_tab()
         if self._preload and time.time() - self._preload.get("last", 0) > 1.5:
             self._poll_preload()
         if not self._watch_active():
             # 사용자가 댓글 창에 있는 동안엔 다른 블로그 확인(몇 초씩 걸림)을 미뤄서
             # 지금 등록하는 댓글을 놓치지 않게 한다
-            self._bg_verify_tick()
+            # 분석 중엔 '등록 확인 중' 이웃 확인을 조금 느긋하게(12초에 한 번) → 분석이 덜 끊긴다
+            self._bg_verify_tick(min_gap=12.0 if (self.pipeline_on and not self.paused) else None)
             if not self.pipeline_on or self.paused:
                 self._bg_review_tick()
         else:
@@ -394,9 +408,10 @@ class Engine(QThread):
         b.open_for_user(url)
 
     # ---------------- 사용자 작업 우선 처리 ----------------
-    _STEP_LIMIT = 90.0  # 이웃 한 명 분석 최대 시간(초)
-    _USER_JOBS = ("draft", "open", "verify", "check_login", "preload", "phone_watch", "phone_verify", "close_draft")
-    _LIGHT_JOBS = ("draft", "open", "preload", "close_draft")
+    _STEP_LIMIT = 45.0  # 이웃 한 명 분석 최대 시간(초). 넘으면 분석용 탭을 새로 열고 한 번 더 해 본다
+    _USER_JOBS = ("draft", "open", "verify", "check_login", "preload", "phone_watch", "phone_verify", "close_draft",
+                  "done_note")
+    _LIGHT_JOBS = ("draft", "open", "preload", "close_draft", "done_note")
 
     def _watch_active(self) -> bool:
         w = self._watch
@@ -411,6 +426,8 @@ class Engine(QThread):
             # 뒤에서 다른 블로그를 확인하는 중이어도 [승인하고 등록하러 가기]는 기다리지 않고 바로 연다
             # (전엔 그 확인이 끝날 때까지 몇 초~수십 초 동안 '안 열리는' 것처럼 보였음)
             self._service_user(light=True)
+            if self._done_tab:
+                self._poll_done_tab()
             if self._preload and time.time() - self._preload.get("last", 0) > 1.5:
                 self._poll_preload()
         finally:
@@ -605,6 +622,8 @@ class Engine(QThread):
         """지금 이웃 말고 다른 이웃 댓글 탭(미리 연 탭 포함)은 모두 닫는다 → 화면엔 댓글 창 하나만."""
         for vid in [x for x in self._draft_pages if x != keep_visit]:
             page = self._draft_pages.pop(vid, None)
+            if self._done_tab and self._done_tab["visit_id"] == vid:
+                self._done_tab = None  # 답방을 마친 탭도 다음 이웃을 열면서 닫는다
             resp_fn, close_fn = self._draft_listeners.pop(vid, (None, None))
             try:
                 if page is not None and not page.is_closed():
@@ -656,7 +675,9 @@ class Engine(QThread):
         self.phone_notes.pop(v.id, None)
         if self._preload and self._preload["visit_id"] == v.id:
             self._drop_preload()
-        self._close_draft_page(v.id)
+        # 탭은 바로 닫지 않고 그 화면에 [▶ 다음 블로그로] 버튼을 띄운다 → 사용자가 누르면 다음 이웃으로
+        if not self._show_done_banner(v):
+            self._close_draft_page(v.id)
         self._show_home_if_free()
         self.sig.verify_result.emit(v.id, True, "등록 확인 완료")
         self.sig.visit_changed.emit(v.id)
@@ -873,9 +894,102 @@ class Engine(QThread):
         self._close_draft_page(visit_id)
         self._show_home_if_free()
 
+    _DONE_JS = """([n, note]) => {
+  let d = document.getElementById('kkaebi-done');
+  if (!d) {
+    d = document.createElement('div'); d.id = 'kkaebi-done';
+    d.style.cssText = 'position:fixed;left:50%;top:14px;transform:translateX(-50%);z-index:2147483647;background:#fff;'
+      + 'border:3px solid #03c75a;border-radius:18px;padding:12px 18px;box-shadow:0 6px 24px rgba(0,0,0,.28);'
+      + 'font:15px sans-serif;color:#111;text-align:center;min-width:260px';
+    const t = document.createElement('div');
+    t.textContent = '✅ 답방 완료! 깨비가 등록을 확인했어요';
+    t.style.cssText = 'font-weight:bold;margin-bottom:9px';
+    const b = document.createElement('button'); b.id = 'kkaebi-next';
+    b.style.cssText = 'background:#03c75a;color:#fff;border:0;border-radius:22px;padding:11px 22px;font:bold 16px sans-serif;cursor:pointer';
+    b.addEventListener('click', (e) => {
+      e.preventDefault(); e.stopPropagation();
+      if (b.disabled) return;
+      window.__kkaebiNext = Date.now(); b.disabled = true; b.textContent = '⏳ 다음 블로그 여는 중…';
+    });
+    const m = document.createElement('div'); m.id = 'kkaebi-done-note';
+    m.style.cssText = 'margin-top:7px;font-size:13px;color:#b45309';
+    d.append(t, b, m); document.body.appendChild(d);
+  }
+  for (const e of document.querySelectorAll('[style*="outline"]')) {
+    if ((e.style.outline || '').replace(/\s/g, '').includes('255,77,79')) e.style.outline = '';  // [등록] 빨간 테두리 치우기
+  }
+  const b = document.getElementById('kkaebi-next'), m = document.getElementById('kkaebi-done-note');
+  if (note !== null) { m.textContent = note; window.__kkaebiNext = 0; }
+  else if (window.__kkaebiNext) return;
+  if (n > 0) { b.disabled = false; b.style.opacity = '1'; b.textContent = '▶ 다음 블로그로 (남은 ' + n + '명)'; }
+  else { b.disabled = true; b.style.opacity = '.55'; b.textContent = '다음 이웃 댓글 준비 중… 잠깐만요'; }
+}"""
+
+    def _show_done_banner(self, v) -> bool:
+        """답방을 마친 댓글 탭에 [▶ 다음 블로그로] 버튼을 띄운다. 탭이 없으면 False."""
+        page = self._draft_pages.get(v.id)
+        try:
+            if page is None or page.is_closed():
+                return False
+            page.evaluate(self._DONE_JS, [len(self.db.review_ids(v.run_id)), None])
+        except Exception as e:
+            if _is_closed_error(e):
+                return False
+            log.info("done banner failed: %s", e)
+            return False
+        self._done_tab = {"visit_id": v.id, "run_id": v.run_id, "page": page, "last": time.time(),
+                          "upd": time.time(), "asked": False}
+        return True
+
+    def _done_tab_alive(self) -> bool:
+        d = self._done_tab
+        try:
+            return bool(d) and not d["page"].is_closed()
+        except Exception:
+            return False
+
+    def _poll_done_tab(self):
+        """답방을 마친 탭에서 [▶ 다음 블로그로]를 눌렀는지 본다(0.5초마다). 남은 수도 3초마다 새로."""
+        d = self._done_tab
+        t = time.time()
+        if not d or t - d["last"] < 0.5:
+            return
+        d["last"] = t
+        page = d["page"]
+        if not self._done_tab_alive():
+            self._done_tab = None
+            self._draft_pages.pop(d["visit_id"], None)
+            return
+        try:
+            clicked = page.evaluate("() => { const t = window.__kkaebiNext; window.__kkaebiNext = 0; return !!t; }")
+            if clicked:
+                d["asked"] = True
+                self.sig.next_requested.emit()
+                return
+            if not d["asked"] and t - d["upd"] > 3:
+                d["upd"] = t
+                page.evaluate(self._DONE_JS, [len(self.db.review_ids(d["run_id"])), None])
+        except Exception as e:
+            if _is_closed_error(e) and page.is_closed():
+                self._done_tab = None
+                self._draft_pages.pop(d["visit_id"], None)
+
+    def _job_done_note(self, msg: str):
+        """[▶ 다음 블로그로]를 눌렀는데 바로 열 수 없을 때, 그 탭에 이유를 보여 준다."""
+        d = self._done_tab
+        if not self._done_tab_alive():
+            return
+        d["asked"] = False
+        try:
+            d["page"].evaluate(self._DONE_JS, [len(self.db.review_ids(d["run_id"])), msg])
+        except Exception:
+            pass
+
     def _close_draft_page(self, visit_id: int):
         """등록이 확인된 이웃의 댓글 탭을 닫는다."""
         page = self._draft_pages.pop(visit_id, None)
+        if self._done_tab and self._done_tab["visit_id"] == visit_id:
+            self._done_tab = None
         try:
             if page is not None and not page.is_closed():
                 page.close()
@@ -884,8 +998,10 @@ class Engine(QThread):
             pass
 
     def _user_tab_open(self) -> bool:
-        """사용자가 볼 탭(등록 중인 댓글 창, 다음 이웃 댓글 창)이 열려 있는지."""
+        """사용자가 볼 탭(등록 중인 댓글 창, 답방을 마친 탭, 다음 이웃 댓글 창)이 열려 있는지."""
         if self._watch and not self._watch["closed"]:
+            return True
+        if self._done_tab_alive():
             return True
         pre = self._preload
         try:
@@ -1262,6 +1378,13 @@ class Engine(QThread):
         nav0 = None
         try:
             b = self._ensure_browser()
+            # 엣지가 분석용 탭을 재웠거나 탭이 멈춰 있으면 여기서 몇 초 만에 알아채고 깨우거나 새 탭으로 바꾼다
+            fix = b.ensure_work_tabs_ok()
+            if fix == "renewed":
+                self._drop_ahead()
+                self._log("🔧 분석용 탭이 멈춰 있어서 새로 열었어요. 이어서 할게요.")
+            elif fix == "woke":
+                log.info("work tab was asleep; woke it")
             if not b.has_home():
                 # 분석용 탭(건너뛸 블로그도 지나감) 대신 안내 탭이 보이게
                 b.show_home(front=not self._user_tab_open())
@@ -1301,21 +1424,15 @@ class Engine(QThread):
                 target_log_no=post.log_no, target_body=post.body,
             )
             self.sig.visit_changed.emit(v.id)
-            self._log(f"{v.nickname}님 최신 글: 「{post.title}」 → AI 댓글 생성 중")
+            self._log(f"{v.nickname}님 최신 글: 「{post.title}」 → AI 댓글 생성 중 (블로그 읽기 {time.time() - step_t0:.1f}초)")
             self._consecutive_errors = 0
             self._pool.submit(self._generate, v.id)
         except SkipVisit as e:
             self.db.update_visit(v.id, status="skipped", error_reason=str(e), target_body=None)
             self._log(f"{v.nickname}님 건너뜀: {e}")
             self._consecutive_errors = 0
-        except StepTooSlow as e:
-            self.db.update_visit(v.id, status="error", error_reason=f"{e} (나중에 [다시 분석] 가능)")
-            self._log(f"⏱ {v.nickname}님: {e}. 다음 이웃으로 넘어갈게요.")
-            self._drop_ahead()
-            self._consecutive_errors += 1
-            if self._consecutive_errors >= s.max_consecutive_errors:
-                self._pause_with_alert("네이버 응답 지연", "여러 이웃에서 연속으로 네이버가 답하지 않아 잠깐 멈췄어요.\n"
-                                       "인터넷 연결을 확인하고 [재개] 또는 [🔄 새로고침]을 눌러 주세요.")
+        except StepTooSlow:
+            self._stuck_retry(v, s)
         except BlockedByNaver as e:
             self.db.update_visit(v.id, status="pending")
             self._processed -= 1
@@ -1325,6 +1442,9 @@ class Engine(QThread):
                 f"{e}\n\n프로그램은 보안 확인을 우회하지 않고 작업을 멈췄어요. 브라우저 창에서 직접 처리하고, 충분히 쉬었다가 [재개]를 눌러 주세요.",
             )
         except Exception as e:
+            if _is_pw_timeout(e):  # 네이버 화면이 제한 시간 안에 안 뜸(탭이 멈췄을 수 있음)
+                self._stuck_retry(v, s)
+                return
             closed = _is_closed_error(e)
             reason = "브라우저 창이 닫혔어요" if closed else f"{type(e).__name__}: {str(e).splitlines()[0][:150]}"
             self.db.update_visit(v.id, status="pending" if closed else "error", error_reason=reason)
@@ -1454,6 +1574,39 @@ class Engine(QThread):
             self._prefetch_demo = demo
         return self._prefetch
 
+    def _stuck_retry(self, v, s):
+        """이웃 블로그 분석이 멈췄을 때: 분석용 탭을 새로 열고 그 이웃을 바로 한 번 더 해 본다.
+
+        또 막히면 그 이웃만 '오류'로 두고(나중에 [다시 분석]) 다음 이웃으로 넘어간다.
+        """
+        self._drop_ahead()
+        if self.browser is not None:
+            try:
+                self.browser.renew_work_tabs()
+            except Exception as ex:
+                if _is_closed_error(ex):
+                    raise
+        n = self._stuck_tries.get(v.id, 0) + 1
+        self._stuck_tries[v.id] = n
+        if n <= 1:
+            self._processed -= 1
+            self.db.update_visit(v.id, status="pending", error_reason=None)
+            self._log(f"🔧 {v.nickname}님 블로그가 잘 안 열려서, 분석용 탭을 새로 열고 바로 다시 해 볼게요.")
+            self._next_step_at = time.time() + 0.3
+            return
+        why = "네이버가 너무 오래 답하지 않아요"
+        self.db.update_visit(v.id, status="error", error_reason=f"{why} (나중에 [다시 분석] 가능)")
+        self._log(f"⏱ {v.nickname}님: 다시 해 봐도 {why}. 다음 이웃으로 넘어갈게요.")
+        self._consecutive_errors += 1
+        if self._consecutive_errors >= s.max_consecutive_errors:
+            self._pause_with_alert("네이버 응답 지연", "여러 이웃에서 연속으로 네이버가 답하지 않아 잠깐 멈췄어요.\n"
+                                   "인터넷 연결을 확인하고 [재개] 또는 [🔄 새로고침]을 눌러 주세요.")
+
+    def stuck_for(self) -> float:
+        """분석 한 단계가 제한 시간을 넘기고도 끝나지 않은 시간(초). 0 이면 괜찮음(화면 쪽 감시용)."""
+        d = self._step_deadline
+        return max(0.0, time.time() - d) if d else 0.0
+
     def _check_deadline(self):
         if self._step_deadline and time.time() > self._step_deadline:
             self._step_deadline = 0.0
@@ -1564,7 +1717,11 @@ class Engine(QThread):
             self.db.update_visit(visit_id, status="review", candidates=cands, error_reason=res.note or None)
             self._ai_errors = 0
             cost = sum(u.cost_usd for u in res.usage)
-            self._log(f"{v.nickname}님 댓글 후보 준비 완료" + (f" (비용 약 ${cost:.4f})" if res.usage else " (모의 생성)"))
+            if res.usage:
+                who = MODEL_SHORT.get(res.model, res.model)
+                self._log(f"{v.nickname}님 댓글 후보 준비 완료 ({who} · {res.seconds:.1f}초 · 비용 약 ${cost:.4f})")
+            else:
+                self._log(f"{v.nickname}님 댓글 후보 준비 완료 (모의 생성)")
         except AIError as e:
             self.db.update_visit(visit_id, status="error", error_reason=str(e))
             self._log(f"{v.nickname}님 AI 생성 실패: {e}")

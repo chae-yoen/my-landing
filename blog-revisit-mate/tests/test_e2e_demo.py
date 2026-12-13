@@ -139,7 +139,8 @@ def test_full_demo_flow(env):
     assert time.time() - t0 < 5
     done = db.get_visit(v.id)
     assert done.status == "done" and done.verify_method == "auto" and done.completed_at
-    assert page.is_closed()  # 등록 확인된 이웃의 탭은 자동으로 닫힘
+    # 등록 확인된 탭은 바로 닫지 않고 [▶ 다음 블로그로] 버튼을 띄움 → 누르면 다음 이웃으로(그때 이 탭은 닫힘)
+    _press_next_in_browser(eng, page, v.id)
     assert done.target_body is None  # 완료 후 본문 삭제(개인정보 최소화)
 
     # 5) 재수집해도 중복 추가 없음
@@ -282,7 +283,7 @@ def test_user_posts_while_filling_is_not_refilled(env):
     done = db.get_visit(v.id)
     assert done.status == "done", done.status
     assert time.time() - t0 < 6
-    assert page.is_closed()
+    _press_next_in_browser(eng, page, v.id)
     # 등록된 댓글은 딱 한 번만
     mine = [c for c in eng.browser.demo_server.created_comments.get((v.blog_id, v.target_log_no), [])
             if c["contents"].startswith(text[:10])]
@@ -360,6 +361,30 @@ def _post_in(page, text):
     page.wait_for_timeout(700)
 
 
+def _press_next_in_browser(eng, page, vid):
+    """답방을 마친 탭에 뜬 [▶ 다음 블로그로]를 사람이 누르는 동작 → 프로그램에 '다음' 요청이 가야 한다."""
+    assert not page.is_closed() and eng._done_tab and eng._done_tab["visit_id"] == vid
+    assert page.is_visible("#kkaebi-next")
+    page.evaluate("() => { const b = document.getElementById('kkaebi-next'); b.disabled = false; }")  # 남은 이웃 수와 무관하게
+    got = []
+    eng.sig.next_requested.connect(lambda: got.append(1))
+    page.click("#kkaebi-next")
+    for _ in range(10):
+        eng._done_tab["last"] = 0
+        eng._poll_done_tab()
+        if got:
+            break
+        time.sleep(0.1)
+    assert got
+    eng._job_done_note("다음 이웃이 아직 없어요")  # 바로 못 열면 탭에 이유를 보여 줌
+    assert "아직 없어요" in page.inner_text("#kkaebi-done-note")
+    eng._job_close_draft(vid)
+    assert page.is_closed()
+    eng._poll_done_tab()
+    assert eng._done_tab is None
+    eng.sig.next_requested.disconnect()
+
+
 def _reset(eng, db, v):
     from kkaebi.demo import data
 
@@ -389,7 +414,7 @@ def test_detects_edited_comment_without_create_signal(env):
         eng._poll_draft()
         time.sleep(0.3)
     assert db.get_visit(v.id).status == "done"
-    assert page.is_closed()
+    _press_next_in_browser(eng, page, v.id)
 
 
 def test_detects_comment_posted_in_preloaded_tab_without_approving(env):
@@ -617,12 +642,46 @@ def test_one_slow_neighbor_does_not_block_the_run(env, monkeypatch):
     assert eng.start_pipeline(rid) is None
     eng._recheck = []
     monkeypatch.setattr(type(eng), "_STEP_LIMIT", -1.0)  # 바로 시간 초과
+    logs = []
+    eng.sig.log.connect(logs.append)
+    eng._stuck_tries.clear()
+    renew0 = eng.browser.work_tab_renewals if eng.browser else 0
+    eng._next_step_at = 0
+    eng._pipeline_step()
+    # 처음 막히면: 분석용 탭을 새로 열고 그 이웃을 바로 한 번 더(대기로 되돌림)
+    got = db.get_visit(v.id)
+    assert got.status == "pending", got.status
+    assert eng.browser.work_tab_renewals > renew0
+    assert any("다시 해 볼게요" in m for m in logs), logs
+    # 또 막히면 그 이웃만 '오류'로 두고 다음으로
     eng._next_step_at = 0
     eng._pipeline_step()
     got = db.get_visit(v.id)
     assert got.status == "error" and "너무 오래" in got.error_reason
     assert eng._step_deadline == 0.0
     eng.stop(silent=True)
+
+
+def test_frozen_work_tab_is_noticed_and_replaced(env, monkeypatch):
+    """분석용 탭이 대답을 안 하면(엣지가 재운 탭 등) 몇 초 만에 알아채고 새 탭으로 바꾼다."""
+    eng, db, store = env
+    b = eng._ensure_browser()
+    old = b.page
+    assert b.ensure_work_tabs_ok() == ""  # 멀쩡한 탭은 그대로
+    calls = []
+    real = type(b)._tab_responds
+
+    def fake(self, p, ms=3000):
+        calls.append(ms)
+        return False if p is old else real(self, p, ms)
+
+    monkeypatch.setattr(type(b), "_tab_responds", fake)
+    assert b.ensure_work_tabs_ok() == "renewed"
+    assert old.is_closed() and b._work_page is None
+    new = b.page
+    assert new is not old and not new.is_closed()
+    monkeypatch.setattr(type(b), "_tab_responds", real)
+    assert b.ensure_work_tabs_ok() == ""
 
 
 def test_old_pending_confirmations_are_judged_while_another_tab_is_open(env):

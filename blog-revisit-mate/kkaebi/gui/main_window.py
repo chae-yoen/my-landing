@@ -126,13 +126,19 @@ class MainWindow(QMainWindow):
         self._shown_sig = None
         self._guide_shown = False
         self._verify_failed: set[int] = set()
-        # 답방을 끝냈는데 다음 '검토 대기' 이웃이 아직 없으면, 준비되는 대로 자동으로 다음 이웃을 연다
         self._changed_vids: set[int] = set()
         self._refresh_timer = QTimer(self)
         self._refresh_timer.setSingleShot(True)
         self._refresh_timer.setInterval(150)
         self._refresh_timer.timeout.connect(self._flush_changes)
         self._prog_select = False
+        # 분석이 한 곳에서 꼼짝 않고 멈추면(제한 시간이 지나도 안 끝남) 깨비 브라우저만 다시 열어 풀어 준다
+        self._unstick_at = 0.0
+        self._stuck_hinted = 0.0
+        self._stuck_timer = QTimer(self)
+        self._stuck_timer.setInterval(10_000)
+        self._stuck_timer.timeout.connect(self._check_stuck)
+        self._stuck_timer.start()
         # 휴대폰 리모컨
         self.remote = None
         self.remote_api = None
@@ -450,6 +456,7 @@ class MainWindow(QMainWindow):
         self.btn_refill.clicked.connect(self._refill)
         self.btn_unapprove.clicked.connect(self._unapprove)
         sig.draft_opened.connect(self._on_draft_opened)
+        sig.next_requested.connect(self._open_next_from_browser)
         self._on_state("idle")
 
     # ================================================================ 시작 안내
@@ -814,10 +821,11 @@ class MainWindow(QMainWindow):
         elif v.status == "approved":
             g = ("1) 브라우저 댓글 칸에 미리 써 둔 내용을 확인하고 (비어 있으면 [✍ 다시 써 넣기], 다른 후보로 바꾸려면 [↩ 승인 취소])\n"
                  "2) 빨간 테두리 [등록] 버튼을 직접 클릭\n"
-                 "3) 등록되면 자동으로 확인해서 답방 완료로 기록하고 그 탭은 닫아요. 다음 이웃은 [▶ 다음 블로그 열기]를 누르면 열려요.\n"
+                 "3) 등록되면 자동으로 확인해서 답방 완료로 기록하고, 브라우저 창 위쪽에 [▶ 다음 블로그로] 버튼을 띄워요. 누르면 다음 이웃 블로그가 열려요.\n"
                  "자동 확인이 늦으면 [✅ 등록했어요]를 누르면 바로 답방 완료로 기록돼요. 등록 안 하고 둔 이웃은 10분쯤 뒤 '검토 대기'로 돌아와요.")
         elif v.status == "done":
-            g = ("🎉 답방 완료! 준비되면 [▶ 다음 블로그 열기]를 눌러 주세요. 다음 '검토 대기' 이웃 블로그가 열리고 댓글 칸에 후보 1이 써져요."
+            g = ("🎉 답방 완료! 브라우저 창 위쪽의 [▶ 다음 블로그로] (또는 여기 [▶ 다음 블로그 열기])를 누르면 "
+                 "다음 '검토 대기' 이웃 블로그가 열리고 댓글 칸에 후보 1이 써져요."
                  if left is not None else "🎉 답방 완료! 다음 '검토 대기' 이웃이 아직 없어요. 분석이 끝나면 [▶ 다음 블로그 열기]가 켜져요.")
         elif v.status == "pending":
             g = "대기 중이에요. [작업 시작]을 누르면 순서대로 분석해요."
@@ -1001,8 +1009,9 @@ class MainWindow(QMainWindow):
                 self, "등록 안내",
                 "브라우저에 이웃 글의 댓글 창을 열고, 입력칸에 댓글을 미리 써 둘게요.\n\n"
                 "1) 브라우저에서 내용을 한 번 확인하고\n2) 빨간 테두리가 있는 [등록] 버튼을 직접 눌러 주세요.\n\n"
-                "등록되면 프로그램이 알아서 확인하고 '답방 완료'로 기록해요. 그 탭은 닫히고,\n"
-                "다음 이웃은 [▶ 다음 블로그 열기]를 누르면 열려요.\n"
+                "등록되면 프로그램이 알아서 확인하고 '답방 완료'로 기록해요.\n"
+                "그러면 그 브라우저 창 위쪽에 [▶ 다음 블로그로] 버튼이 떠요. 누르면 그 탭은 닫히고\n"
+                "다음 이웃 블로그가 열리면서 댓글이 써져 있어요.\n"
                 "(입력칸에 안 써져 있으면 붙여넣기 Ctrl+V / ⌘+V 를 해 주세요)\n\n"
                 "※ 네이버 정책상 [등록] 버튼은 프로그램이 대신 누르지 않아요.",
             )
@@ -1093,15 +1102,50 @@ class MainWindow(QMainWindow):
         self._show_visit(self.db.get_visit(self.current.id) if self.current else None)
         return False
 
-    def _open_next(self):
-        """[▶ 다음 블로그 열기]: 다음 '검토 대기' 이웃을 고르고, 그 블로그 댓글 창을 열어 후보 1을 써 둔다."""
+    def _open_next(self) -> str:
+        """[▶ 다음 블로그 열기]: 다음 '검토 대기' 이웃을 고르고, 그 블로그 댓글 창을 열어 후보 1을 써 둔다.
+
+        바로 열지 못하면 그 이유(브라우저 버튼 아래에도 보여 줌)를 돌려준다.
+        """
         if not self._select_next_review() or not self.current or self.current.status != "review":
-            self._append_log("다음 '검토 대기' 이웃이 아직 없어요. 분석이 끝나면 다시 눌러 주세요.")
-            return
+            msg = "다음 '검토 대기' 이웃이 아직 없어요. 분석이 끝나면 다시 눌러 주세요."
+            self._append_log(msg)
+            return msg
         run = self.db.get_run(self.current.run_id)
         if run is None or run["is_test"] == MODE_TEST:
-            return  # 테스트 모드는 브라우저를 열지 않음: 골라서 보여 주기만
+            return "테스트 모드라 블로그를 열지 않아요. 깨비 프로그램에서 확인해 주세요."
+        vid = self.current.id
         self._approve(auto=True)
+        v = self.db.get_visit(vid)
+        if v is None or v.status != "approved":
+            return f"{v.nickname if v else '다음 이웃'}님 댓글은 확인할 점이 있어요. 깨비 프로그램에서 보고 [승인]을 눌러 주세요."
+        return ""
+
+    def _open_next_from_browser(self):
+        """브라우저 댓글 창의 [▶ 다음 블로그로]를 눌렀을 때."""
+        msg = self._open_next()
+        if msg:
+            self.engine.submit("done_note", msg)
+
+    def _check_stuck(self):
+        """분석 한 단계가 제한 시간(45초)을 넘기고도 40초 넘게 안 끝나면, 브라우저가 대답을 안 하는 것.
+        깨비 브라우저만 닫았다가 다시 열어서 그 이웃부터 이어서 하게 한다(평소 쓰는 브라우저는 그대로).
+        단, 사용자가 댓글을 쓰는 중인 탭이 있으면 그 글이 날아가지 않게 닫지 않고 알려만 준다."""
+        e = self.engine
+        if not e.pipeline_on or e.paused or e.stuck_for() < 40 or time.time() - self._unstick_at < 120:
+            return
+        done = e._done_tab["visit_id"] if e._done_tab else None
+        if any(k != done for k in list(e._draft_pages)):
+            if time.time() - self._stuck_hinted > 300:
+                self._stuck_hinted = time.time()
+                self._append_log("⚠ 분석이 한 이웃에서 오래 멈춰 있어요. 지금 댓글을 등록한 뒤 [🔄 새로고침]을 누르면 바로 풀려요.")
+            return
+        self._unstick_at = time.time()
+        from ..config import browser_profile_dir
+        from ..naver.proc import kill_profile_browsers
+
+        self._append_log("🔧 분석이 한 곳에서 멈춰 있어서, 깨비 브라우저만 다시 열고 그 이웃부터 이어서 할게요. (평소 쓰는 브라우저는 그대로예요)")
+        kill_profile_browsers(browser_profile_dir(demo=self.store.get().demo_mode))
 
     # ================================================================ 휴대폰 리모컨
     def remote_active(self) -> bool:

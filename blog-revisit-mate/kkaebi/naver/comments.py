@@ -339,7 +339,7 @@ async (urls) => {
         blog_id, log_no = h["blog_id"], h["log_no"]
         try:
             try:
-                page.wait_for_load_state("domcontentloaded", timeout=30000)
+                page.wait_for_load_state("domcontentloaded", timeout=15000)
             except Exception as e:
                 if "closed" in str(e).lower():
                     raise

@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
 
 from .. import secrets_store
 from ..ai.prompts import DEFAULT_EXAMPLES, DEFAULT_RULES
-from ..ai.generator import FAST_MODELS
+from ..ai.generator import FAST_MODELS, speed_summary
 from ..config import MODEL_CHOICES, SettingsStore, data_dir
 from ..db import STATUS_LABELS, Database
 from ..export import export_csv, export_xlsx
@@ -76,6 +76,8 @@ class SettingsDialog(QDialog):
         self.model.setCurrentIndex(idx)
         self.model.currentIndexChanged.connect(self._update_estimate)
         f.addRow("AI 모델", self.model)
+        self.speed_info = _muted("")
+        f.addRow("", self.speed_info)
         self.effort = QComboBox()
         for v, lb in (("low", "낮음 (빠르고 저렴 · 권장)"), ("medium", "보통"), ("high", "높음 (느리고 비쌈)")):
             self.effort.addItem(lb, v)
@@ -243,7 +245,8 @@ class SettingsDialog(QDialog):
             import anthropic
 
             c = anthropic.Anthropic(api_key=k, timeout=20, max_retries=1)
-            r = c.messages.count_tokens(model=self.model.currentData(), messages=[{"role": "user", "content": "안녕"}])
+            mid = self.model.currentData()
+            r = c.messages.count_tokens(model="claude-haiku-5-5" if mid == "auto" else mid, messages=[{"role": "user", "content": "안녕"}])
             QMessageBox.information(self, "연결 성공", f"API 키가 정상이에요. (테스트 비용 없음, 토큰 {r.input_tokens})")
         except Exception as e:
             QMessageBox.warning(self, "연결 실패", f"API 키 확인에 실패했어요.\n{type(e).__name__}: {e}")
@@ -253,6 +256,14 @@ class SettingsDialog(QDialog):
         mid = self.model.currentData()
         fast_ok = mid in FAST_MODELS
         self.fast.setEnabled(fast_ok)
+        if mid == "auto":
+            done = [f"{name} {sec:.1f}초({n}번)" for name, sec, n in speed_summary() if sec is not None]
+            self.speed_info.setText(
+                "쓸 수 있는 Claude 모델(Haiku 5.5 · Sonnet 5.5 · Opus 5.5) 중 실제로 가장 빨리 답하는 모델로 댓글을 만들어요.\n"
+                "막히거나 느려지면 다음으로 빠른 모델이 바로 이어받고, 규칙에 안 맞으면 한 단계 꼼꼼한 모델로 다시 써요.\n"
+                + ("이번에 잰 평균 시간: " + " · ".join(done) if done else "작업을 시작하면 모델마다 걸린 시간을 재서 보여 줘요."))
+        else:
+            self.speed_info.setText("")
         p = s.price_for(f"{mid}:fast" if fast_ok and self.fast.isChecked() else mid)
         if not p:
             self.estimate.setText("가격 정보 없음")
@@ -260,7 +271,8 @@ class SettingsDialog(QDialog):
         usd = (EST_INPUT_TOKENS * p["input"] + EST_OUTPUT_TOKENS * p["output"]) / 1_000_000
         krw = usd * s.usd_krw
         self.estimate.setText(
-            f"게시글 1개당 약 ${usd:.4f} (약 {krw:.1f}원) · 30개면 약 {krw * 30:.0f}원\n"
+            ("보통 Haiku 5.5로 만들어져서 " if mid == "auto" else "")
+            + f"게시글 1개당 약 ${usd:.4f} (약 {krw:.1f}원) · 30개면 약 {krw * 30:.0f}원\n"
             f"(입력 ${p['input']}/출력 ${p['output']} per 1M 토큰 기준, 재생성 시 추가)"
         )
 

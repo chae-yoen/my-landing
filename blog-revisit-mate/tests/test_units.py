@@ -173,3 +173,16 @@ def test_settings_migrates_old_slow_defaults(tmp_path):
     assert s.daily_comment_limit == 25  # 사용자가 바꾼 값은 유지
     p.write_text(json.dumps({"min_delay_sec": 6.0, "settings_rev": 1}), encoding="utf-8")
     assert SettingsStore(p).get().min_delay_sec == 6.0  # 직접 바꾼 값은 그대로
+
+
+def test_settings_move_old_default_model_to_auto(tmp_path):
+    import json
+    from kkaebi.config import SettingsStore
+
+    p = tmp_path / "settings.json"
+    p.write_text(json.dumps({"model": "claude-opus-5-5", "settings_rev": 6}), encoding="utf-8")
+    assert SettingsStore(p).get().model == "auto"  # 예전 기본값 → 자동(가장 빠른 모델)
+    p.write_text(json.dumps({"model": "claude-sonnet-5-5", "settings_rev": 6}), encoding="utf-8")
+    assert SettingsStore(p).get().model == "claude-sonnet-5-5"  # 직접 고른 모델은 그대로
+    p.write_text(json.dumps({"model": "claude-opus-5-5", "settings_rev": 7}), encoding="utf-8")
+    assert SettingsStore(p).get().model == "claude-opus-5-5"  # 자동 이후에 고른 Opus 는 그대로

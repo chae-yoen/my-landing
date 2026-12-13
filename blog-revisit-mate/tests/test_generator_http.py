@@ -164,3 +164,72 @@ def test_fast_mode_ignored_for_other_models():
     g.generate("t", "본문 " * 20, [])
     srv.shutdown()
     assert "speed" not in REQUESTS[0]["body"]
+
+
+def _reset_auto():
+    import kkaebi.ai.generator as gm
+
+    gm._speed.clear()
+    gm._speed_n.clear()
+    gm._off_until.clear()
+    return gm
+
+
+def test_auto_uses_fastest_model_first_and_reports_it():
+    gm = _reset_auto()
+    REQUESTS.clear()
+    RESPONSES[:] = [_msg(json.dumps(GOOD, ensure_ascii=False), "claude-haiku-5-5")]
+    g, srv = _gen("auto")
+    res = g.generate("t", "본문 " * 20, [])
+    srv.shutdown()
+    body = REQUESTS[0]["body"]
+    assert body["model"] == "claude-haiku-5-5" and "fallbacks" not in body and "speed" not in body
+    assert res.model == "claude-haiku-5-5" and res.seconds >= 0
+    assert abs(res.usage[0].cost_usd - (2500 * 0.10 + 400 * 0.50) / 1e6) < 1e-9
+    assert gm._speed_n["claude-haiku-5-5"] == 1
+
+
+def test_auto_moves_on_when_fast_model_is_busy_and_remembers():
+    gm = _reset_auto()
+    REQUESTS.clear()
+    RESPONSES[:] = [(529, {"type": "error", "error": {"type": "overloaded_error", "message": "busy"}}),
+                    _msg(json.dumps(GOOD, ensure_ascii=False), "claude-sonnet-5-5"),
+                    _msg(json.dumps(GOOD, ensure_ascii=False), "claude-sonnet-5-5")]
+    g, srv = _gen("auto")
+    res = g.generate("t", "본문 " * 20, [])
+    assert [r["body"]["model"] for r in REQUESTS] == ["claude-haiku-5-5", "claude-sonnet-5-5"]
+    assert res.model == "claude-sonnet-5-5" and len(res.usage) == 1
+    # 바쁜 모델은 잠깐 뒤로 → 다음 댓글은 바로 다음으로 빠른 모델로
+    REQUESTS.clear()
+    g.generate("t", "본문 " * 20, [])
+    srv.shutdown()
+    assert [r["body"]["model"] for r in REQUESTS] == ["claude-sonnet-5-5"]
+    assert gm.auto_order()[-1] == "claude-haiku-5-5"
+
+
+def test_auto_refusal_tries_next_model_without_penalty():
+    gm = _reset_auto()
+    REQUESTS.clear()
+    RESPONSES[:] = [_msg("", "claude-haiku-5-5", stop="refusal"),
+                    _msg(json.dumps(GOOD, ensure_ascii=False), "claude-sonnet-5-5")]
+    g, srv = _gen("auto")
+    res = g.generate("t", "본문 " * 20, [])
+    srv.shutdown()
+    assert res.model == "claude-sonnet-5-5"
+    assert len(res.usage) == 2  # 거절된 응답 요금도 기록
+    # 이 글에서만 생긴 거절이라 빠른 모델을 쉬게 하거나 느린 모델로 기록하지 않음
+    assert "claude-haiku-5-5" not in gm._off_until and "claude-haiku-5-5" not in gm._speed
+
+
+def test_auto_bad_key_stops_immediately():
+    _reset_auto()
+    REQUESTS.clear()
+    RESPONSES[:] = [(401, {"type": "error", "error": {"type": "authentication_error", "message": "invalid x-api-key"}})]
+    g, srv = _gen("auto")
+    try:
+        g.generate("t", "본문 " * 20, [])
+        raise AssertionError("should fail")
+    except AIError as e:
+        assert "API 키" in str(e)
+    srv.shutdown()
+    assert len(REQUESTS) == 1
