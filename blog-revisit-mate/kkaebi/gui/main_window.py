@@ -48,6 +48,20 @@ def _allow_browser_to_front():
         pass
 
 
+def _set_keep_awake(on: bool):
+    """윈도우: 작업 중엔 PC가 잠자기에 들어가지 않게(화면 끄기는 그대로 허용). 다른 운영체제는 아무것도 안 함."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        ES_CONTINUOUS, ES_SYSTEM_REQUIRED = 0x80000000, 0x00000001
+        flags = ES_CONTINUOUS | ES_SYSTEM_REQUIRED if on else ES_CONTINUOUS
+        ctypes.windll.kernel32.SetThreadExecutionState(ctypes.c_uint(flags))
+    except Exception:
+        pass
+
+
 def card(obj_name: str = "card") -> QFrame:
     f = QFrame()
     f.setObjectName(obj_name)
@@ -138,6 +152,12 @@ class MainWindow(QMainWindow):
         self._stuck_timer = QTimer(self)
         self._stuck_timer.setInterval(10_000)
         self._stuck_timer.timeout.connect(self._check_stuck)
+        # 다른 일을 하거나 자리를 비워도 분석이 계속되게: 작업 중엔 PC가 절전(잠자기)에 들어가지 않게 한다
+        self._awake = False
+        self._awake_timer = QTimer(self)
+        self._awake_timer.setInterval(20000)
+        self._awake_timer.timeout.connect(self._keep_awake_tick)
+        self._awake_timer.start()
         self._stuck_timer.start()
         # 휴대폰 리모컨
         self.remote = None
@@ -1135,6 +1155,15 @@ class MainWindow(QMainWindow):
         if msg:
             self.engine.submit("done_note", msg)
 
+    def _keep_awake_tick(self):
+        """분석·AI 생성이 돌아가는 동안만 윈도우가 PC를 잠자기로 보내지 않게 한다(화면은 꺼져도 됨).
+        작업이 끝나거나 멈추면 원래대로 돌려놓는다."""
+        e = self.engine
+        want = bool((e.pipeline_on and not e.paused) or e._gen_inflight)
+        if want != self._awake:
+            self._awake = want
+            _set_keep_awake(want)
+
     def _check_stuck(self):
         """분석 한 단계가 제한 시간(45초)을 넘기고도 40초 넘게 안 끝나면, 브라우저가 대답을 안 하는 것.
         깨비 브라우저만 닫았다가 다시 열어서 그 이웃부터 이어서 하게 한다(평소 쓰는 브라우저는 그대로).
@@ -1200,6 +1229,7 @@ class MainWindow(QMainWindow):
 
     # ================================================================ 종료
     def closeEvent(self, e):
+        _set_keep_awake(False)
         if self.engine.pipeline_on:
             r = QMessageBox.question(self, "종료", "분석 작업이 진행 중이에요. 종료할까요?\n(남은 작업은 다음 실행 때 이어서 할 수 있어요)")
             if r != QMessageBox.Yes:

@@ -1024,8 +1024,10 @@ class Engine(QThread):
 
     def _show_home_if_free(self):
         """보여 줄 '검토 대기' 댓글 창이 없으면 안내 탭을 앞에 세운다(분석용 탭이 보이지 않게)."""
+        # 창을 앞으로 끌어오지는 않는다: 다른 프로그램을 쓰는 동안 뒤에서 등록 확인·탭 정리가 일어나도
+        # 브라우저가 갑자기 튀어나와 방해하지 않게(댓글 탭이 닫히면 브라우저가 알아서 옆 탭을 보여 줌)
         if self.browser and self.browser.alive and not self._user_tab_open():
-            self.browser.show_home(front=True)
+            self.browser.show_home(front=False)
 
     def _reveal_block(self):
         """보안 확인 화면은 사용자가 직접 처리해야 하니, 사진까지 다 보이는 탭으로 앞에 띄운다."""
