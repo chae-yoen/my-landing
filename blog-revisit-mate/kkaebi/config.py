@@ -93,12 +93,12 @@ class Settings:
     min_delay_sec: float = 2.0  # 블로그와 블로그 사이 대기(최소)
     max_delay_sec: float = 4.0  # 블로그와 블로그 사이 대기(최대)
     nav_gap_sec: float = 1.2  # 페이지 이동 사이 최소 간격
-    max_blogs_per_run: int = 30  # '작업 시작' 1회당 분석할 최대 블로그 수
+    max_blogs_per_run: int = 150  # '작업 시작' 1회당 분석할 최대 블로그 수
     daily_comment_limit: int = 40  # 하루 최대 승인(등록) 댓글 수
     min_comment_interval_sec: int = 20  # 댓글 승인 사이 최소 간격
     max_consecutive_errors: int = 3  # 연속 오류 시 자동 일시정지
     max_comment_pages: int = 15  # 댓글 '더보기'/페이지 최대 확인 횟수
-    settings_rev: int = 2  # 설정 형식 버전(기본값 변경 시 이전 기본값을 옮겨 주기 위함)
+    settings_rev: int = 3  # 설정 형식 버전(기본값 변경 시 이전 기본값을 옮겨 주기 위함)
     max_post_age_days: int = 30  # 최신 글이 이보다 오래됐으면 답방 대상에서 제외 (0 = 제한 없음)
     min_post_comments: int = 10  # 이웃 최신 글 댓글 수가 이보다 적으면 자동으로 건너뜀 (0 = 확인 안 함)
     auto_fill_next: bool = True  # 답방 완료 후 다음 '검토 대기' 이웃 댓글 창을 열면서 후보 1을 바로 써 두기
@@ -152,6 +152,9 @@ class SettingsStore:
                            ("min_comment_interval_sec", 40)):
                 if getattr(s, k) == old:
                     setattr(s, k, getattr(Settings, k))
+        # 작업 1회당 블로그 수 기본값 30 → 150 (그대로 쓰던 사람만)
+        if raw_rev < 3 and s.max_blogs_per_run == 30:
+            s.max_blogs_per_run = Settings.max_blogs_per_run
         s.settings_rev = Settings.settings_rev
         # 새 모델 가격이 추가된 경우 병합
         for m, p in DEFAULT_PRICES.items():
