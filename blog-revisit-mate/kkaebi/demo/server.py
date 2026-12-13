@@ -49,7 +49,12 @@ class DemoNaver:
             status, ctype, body = self._dispatch(host, u, request)
         except Exception as e:  # 데모 서버 내부 오류
             status, ctype, body = 500, "text/plain; charset=utf-8", f"demo error: {e}"
-        headers = {"Access-Control-Allow-Origin": "*"} if host == "apis.naver.com" else {}
+        headers = {}
+        if host == "apis.naver.com":
+            # 실제 네이버처럼: 블로그 화면에서 로그인 쿠키와 함께 부르는 요청 허용
+            origin = (request.headers or {}).get("origin")
+            headers = ({"Access-Control-Allow-Origin": origin, "Access-Control-Allow-Credentials": "true"}
+                       if origin else {"Access-Control-Allow-Origin": "*"})
         route.fulfill(status=status, content_type=ctype, body=body, headers=headers)
 
     def _page(self, title: str, inner: str) -> tuple[int, str, str]:

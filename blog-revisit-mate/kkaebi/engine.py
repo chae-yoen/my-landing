@@ -1097,7 +1097,8 @@ class Engine(QThread):
                 b.show_home(front=not self._user_tab_open())
             nav0 = b._last_nav
             pf = self._get_prefetcher(b)
-            pf.want([x.blog_id for x in self.db.pending_visits(self.run_id, 6) if x.blog_id])
+            # 지금 이웃(맨 앞) + 다음 이웃들의 글 목록을 받아 둔다
+            pf.want([v.blog_id] + [x.blog_id for x in self.db.pending_visits(self.run_id, 6) if x.blog_id])
             pr = PostReader(b)
             # 미리 받아 둔 글 목록이 있으면 브라우저 이동 없이 바로 판단(글 없음·오래됨·댓글 적음은 즉시 건너뜀)
             ref = pr.latest_ref(v.blog_id, self._pf_get(pf, v.blog_id, 3.0))
@@ -1377,7 +1378,9 @@ class Engine(QThread):
         if not quiet:
             self.sig.busy.emit("댓글 등록 여부 확인 중…")
         b = self._ensure_browser()
-        cpage = CommentReader(b).read(v.blog_id, v.target_log_no, s.max_comment_pages, hook=self._gap_hook)
+        # 네이버 댓글 목록은 최신 댓글이 맨 앞이라, 방금 단 내 댓글은 앞쪽 몇 쪽(100개씩)이면 충분
+        cpage = CommentReader(b).read(v.blog_id, v.target_log_no, max(1, min(int(s.max_comment_pages), 3)),
+                                      hook=self._gap_hook)
         if self.db.get_visit(visit_id).status == "done":
             return True  # 읽는 사이 화면에서 먼저 확인됨
         mine = find_my_comment(cpage, self.my_blog_id)

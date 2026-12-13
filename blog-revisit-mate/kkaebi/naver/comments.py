@@ -194,6 +194,61 @@ class CommentReader:
             raise
         return {"page": page, "captured": captured, "listener": on_response, "blog_id": blog_id, "log_no": log_no}
 
+    # 3개씩 나눠서 받는다(브라우저가 평소 여는 동시 요청 수 정도). 순서는 쪽 번호대로 돌려준다.
+    _FETCH_PAGES_JS = """
+async (urls) => {
+  const out = new Array(urls.length).fill('');
+  let next = 0;
+  async function worker() {
+    while (next < urls.length) {
+      const i = next++;
+      try {
+        const r = await fetch(urls[i], {credentials: 'include'});
+        out[i] = r.ok ? await r.text() : '';
+      } catch (e) { out[i] = ''; }
+      await new Promise(res => setTimeout(res, 100));
+    }
+  }
+  await Promise.all([worker(), worker(), worker()]);
+  return out;
+}
+"""
+
+    def _fetch_rest(self, page, captured: list, max_pages: int, hook=None):
+        """첫 댓글 목록 응답(pageModel)을 보고 2쪽부터 마지막 쪽까지 직접 받아 온다.
+
+        반환: (추가로 읽은 쪽 수, 응답 본문들) / 이 방법을 쓸 수 없으면 None('더보기' 클릭으로)
+        """
+        if not captured:
+            return None
+        try:
+            first = captured[0]
+            url = first.url
+            data = parse_jsonp(first.text())
+            pm = (data.get("result") or {}).get("pageModel") or {}
+            total = int(pm.get("lastPage") or pm.get("totalPages") or 1)
+            cur = int(pm.get("page") or 1)
+        except Exception:
+            return None
+        if not re.search(r"[?&]page=\d+", url) or cur != 1:
+            return None
+        last = min(total, max_pages)
+        if last <= 1:
+            return 0, [], set()
+        want = [re.sub(r"([?&]page=)\d+", lambda m: f"{m.group(1)}{n}", url, count=1) for n in range(2, last + 1)]
+        seen = {r.url for r in captured}
+        try:
+            texts = page.evaluate(self._FETCH_PAGES_JS, want)
+        except Exception:
+            return None
+        if hook:
+            hook()
+        got = [t for t in texts if t]
+        if not got:
+            return None
+        # 화면 안에서 받은 응답도 응답 기록(captured)에 잡히므로 그 주소는 나중에 빼서 두 번 세지 않는다
+        return len(got), got, set(want) - seen
+
     @staticmethod
     def discard(h: dict | None):
         if h:
@@ -235,7 +290,15 @@ class CommentReader:
                 tick()
             page.wait_for_timeout(200)
             pages = 1
-            for _ in range(max(0, max_pages - 1)):
+            extra_bodies: list[str] = []
+            skip_urls: set = set()
+            # 빠른 길: 첫 목록 응답의 주소로 나머지 쪽(100개씩)을 화면 안에서 바로 받아 온다
+            # ('더보기'를 한 번씩 누르고 기다리는 것보다 몇 배 빠름. 로그인 쿠키도 그대로 쓰임)
+            fast = self._fetch_rest(page, captured, max_pages, hook) if max_pages > 1 else None
+            if fast is not None:
+                n_more, extra_bodies, skip_urls = fast
+                pages += n_more
+            for _ in range(0 if fast is not None else max(0, max_pages - 1)):
                 clicked = page.evaluate(_CLICK_MORE_JS, self.b.sel["more_button"])
                 if not clicked:
                     clicked = page.evaluate(_CLICK_MORE_JS, self.b.sel["next_page"])
@@ -261,9 +324,12 @@ class CommentReader:
             bodies = []
             for resp in captured:
                 try:
+                    if resp.url in skip_urls:
+                        continue  # 직접 받아 온 쪽(아래 extra_bodies)과 같은 응답
                     bodies.append(resp.text())
                 except Exception:
                     pass
+            bodies.extend(extra_bodies)
         finally:
             page.remove_listener("response", on_response)
 

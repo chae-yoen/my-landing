@@ -566,3 +566,25 @@ def test_phone_post_detected_without_pressing_button(env):
         time.sleep(0.25)
     assert db.get_visit(v.id).status == "done"
     eng._stop_watch()
+
+
+def test_comment_reader_fetches_remaining_pages_directly(env):
+    """댓글 2쪽부터는 '더보기'를 누르지 않고 바로 받아 온다(빠른 길) — 결과는 클릭 방식과 같아야 함."""
+    from kkaebi.demo.data import DEMO_POST_URL
+    from kkaebi.naver.comments import CommentReader
+
+    eng, db, store = env
+    b = eng._ensure_browser()
+    owner, log_no = urls.parse_post_url(DEMO_POST_URL)
+    r = CommentReader(b)
+    used = []
+    orig = r._fetch_rest
+    r._fetch_rest = lambda *a, **k: used.append(orig(*a, **k)) or used[-1]
+    fast = r.read(owner, log_no, 15, owner_is_me=True)
+    assert used and used[0] is not None and used[0][0] >= 1, used
+    slow_r = CommentReader(b)
+    slow_r._fetch_rest = lambda *a, **k: None
+    slow = slow_r.read(owner, log_no, 15, owner_is_me=True)
+    key = lambda c: (c.nickname, c.blog_id, c.text)  # noqa: E731
+    assert sorted(map(key, fast.comments)) == sorted(map(key, slow.comments))
+    assert fast.pages_checked == slow.pages_checked
