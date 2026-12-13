@@ -29,6 +29,7 @@ class Comment:
     mine: bool = False
     deleted: bool = False
     source: str = ""
+    secret: bool = False  # 비밀댓글이라 작성자를 볼 수 없음(삭제된 게 아님)
 
 
 @dataclass
@@ -89,12 +90,16 @@ def comment_from_json(d: dict) -> Comment:
                 if bid:
                     break
     nick = next((str(d[k]) for k in _NICK_KEYS if d.get(k)), "")
+    # 비밀댓글: 네이버가 작성자·내용을 숨겨서 주면(visible=false) 누가 썼는지 알 수 없다 → 삭제가 아니라 '비밀댓글'로 센다
+    secret = bool(d.get("secret")) and (d.get("visible") is False or not bid)
     deleted = (
         bool(d.get("deleted"))
         or bool(d.get("blind"))
         or d.get("status") in (1, "1", "DELETED")
         or d.get("visible") is False
     )
+    if secret:
+        deleted = True  # 목록·내 댓글 찾기에서는 그대로 빼 둔다
     return Comment(
         nickname=nick.strip(),
         blog_id=bid,
@@ -102,6 +107,7 @@ def comment_from_json(d: dict) -> Comment:
         mine=bool(d.get("mine")),
         deleted=deleted,
         source="json",
+        secret=secret,
     )
 
 
@@ -532,10 +538,13 @@ class Commenter:
 
 def unique_commenters(comments: list[Comment], my_blog_id: str) -> tuple[list[Commenter], dict]:
     """중복 제거 + 내 계정 제외 + 접근 불가 계정 분리."""
-    stats = {"comments": len(comments), "mine": 0, "deleted": 0, "no_blog": 0}
+    stats = {"comments": len(comments), "mine": 0, "deleted": 0, "secret": 0, "no_blog": 0}
     seen: dict[str, Commenter] = {}
     no_blog: dict[str, Commenter] = {}
     for c in comments:
+        if c.secret:
+            stats["secret"] += 1
+            continue
         if c.deleted:
             stats["deleted"] += 1
             continue

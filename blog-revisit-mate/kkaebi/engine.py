@@ -1343,6 +1343,17 @@ class Engine(QThread):
                     raise
                 log.info("quick collect failed: %s", e)
                 page = None
+        if page is not None and mode != MODE_DEMO and any(c.secret for c in page.comments):
+            # 비밀댓글 작성자가 숨겨져 왔으면: 내 글이면 댓글 창(로그인한 화면)에서는 보일 수 있으니 한 번 더 읽어 보고
+            # 작성자가 더 많이 보이는 쪽을 쓴다
+            try:
+                alt = CommentReader(b).read(owner, log_no, s.max_comment_pages, owner_is_me=True)
+                if sum(1 for c in alt.comments if c.secret) < sum(1 for c in page.comments if c.secret):
+                    page = alt
+            except Exception as e:
+                if _is_closed_error(e):
+                    raise
+                log.info("secret re-read failed: %s", e)
         if page is None:  # 안 되면 원래대로 댓글 창을 열어서 읽기
             page = CommentReader(b).read(owner, log_no, s.max_comment_pages, owner_is_me=True)
         log.info("collect read %d comments in %.1fs", len(page.comments), time.time() - t0)
@@ -1355,8 +1366,12 @@ class Engine(QThread):
         added, skipped = self.db.add_visits(run_id, rows)  # 수백 명도 한 번에 저장
         self.db.touch_run(run_id)
         self._log(
-            f"댓글 {st['comments']}개 확인(페이지 {page.pages_checked}개) → 새 이웃 {added}명 추가, "
-            f"내 댓글 {st['mine']}개·삭제 {st['deleted']}개 제외, 접근 불가 {skipped}명 건너뜀"
+            f"댓글 {st['comments']}개 확인(페이지 {page.pages_checked}개) → 새 이웃 {added}명 추가"
+            + (f"(이미 목록에 있는 이웃 {len(commenters) - added - skipped}명)" if len(commenters) - added - skipped > 0 else "")
+            + f", 내 댓글 {st['mine']}개 제외"
+            + (f", 비밀댓글 {st['secret']}개(누가 썼는지 네이버가 보여 주지 않아 제외)" if st.get('secret') else "")
+            + (f", 삭제·숨김 댓글 {st['deleted']}개 제외" if st['deleted'] else "")
+            + f", 접근 불가 {skipped}명 건너뜀"
         )
         self.sig.collect_done.emit(run_id)
 

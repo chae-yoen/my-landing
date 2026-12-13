@@ -231,3 +231,20 @@ def test_public_list_no_posts_is_confirmed_with_logged_in_list():
         raise AssertionError("should skip")
     except SkipVisit:
         assert pr.asked == 0
+
+
+def test_secret_comments_are_counted_as_secret_not_deleted():
+    """비밀댓글(작성자를 숨겨서 줌)은 '삭제'가 아니라 '비밀댓글'로 센다. 작성자가 보이면 이웃으로 넣는다."""
+    from kkaebi.naver.comments import comment_from_json, unique_commenters
+
+    hidden = comment_from_json({"commentNo": 1, "secret": True, "visible": False, "deleted": False,
+                                "contents": "", "userName": "", "profileUserId": ""})
+    shown = comment_from_json({"commentNo": 2, "secret": True, "visible": True, "deleted": False,
+                               "contents": "비밀이에요", "userName": "꼬리", "profileUserId": "rksvndrl300"})
+    gone = comment_from_json({"commentNo": 3, "deleted": True, "visible": False, "contents": ""})
+    assert hidden.secret and hidden.deleted
+    assert not shown.secret and shown.blog_id == "rksvndrl300"
+    assert gone.deleted and not gone.secret
+    people, st = unique_commenters([hidden, shown, gone], "me")
+    assert st["secret"] == 1 and st["deleted"] == 1
+    assert [p.blog_id for p in people] == ["rksvndrl300"]
