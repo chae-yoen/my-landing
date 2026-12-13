@@ -248,3 +248,15 @@ def test_secret_comments_are_counted_as_secret_not_deleted():
     people, st = unique_commenters([hidden, shown, gone], "me")
     assert st["secret"] == 1 and st["deleted"] == 1
     assert [p.blog_id for p in people] == ["rksvndrl300"]
+
+
+def test_buddy_list_mutual_parsing():
+    from kkaebi.naver.buddies import is_mutual, parse_page
+
+    items, pages, err = parse_page({"isSuccess": True, "result": {"totalPageCount": 3, "buddyList": [
+        {"blogId": "a", "relation": 1}, {"blogId": "b", "relation": 0}, {"blogId": "c", "relation": 3},
+        {"blogId": "d", "relation": "BOTH_NEIGHBOR"}, {"blogId": "e", "relation": None}]}})
+    assert pages == 3 and not err
+    assert [b for b, r in items if is_mutual(r)] == ["a", "d"]
+    assert parse_page({"isSuccess": False, "error": {"code": "notlogined"}})[2] == "notlogined"
+    assert not is_mutual(True) and not is_mutual(None)

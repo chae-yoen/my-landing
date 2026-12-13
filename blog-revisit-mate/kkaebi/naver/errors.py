@@ -39,4 +39,8 @@ class UserSkipped(SkipVisit):
 
 
 # 이웃 한 명 분석을 끊는 신호들: 중간 단계에서 다른 오류처럼 삼키면 안 된다
-STEP_STOPS = (StepTooSlow, UserSkipped)
+class YieldToUser(Exception):
+    """사용자가 [승인하고 등록하러 가기]를 눌러서 분석을 잠깐 멈추고 댓글 창부터 연다(그 이웃은 곧 다시 분석)."""
+
+
+STEP_STOPS = (StepTooSlow, UserSkipped, YieldToUser)

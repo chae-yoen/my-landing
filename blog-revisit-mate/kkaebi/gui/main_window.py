@@ -402,7 +402,7 @@ class MainWindow(QMainWindow):
                                    "(누르지 않아도 프로그램이 뒤에서 내 댓글이 올라왔는지 알아서 확인해요)")
         self.btn_manual = QPushButton("직접 확인했어요")
         self.btn_refill = QPushButton("✍ 다시 써 넣기")
-        self.btn_refill.setToolTip("브라우저 댓글 칸에 댓글이 안 써졌으면 눌러 주세요. 같은 탭에 다시 써 넣어요.")
+        self.btn_refill.setToolTip("댓글 칸이 비었거나, 블로그가 안 열렸거나, 탭을 닫아 버렸으면 눌러 주세요. 그 블로그 댓글 창을 (필요하면 다시 열어서) 댓글을 써 넣어요.")
         self.btn_unapprove = QPushButton("↩ 승인 취소")
         self.btn_unapprove.setToolTip("다른 후보를 고르거나 내용을 고치고 싶을 때. 검토 대기로 되돌려요.")
         for b in (self.btn_approve, self.btn_next, self.btn_refill, self.btn_verify, self.btn_unapprove, self.btn_manual):

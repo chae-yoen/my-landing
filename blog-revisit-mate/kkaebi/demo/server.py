@@ -80,6 +80,8 @@ class DemoNaver:
         if host in ("m.blog.naver.com", "blog.naver.com"):
             if path.startswith("CommentList.naver"):
                 return self._comment_page(q.get("blogId", ""), q.get("logNo", ""))
+            if path.startswith("api/blogs/") and len(parts) >= 4 and parts[3] == "my-buddies":
+                return self._my_buddies(parts[2])
             if path.startswith("api/blogs/") and len(parts) >= 3:
                 return self._post_list(parts[2])
             if path.startswith("PostView"):
@@ -122,6 +124,17 @@ class DemoNaver:
                  for p in data.POSTS.get(bid, [])]
         return 200, "application/json", json.dumps({"isSuccess": True, "result": {"items": items}}, ensure_ascii=False)
 
+    def _my_buddies(self, bid):
+        ids = []
+        for pg in data.MY_POST_COMMENTS:
+            for c in pg:
+                u = c.get("profileUserId")
+                if u and u != data.MY_ID and u not in ids:
+                    ids.append(u)
+        items = [{"blogId": u, "nickName": u, "relation": 0 if u in data.ONE_WAY_NEIGHBORS else 1} for u in ids]
+        return 200, "application/json", json.dumps({"isSuccess": True, "result": {
+            "blogId": bid, "totalPageCount": 1, "currentPage": 1, "buddyList": items}}, ensure_ascii=False)
+
     def _home(self, bid):
         if bid not in data.POSTS and bid != data.MY_ID:
             return self._page("비공개", "<p>비공개 블로그입니다. 이 블로그에 접근할 수 없어요.</p>")
@@ -155,7 +168,8 @@ class DemoNaver:
  </div>
  <div class="post_tag">{tags}</div>
 </div>
-<div class="post_footer">공감 12 · 댓글 3</div>
+<div class="post_footer"><div class="u_likeit_list_module"><a href="#" class="u_likeit_button _face off" aria-pressed="false"
+ onclick="event.preventDefault();this.classList.remove('off');this.classList.add('on');this.setAttribute('aria-pressed','true');">공감 12</a></div> · 댓글 3</div>
 <div class="other_posts"><h3>이 블로그의 다른 글</h3><ul><li>지난 주 이야기</li><li>여름 휴가 정리</li></ul></div>
 """
         return self._page(p["title"], inner)

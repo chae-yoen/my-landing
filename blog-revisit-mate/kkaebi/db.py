@@ -205,6 +205,22 @@ class Database:
                 raise
         return added, skipped
 
+    def set_status_where(self, run_id: int, blog_ids, from_status: str, to_status: str,
+                         reason: str | None, only_reason: str | None = None) -> int:
+        """여러 이웃의 상태를 한 번에 바꾼다(지금 from_status 인 것만, only_reason 이 있으면 그 사유인 것만)."""
+        n = 0
+        t = now()
+        with self._lock:
+            for bid in blog_ids:
+                q = "UPDATE visits SET status=?, error_reason=?, updated_at=? WHERE run_id=? AND blog_id=? AND status=?"
+                args = [to_status, reason, t, run_id, bid, from_status]
+                if only_reason is not None:
+                    q += " AND error_reason=?"
+                    args.append(only_reason)
+                n += self.conn.execute(q, args).rowcount
+            self.conn.commit()
+        return n
+
     def _row_to_visit(self, row) -> Visit:
         d = dict(row)
         is_test = bool(d.pop("is_test", 0))

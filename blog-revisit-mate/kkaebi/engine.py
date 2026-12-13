@@ -22,10 +22,11 @@ from .ai.generator import MODEL_SHORT, AIError, CommentGenerator, MockGenerator
 from .config import SettingsStore
 from .db import Database, now
 from .naver import urls
+from .naver.buddies import fetch_mutual_ids
 from .naver.browser import NaverBrowser
 from .naver.comments import (CommentReader, find_my_comment, html_to_text, parse_jsonp, read_comments_direct,
                              unique_commenters)
-from .naver.errors import STEP_STOPS, BlockedByNaver, BrowserUnavailable, SkipVisit, StepTooSlow, UserSkipped, is_closed_error
+from .naver.errors import STEP_STOPS, BlockedByNaver, BrowserUnavailable, SkipVisit, StepTooSlow, UserSkipped, YieldToUser, is_closed_error
 from .naver.posts import PostReader, ref_url
 from .naver.prefetch import PostListPrefetcher, fetch_post_list
 
@@ -48,6 +49,18 @@ class EngineSignals(QObject):
     usage_changed = Signal()
     busy = Signal(str)  # 현재 하는 일 (빈 문자열이면 한가함)
     next_requested = Signal()  # 브라우저 댓글 창의 [▶ 다음 블로그로]를 누름
+
+
+def _ev_quick(page, js: str, arg=None, ms: int = 1500):
+    """사용자 탭(답방을 마친 탭 등)에서 잠깐만 확인하는 스크립트. 화면이 무거워 대답이 늦으면
+    기다리지 않고 None(그동안 승인·[다음 블로그로]가 막히지 않게)."""
+    try:
+        h = page.wait_for_function("async (__kk) => ({v: await (" + js + ")(__kk)})", arg=arg, timeout=ms)
+        return (h.json_value() or {}).get("v")
+    except Exception as e:
+        if "closed" in str(e).lower():
+            raise
+        return None
 
 
 def _is_closed_error(e: Exception) -> bool:
@@ -85,6 +98,7 @@ class Engine(QThread):
         self._cur_vid: int | None = None  # 지금 분석 중인 이웃
         self._in_user_job = False
         self._skip_req: int | None = None  # 사용자가 분석 도중 [건너뛰기]를 누른 이웃(화면 쪽에서 넣음)
+        self._urgent_at = 0.0  # 사용자가 [승인하고 등록하러 가기]를 누른 시각(처리 시작하면 0)
         self._done_tab: dict | None = None  # 방금 답방을 마친 댓글 탭([▶ 다음 블로그로] 버튼을 띄워 둠)  # 멈춰서 다시 해 본 이웃(한 번만 다시)
         # AI 댓글 만들기는 여러 이웃을 동시에(6명까지) → 블로그 읽는 속도를 AI가 따라가게
         self._pool = ThreadPoolExecutor(max_workers=6, thread_name_prefix="ai")
@@ -116,7 +130,31 @@ class Engine(QThread):
 
     # ================= 외부(GUI)에서 호출 =================
     def submit(self, name: str, *args):
+        if name == "draft":
+            self._urgent_at = time.time()  # 분석 중이면 분석 쪽 기다림을 끊고 바로 이 일부터
         self._q.put((name, args))
+
+    def _urgent(self) -> bool:
+        # 15초가 지나도 댓글 창 작업이 안 시작됐으면(무슨 이유로든) 분석을 계속 막지 않게 풀어 준다
+        return bool(self._urgent_at) and not self._in_user_job and time.time() - self._urgent_at < 15
+
+    def _yielded(self, v, e=None) -> bool:
+        """사용자 댓글 창을 먼저 여느라 분석을 끊었으면: 그 이웃은 건너뛰지 않고 대기로 돌려 바로 다시 한다."""
+        b = self.browser
+        if b is None or isinstance(e, UserSkipped) or not (b.cut_short or isinstance(e, YieldToUser)):
+            return False
+        b.cut_short = False
+        self._drop_ahead()
+        try:
+            b.stop_work_loading()  # 분석용 탭이 불러오던 화면을 멈춰서 댓글 창이 빨리 뜨게
+        except Exception as ex:
+            if _is_closed_error(ex):
+                raise
+        self.db.update_visit(v.id, status="pending", error_reason=None)
+        self._processed = max(0, self._processed - 1)
+        self._next_step_at = time.time() + 0.3
+        log.info("yielded %s to user job (%s)", v.blog_id, type(e).__name__ if e else "")
+        return True
 
     def shutdown(self):
         self._quit = True
@@ -236,6 +274,7 @@ class Engine(QThread):
             self.sig.login_changed.emit(False, "")
         if self.browser is None:
             self.browser = NaverBrowser(s, demo=s.demo_mode, log=self._log)
+            self.browser.urgent_fn = self._urgent  # 사용자가 댓글 창을 기다리면 뒤에서 하던 기다림은 바로 끊기
         self.browser.settings = s
         self.browser.wait_hook = self._gap_hook
         if not self.browser.alive:
@@ -500,11 +539,16 @@ class Engine(QThread):
         hold: 스팸 방지 간격이 남은 초(그동안 [등록] 버튼을 잠가 둠)
         next_id: 써 둔 뒤 뒤에서 미리 열어 둘 다음 '검토 대기' 이웃
         """
+        self._urgent_at = 0.0
         v = self.db.get_visit(visit_id)
         if v is None or v.status != "approved" or not v.target_log_no:
             return
         self.sig.busy.emit("댓글 칸에 써 두는 중…")
         b = self._ensure_browser()
+        if self._cur_vid is None:
+            # 분석용 탭이 (다음 이웃 댓글 창 미리 띄우기 등으로) 불러오던 화면을 멈춰서, 내 댓글 창이 네트워크·CPU를 다 쓰게
+            self._drop_ahead()
+            b.stop_work_loading()
         self._stop_watch()
         self._bg.pop(visit_id, None)
         # 댓글 창은 한 번에 하나만: 앞 이웃 탭은 닫는다(등록했는지는 뒤에서 계속 확인)
@@ -520,6 +564,14 @@ class Engine(QThread):
             self._unlisten_preload(self._preload)
             self._preload = None
         url = urls.comment_list_url(v.blog_id, v.target_log_no)
+        if pre is not None:
+            # 전에 열어 둔 탭이 닫혔거나 멈췄거나 오류 화면이면 → 새로 열거나 그 탭에서 다시 연다
+            was_old = pre is old
+            pre = b.usable_comment_tab(pre, url)
+            if pre is None and was_old:
+                self._draft_pages.pop(visit_id, None)
+                self._draft_listeners.pop(visit_id, None)
+                old = None
         try:
             page = b.comment_page(url, page=pre)
         except RuntimeError as e:  # 네이버가 끝내 댓글 창을 안 열어 줌(빈 탭은 남기지 않음)
@@ -938,6 +990,38 @@ class Engine(QThread):
   else { b.disabled = true; b.style.opacity = '.55'; b.textContent = '다음 이웃 댓글 준비 중… 잠깐만요'; }
 }"""
 
+    # 공감 안내: 프로그램은 [공감]을 누르지 않는다(네이버가 자동 공감을 허용하는 공식 방법이 없고,
+    # 자동으로 누르는 건 어뷰징으로 제재받을 수 있음). 버튼을 찾아 보이게 하고 테두리로 알려 주기만 한다.
+    _LIKE_JS = """() => {
+  const btns = Array.from(document.querySelectorAll('.u_likeit_button._face, a.u_likeit_button, span.u_likeit_button'));
+  const on = btns.some(b => b.classList.contains('on') || b.getAttribute('aria-pressed') === 'true');
+  let target = null;
+  for (const b of btns) {
+    const r = b.getBoundingClientRect();
+    if (r.width < 5 || r.height < 5 || r.bottom < 0 || r.top > innerHeight) continue;
+    const top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+    if (top && (top === b || b.contains(top))) { target = b; break; }
+  }
+  if (!target && !window.__kkaebiLikeScrolled) {
+    const b = btns.find(b => b.getBoundingClientRect().width > 5);
+    if (b) { b.scrollIntoView({block: 'center'}); window.__kkaebiLikeScrolled = 1; target = b; }
+  }
+  for (const b of btns) if (b !== target || on) { b.style.outline = ''; }
+  if (target && !on) { target.style.outline = '4px solid rgb(255,64,129)'; target.style.outlineOffset = '3px'; target.style.borderRadius = '22px'; }
+  const d = document.getElementById('kkaebi-done');
+  if (d) {
+    let m = document.getElementById('kkaebi-like-note');
+    if (!m) {
+      m = document.createElement('div'); m.id = 'kkaebi-like-note';
+      m.style.cssText = 'margin:-2px 0 10px;font:bold 15px sans-serif';
+      const nb = document.getElementById('kkaebi-next'); d.insertBefore(m, nb);
+    }
+    m.style.color = on ? '#03a04a' : '#e91e63';
+    m.textContent = on ? '💚 공감 완료!' : (btns.length ? '💗 분홍 테두리 [공감] 버튼을 직접 눌러 주세요' : '이 글은 공감 버튼을 찾지 못했어요');
+  }
+  return on ? 'on' : (btns.length ? 'off' : 'none');
+}"""
+
     def _show_done_banner(self, v) -> bool:
         """답방을 마친 댓글 탭에 [▶ 다음 블로그로] 버튼을 띄운다. 탭이 없으면 False."""
         page = self._draft_pages.get(v.id)
@@ -951,8 +1035,37 @@ class Engine(QThread):
             log.info("done banner failed: %s", e)
             return False
         self._done_tab = {"visit_id": v.id, "run_id": v.run_id, "page": page, "last": time.time(),
-                          "upd": time.time(), "asked": False}
+                          "upd": time.time(), "asked": False, "nick": v.nickname,
+                          # 공감 안내: 등록 확인 1.5초 뒤 같은 탭을 그 글 화면으로 옮겨 [공감] 버튼을 보여 줌
+                          "like": "wait" if (self.store.get().like_guide and v.target_log_no) else "",
+                          "like_at": time.time() + 1.5,
+                          "post_url": urls.mobile_post_url(v.blog_id, v.target_log_no) if v.target_log_no else ""}
         return True
+
+    def _like_step(self, d: dict):
+        """공감 안내 진행: 글 화면으로 옮기고, 배너·테두리를 다시 띄우고, 사용자가 눌렀는지 본다(누르지는 않음)."""
+        page = d["page"]
+        if d["like"] == "wait":
+            if time.time() < d["like_at"] or d["asked"]:
+                return
+            d["like"] = "guide"
+            try:
+                # 다 뜨기를 기다리지 않음(그동안 [▶ 다음 블로그로]·승인이 막히지 않게). 배너·테두리는 다음 확인 때 그림
+                page.goto(d["post_url"], wait_until="commit", timeout=10000)
+                return
+            except Exception as e:
+                if _is_closed_error(e):
+                    raise
+                log.info("like guide nav failed: %s", e)
+        if d["like"] in ("guide", "on"):
+            if not _ev_quick(page, "() => !!document.body"):
+                return  # 글 화면이 아직 그려지는 중 → 다음 확인 때
+            if not _ev_quick(page, "() => !!document.getElementById('kkaebi-done')"):
+                _ev_quick(page, self._DONE_JS, [len(self.db.review_ids(d["run_id"])), None])
+            st = _ev_quick(page, self._LIKE_JS)
+            if st == "on" and d["like"] != "on":
+                d["like"] = "on"
+                self._log(f"💚 {d.get('nick', '')}님 글에 공감도 눌렀어요.")
 
     def _done_tab_alive(self) -> bool:
         d = self._done_tab
@@ -974,7 +1087,7 @@ class Engine(QThread):
             self._draft_pages.pop(d["visit_id"], None)
             return
         try:
-            clicked = page.evaluate("() => { const t = window.__kkaebiNext; window.__kkaebiNext = 0; return !!t; }")
+            clicked = _ev_quick(page, "() => { const t = window.__kkaebiNext; window.__kkaebiNext = 0; return !!t; }")
             if clicked:
                 d["asked"] = True
                 self.sig.next_requested.emit()
@@ -982,6 +1095,8 @@ class Engine(QThread):
             if not d["asked"] and t - d["upd"] > 3:
                 d["upd"] = t
                 page.evaluate(self._DONE_JS, [len(self.db.review_ids(d["run_id"])), None])
+            if d.get("like") and not d["asked"]:
+                self._like_step(d)
         except Exception as e:
             if _is_closed_error(e) and page.is_closed():
                 self._done_tab = None
@@ -1308,6 +1423,8 @@ class Engine(QThread):
             w["last"] = time.time() + 2  # 조금 기다렸다가 다시 확인
 
     # ---------------- 댓글 작성자 수집 ----------------
+    _NOT_MUTUAL = "서로이웃이 아니라서 제외했어요(설정 > '서로이웃만 불러오기'를 끄면 다시 불러와요)"
+
     def _job_collect(self, url: str):
         s = self.store.get()
         mode = MODE_DEMO if s.demo_mode else (MODE_TEST if s.test_mode else MODE_REAL)
@@ -1361,16 +1478,39 @@ class Engine(QThread):
         log.info("collect read %d comments in %.1fs", len(page.comments), time.time() - t0)
         commenters, st = unique_commenters(page.comments, my_id)
         commenters = [c for c in commenters if c.blog_id not in (owner, my_id)]
+        # 서로이웃만: 내 이웃 목록(로그인한 본인만 보는 목록)에서 서로이웃을 확인해 그냥 '이웃'은 제외
+        one_way: set[str] = set()
+        if s.mutual_only:
+            self.sig.busy.emit("서로이웃인지 확인하는 중…")
+            res = fetch_mutual_ids(b, self.my_blog_id or owner)
+            if not res.ok:
+                self.sig.alert.emit(
+                    "서로이웃 확인 실패",
+                    f"서로이웃인지 확인하지 못해서 이번엔 아무도 불러오지 않았어요.\n이유: {res.reason}\n\n"
+                    "로그인을 확인하고 다시 [불러오기]를 눌러 주세요. (설정 > '서로이웃만 불러오기'를 끄면 이웃 모두를 불러와요)")
+                self._log(f"⚠ 서로이웃 확인 실패: {res.reason} → 불러오기를 멈췄어요")
+                return
+            one_way = {c.blog_id for c in commenters if c.blog_id and c.blog_id not in res.mutual}
+            log.info("mutual check: %d buddies, %d mutual, %d commenters not mutual", res.total, len(res.mutual), len(one_way))
         run_id = self.db.get_or_create_run(urls.canonical_post_url(owner, log_no), my_id, mode)
-        rows = [(c.nickname, c.blog_id, c.blog_url, "pending", None) if c.blog_id else
+        rows = [(c.nickname, c.blog_id, c.blog_url, "skipped", self._NOT_MUTUAL) if c.blog_id in one_way else
+                (c.nickname, c.blog_id, c.blog_url, "pending", None) if c.blog_id else
                 (c.nickname, f"?{c.nickname}", "", "skipped", "블로그 주소를 확인할 수 없는 계정(비공개·탈퇴·익명 등)")
                 for c in commenters]
         added, skipped = self.db.add_visits(run_id, rows)  # 수백 명도 한 번에 저장
+        if s.mutual_only:
+            # 예전에 불러와 둔(아직 분석 전) 이웃 중 서로이웃이 아닌 사람도 제외
+            self.db.set_status_where(run_id, one_way, "pending", "skipped", self._NOT_MUTUAL)
+        else:
+            # 설정을 끄고 다시 불러오면, 서로이웃이 아니라서 빼 두었던 이웃을 다시 대기로
+            self.db.set_status_where(run_id, [c.blog_id for c in commenters if c.blog_id], "skipped", "pending",
+                                     None, only_reason=self._NOT_MUTUAL)
         self.db.touch_run(run_id)
         self._log(
             f"댓글 {st['comments']}개 확인(페이지 {page.pages_checked}개) → 새 이웃 {added}명 추가"
             + (f"(이미 목록에 있는 이웃 {len(commenters) - added - skipped}명)" if len(commenters) - added - skipped > 0 else "")
             + f", 내 댓글 {st['mine']}개 제외"
+            + (f", 서로이웃이 아닌 이웃 {len(one_way)}명 제외" if s.mutual_only else "")
             + (f", 비밀댓글 {st['secret']}개(누가 썼는지 네이버가 보여 주지 않아 제외)" if st.get('secret') else "")
             + (f", 삭제·숨김 댓글 {st['deleted']}개 제외" if st['deleted'] else "")
             + f", 접근 불가 {skipped}명 건너뜀"
@@ -1423,6 +1563,8 @@ class Engine(QThread):
             b.tidy_tabs()
             nav0 = b._last_nav
             b.deadline_fn = self._deadline_left
+            b.urgent_fn = self._urgent
+            b.cut_short = False
             self._stage = "글 목록 받기"
             pf = self._get_prefetcher(b)
             # 지금 이웃(맨 앞) + 다음 이웃들의 글 목록을 받아 둔다
@@ -1471,11 +1613,17 @@ class Engine(QThread):
             self._slow_streak = 0
             self._pool.submit(self._generate, v.id)
         except SkipVisit as e:
+            if self._yielded(v, e):
+                return
             self.db.update_visit(v.id, status="skipped", error_reason=str(e), target_body=None)
+            if isinstance(e, UserSkipped):
+                self._next_step_at = time.time() + 0.05  # 직접 건너뛰면 쉬지 않고 바로 다음 이웃으로
             self._log(f"{v.nickname}님 건너뜀: {e} ({time.time() - step_t0:.1f}초)")
             self._consecutive_errors = 0
             self._slow_streak = 0
-        except StepTooSlow:
+        except (StepTooSlow, YieldToUser) as e:
+            if self._yielded(v, e):
+                return
             self._slow_skip(v, step_t0)
         except BlockedByNaver as e:
             self.db.update_visit(v.id, status="pending")
@@ -1487,6 +1635,12 @@ class Engine(QThread):
             )
         except Exception as e:
             if _is_pw_timeout(e):  # 네이버 화면이 제한 시간 안에 안 뜸(탭이 멈췄을 수 있음)
+                if self._yielded(v, e):
+                    return
+                if self._skip_req == v.id:  # 직접 건너뛰기 → 탭 정리 없이 바로 다음 이웃으로
+                    self._record_slow_skip(v, step_t0)
+                    self._next_step_at = time.time() + 0.05
+                    return
                 self._slow_skip(v, step_t0)
                 return
             closed = _is_closed_error(e)
@@ -1707,6 +1861,9 @@ class Engine(QThread):
             return
         if self._skip_req is not None and self._skip_req == self._cur_vid:
             raise UserSkipped("사용자가 건너뜀")
+        if self._cur_vid is not None and self._urgent():
+            # 사용자가 승인했으면 이웃 분석을 여기서 멈추고(그 이웃은 곧 다시) 댓글 창부터 연다
+            raise YieldToUser("댓글 창 먼저")
         # 제한 시각은 지우지 않는다: 어딘가에서 이 신호가 삼켜져도 다음 확인 지점에서 또 끊기게
         # (v23 까진 한 번 신호를 보내면서 시각을 지워서, 그 신호가 삼켜지면 20초가 넘어도 계속 분석했음)
         if self._step_deadline and time.time() > self._step_deadline:

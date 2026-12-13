@@ -167,6 +167,12 @@ class SettingsDialog(QDialog):
         f3.addRow("댓글 더보기 최대 확인 횟수", self.max_pages)
         f3.addRow("최신 글이 이보다 오래되면 제외", self.post_age)
         f3.addRow("최신 글 댓글이 이보다 적으면 제외", self.min_cmt)
+        self.mutual_only = QCheckBox("댓글 작성자를 불러올 때 서로이웃만 불러오기 (그냥 '이웃'은 제외)")
+        self.mutual_only.setChecked(s.mutual_only)
+        f3.addRow("", self.mutual_only)
+        self.like_guide = QCheckBox("댓글 등록 후 그 글 화면에서 [공감] 버튼을 바로 보여 주기 (누르는 건 직접)")
+        self.like_guide.setChecked(s.like_guide)
+        f3.addRow("", self.like_guide)
         f3.addRow("", _muted(
             "네이버 보안 확인(자동입력 방지 등)이나 접근 제한이 감지되면 프로그램은 즉시 멈추고, 절대 우회하지 않아요.\n"
             "댓글은 입력칸에 미리 써 두기까지만 하고, [등록]은 사용자가 직접 눌러야 올라가요(자동 등록 없음).\n"
@@ -305,6 +311,8 @@ class SettingsDialog(QDialog):
             ai_fast_mode=self.fast.isChecked(),
             max_body_chars=self.max_body.value(),
             auto_regenerate_on_violation=self.auto_regen.isChecked(),
+            like_guide=self.like_guide.isChecked(),
+            mutual_only=self.mutual_only.isChecked(),
             style_rules=self.rules.toPlainText().strip() or DEFAULT_RULES,
             style_examples=self.examples.toPlainText().strip() or DEFAULT_EXAMPLES,
             similarity_threshold=round(self.sim.value(), 2),

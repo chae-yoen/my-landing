@@ -4,6 +4,9 @@ MY_ID = "kkaebi_demo"
 MY_POST_LOG_NO = "223100000001"
 DEMO_POST_URL = f"https://blog.naver.com/{MY_ID}/{MY_POST_LOG_NO}"
 
+# 서로이웃이 아닌(나만 이웃으로 추가한) 데모 이웃. 나머지 댓글 작성자는 모두 서로이웃으로 보여 준다.
+ONE_WAY_NEIGHBORS: set[str] = set()
+
 # 내 게시글에 달린 댓글 (1페이지, 2페이지)
 MY_POST_COMMENTS = [
     [

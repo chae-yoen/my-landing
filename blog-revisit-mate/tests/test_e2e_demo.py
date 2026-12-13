@@ -139,6 +139,8 @@ def test_full_demo_flow(env):
     assert time.time() - t0 < 5
     done = db.get_visit(v.id)
     assert done.status == "done" and done.verify_method == "auto" and done.completed_at
+    # 공감 안내: 같은 탭이 그 글 화면으로 옮겨 가고 [공감] 버튼에 분홍 테두리. 프로그램은 누르지 않는다
+    _like_guide_check(eng, page, v)
     # 등록 확인된 탭은 바로 닫지 않고 [▶ 다음 블로그로] 버튼을 띄움 → 누르면 다음 이웃으로(그때 이 탭은 닫힘)
     _press_next_in_browser(eng, page, v.id)
     assert done.target_body is None  # 완료 후 본문 삭제(개인정보 최소화)
@@ -359,6 +361,41 @@ def _post_in(page, text):
     page.evaluate("t => { const e = document.querySelector('#naverComment__write_textarea'); e.innerText = t; }", text)
     page.click("#demoUpload")
     page.wait_for_timeout(700)
+
+
+def _like_guide_check(eng, page, v):
+    d = eng._done_tab
+    assert d and d["like"] == "wait"
+    logs = []
+    eng.sig.log.connect(logs.append)
+    d["like_at"] = 0
+    d["last"] = 0
+    eng._poll_done_tab()
+    assert d["like"] == "guide"
+    assert f"/{v.blog_id}/{v.target_log_no}" in page.url
+    btn = page.locator(".u_likeit_button._face")
+    end = time.time() + 6
+    while time.time() < end:  # 글 화면이 뜨면 테두리. 몇 번 지켜봐도 프로그램이 대신 누르지 않음
+        d["last"] = 0
+        eng._poll_done_tab()
+        if page.locator("#kkaebi-like-note").count() and "255, 64, 129" in btn.evaluate("e => getComputedStyle(e).outlineColor"):
+            break
+        time.sleep(0.2)
+    for _ in range(2):
+        d["last"] = 0
+        eng._poll_done_tab()
+    assert btn.get_attribute("aria-pressed") == "false"
+    assert "255, 64, 129" in btn.evaluate("e => getComputedStyle(e).outlineColor")
+    assert page.is_visible("#kkaebi-next") and "직접 눌러" in page.inner_text("#kkaebi-like-note")
+    btn.click()  # ← 사람이 직접 [공감]을 누르는 동작 흉내
+    d["last"] = 0
+    eng._poll_done_tab()
+    assert d["like"] == "on" and "공감 완료" in page.inner_text("#kkaebi-like-note")
+    assert any("공감도 눌렀어요" in m for m in logs), logs
+    d["last"] = 0
+    eng._poll_done_tab()
+    assert sum("공감도 눌렀어요" in m for m in logs) == 1
+    eng.sig.log.disconnect()
 
 
 def _press_next_in_browser(eng, page, vid):
@@ -875,3 +912,164 @@ def test_analysis_tabs_live_in_their_own_window_and_stray_tabs_are_tidied(env):
     b.tidy_tabs()
     assert dup.is_closed()
     assert not home.is_closed()
+
+
+def test_only_mutual_neighbors_are_collected(env, monkeypatch):
+    """댓글 작성자를 불러올 때 서로이웃만 대기에 넣고, 그냥 '이웃'은 이유와 함께 제외한다."""
+    from kkaebi import engine as engmod
+    from kkaebi.demo import data
+
+    eng, db, store = env
+    rid = db.list_runs()[0]["id"]
+    v = _by_blog(db, rid)["cafe_hopper"]
+    keep = (v.status, v.error_reason)
+    db.update_visit(v.id, status="pending", error_reason=None)
+    logs = []
+    eng.sig.log.connect(logs.append)
+    monkeypatch.setattr(data, "ONE_WAY_NEIGHBORS", {"cafe_hopper"})
+    try:
+        assert store.get().mutual_only
+        eng._job_collect(DEMO_POST_URL)
+        v2 = db.get_visit(v.id)
+        assert v2.status == "skipped" and "서로이웃이 아니라서" in v2.error_reason
+        assert any("서로이웃이 아닌 이웃 1명 제외" in m for m in logs), logs
+        # 설정을 끄고 다시 불러오면 다시 대기로
+        store.update(mutual_only=False)
+        eng._job_collect(DEMO_POST_URL)
+        assert db.get_visit(v.id).status == "pending"
+        # 서로이웃인지 확인을 못 하면 아무도 불러오지 않고 이유를 알려 준다
+        store.update(mutual_only=True)
+        alerts = []
+        eng.sig.alert.connect(lambda t, m: alerts.append((t, m)))
+        from kkaebi.naver.buddies import MutualResult
+        monkeypatch.setattr(engmod, "fetch_mutual_ids", lambda b, my: MutualResult(False, reason="테스트"))
+        before = {x.blog_id: x.status for x in db.list_visits(rid)}
+        eng._job_collect(DEMO_POST_URL)
+        assert alerts and "서로이웃" in alerts[-1][0] and "테스트" in alerts[-1][1]
+        assert {x.blog_id: x.status for x in db.list_visits(rid)} == before
+        eng.sig.alert.disconnect()
+    finally:
+        store.update(mutual_only=True)
+        db.update_visit(v.id, status=keep[0], error_reason=keep[1])
+        eng.sig.log.disconnect()
+
+
+def test_redraft_reopens_closed_or_broken_tab_and_fills_again(env):
+    """[✍ 다시 써 넣기]: 탭을 닫았거나 다른 화면·오류 화면이 돼 있어도 블로그를 다시 열고 댓글을 써 둔다."""
+    eng, db, store = env
+    rid = db.list_runs()[0]["id"]
+    v = _by_blog(db, rid)["forest_walk"]
+    _reset(eng, db, v)
+    text = "숲길 사진이 너무 예뻐서 저도 걷고 싶어졌어요 좋은 하루 보내세요"
+    db.update_visit(v.id, status="approved", comment_text=text, approved_at=now())
+    box = "e => (e.value !== undefined ? e.value : e.innerText) || ''"
+    eng._job_draft(v.id)
+    page = eng._watch["page"]
+    assert text in page.eval_on_selector("#naverComment__write_textarea", box)
+
+    # 1) 댓글을 안 쓰고 탭을 닫아 버림 → 다시 써 넣기 → 새 탭으로 다시 열고 써 둠
+    page.close()
+    eng._watch["last"] = 0
+    eng._poll_draft()
+    assert db.get_visit(v.id).status == "approved"
+    t0 = time.time()
+    eng._job_draft(v.id)
+    page2 = eng._watch["page"]
+    assert page2 is not page and not page2.is_closed()
+    assert text in page2.eval_on_selector("#naverComment__write_textarea", box)
+    assert time.time() - t0 < 7
+
+    # 2) 탭이 오류·다른 화면이 됨 → 다시 써 넣기 → 그 탭에서 댓글 창을 다시 열고 써 둠
+    page2.goto("https://m.blog.naver.com/nowhere_error_page_x", wait_until="domcontentloaded")
+    t0 = time.time()
+    eng._job_draft(v.id)
+    page3 = eng._watch["page"]
+    assert page3 is page2 and "CommentList" in page3.url
+    assert text in page3.eval_on_selector("#naverComment__write_textarea", box)
+    assert time.time() - t0 < 7
+    assert db.get_visit(v.id).status == "approved"  # [등록]은 여전히 사용자가
+    eng._job_close_draft(v.id)
+
+
+def test_approve_interrupts_slow_analysis_without_skipping_the_neighbor(env, monkeypatch):
+    """분석 중인 이웃 화면이 느려도 [승인하고 등록하러 가기]를 누르면 바로 양보하고, 그 이웃은 건너뛰지 않고 다시 한다."""
+    from kkaebi.naver import comments as cm
+
+    eng, db, store = env
+    rid = db.list_runs()[0]["id"]
+    other = _by_blog(db, rid)["forest_walk"]
+    _reset(eng, db, other)
+    db.update_visit(other.id, status="approved", comment_text="천천히 걷기 좋은 길이네요 사진 잘 보고 가요", approved_at=now())
+    v = _one_pending(eng, db)
+
+    def collect(self, h, *a, hook=None, **k):
+        eng.submit("draft", other.id)  # 분석 도중 사용자가 승인
+        b = eng.browser
+        b.ev(b._work_page, "() => new Promise(r => setTimeout(() => r(1), 8000))")  # 느린 블로그 흉내
+        raise AssertionError("기다림이 끊기지 않았어요")
+
+    monkeypatch.setattr(cm.CommentReader, "collect", collect)
+    eng._next_step_at = 0
+    t0 = time.time()
+    eng._pipeline_step()
+    assert time.time() - t0 < 4
+    got = db.get_visit(v.id)
+    assert got.status == "pending" and not got.error_reason, (got.status, got.error_reason)
+    monkeypatch.undo()
+    eng.stop(silent=True)
+    jobs = []
+    while not eng._q.empty():
+        jobs.append(eng._q.get_nowait())
+    job = next(j for j in jobs if j[0] == "draft")
+    eng._run_job(*job)
+    assert eng._watch and eng._watch["visit_id"] == other.id
+    eng._job_close_draft(other.id)
+    db.update_visit(v.id, status="skipped", error_reason="테스트")
+
+
+def test_user_skip_cuts_a_slow_page_right_away(env, monkeypatch):
+    """느린 블로그를 기다리는 도중에 [건너뛰기]를 눌러도 1~2초 안에 끊고, 쉬지 않고 바로 다음 이웃으로."""
+    from kkaebi.naver import comments as cm
+
+    eng, db, store = env
+    v = _one_pending(eng, db)
+
+    def collect(self, h, *a, hook=None, **k):
+        eng.request_skip(v.id)  # 화면에서 누른 것처럼
+        b = eng.browser
+        b.ev(b._work_page, "() => new Promise(r => setTimeout(() => r(1), 8000))")  # 느린 블로그 흉내
+        raise AssertionError("기다림이 끊기지 않았어요")
+
+    monkeypatch.setattr(cm.CommentReader, "collect", collect)
+    eng._next_step_at = 0
+    t0 = time.time()
+    eng._pipeline_step()
+    took = time.time() - t0
+    got = db.get_visit(v.id)
+    assert got.status == "skipped" and got.error_reason == "사용자가 건너뜀", (got.status, got.error_reason)
+    assert took < 2.5, took
+    assert eng._next_step_at - time.time() < 0.5  # 다음 이웃은 바로
+    eng.stop(silent=True)
+
+
+
+def test_waits_are_cut_short_while_user_waits_for_comment_tab(env):
+    """뒤에서 하는 등록 확인 등(분석 중이 아닐 때)도, 사용자가 승인하면 분석용 탭 기다림을 바로 끊는다."""
+    eng, db, store = env
+    b = eng._ensure_browser()
+    wp = b._work_page or b.page
+    old = (b.deadline_fn, b.urgent_fn)
+    try:
+        b.deadline_fn = None
+        b.urgent_fn = lambda: True
+        b.cut_short = False
+        assert b.wait_ms(wp, 15000) <= 300 and b.cut_short
+        t0 = time.time()
+        with pytest.raises(Exception):
+            b.ev(wp, "() => new Promise(r => setTimeout(() => r(1), 8000))")
+        assert time.time() - t0 < 2
+        b.urgent_fn = lambda: False
+        assert b.wait_ms(wp, 15000) == 15000
+    finally:
+        b.deadline_fn, b.urgent_fn = old
+        b.cut_short = False
