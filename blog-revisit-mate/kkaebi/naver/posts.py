@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 
 from . import urls
-from .errors import BlockedByNaver, SkipVisit, is_closed_error
+from .errors import STEP_STOPS, BlockedByNaver, SkipVisit, is_closed_error
 
 
 @dataclass
@@ -196,7 +196,7 @@ class PostReader:
                 refs = parse_rss(resp.text(), blog_id)
                 if refs:
                     return refs
-        except BlockedByNaver:
+        except (BlockedByNaver, *STEP_STOPS):
             raise
         except Exception as e:
             if is_closed_error(e):
@@ -204,7 +204,7 @@ class PostReader:
         # 3) 모바일 홈 화면 링크
         try:
             self.b.goto(urls.mobile_home_url(blog_id))
-            hrefs = page.evaluate(
+            hrefs = self.b.ev(page, 
                 """(bid) => Array.from(document.querySelectorAll('a[href]'))
                      .filter(a => !a.closest('[class*="notice"]'))
                      .map(a => a.href)"""
@@ -218,7 +218,7 @@ class PostReader:
             if refs:
                 return refs
             self.b.check_block_text(page)
-            body = page.evaluate("() => document.body ? document.body.innerText.slice(0,3000) : ''")
+            body = self.b.ev(page, "() => document.body ? document.body.innerText.slice(0,3000) : ''")
             if any(t in body for t in self.b.sel["unavailable_texts"]):
                 raise SkipVisit("블로그가 비공개이거나 존재하지 않아요")
         except (BlockedByNaver, SkipVisit):
@@ -236,7 +236,7 @@ class PostReader:
             page.wait_for_selector(",".join(self.b.sel["post_content"]), timeout=self.b.wait_ms(page, 8000))
         except Exception:
             pass
-        data = page.evaluate(_EXTRACT_JS, self.b.sel)
+        data = self.b.ev(page, _EXTRACT_JS, self.b.sel)
         if data.get("body") is None:
             self.b.check_block_text(page)
             if any(t in data.get("pageText", "") for t in self.b.sel["unavailable_texts"]):
@@ -268,7 +268,7 @@ class PostReader:
             text = self.b.api_get(url, timeout_ms=6000)
             if text:
                 return parse_post_list_json(json.loads(text), blog_id)
-        except BlockedByNaver:
+        except (BlockedByNaver, *STEP_STOPS):
             raise
         except Exception as e:
             if is_closed_error(e):
@@ -277,7 +277,7 @@ class PostReader:
             resp = self.b.goto(url, settle=False, referer=urls.mobile_home_url(blog_id))
             if resp is not None and resp.status == 200:
                 return parse_post_list_json(resp.json(), blog_id)
-        except BlockedByNaver:
+        except (BlockedByNaver, *STEP_STOPS):
             raise
         except Exception as e:
             if is_closed_error(e):
@@ -314,7 +314,7 @@ class PostReader:
             if resp is None or resp.status != 200:
                 return {}
             return {r.log_no: r.comments for r in parse_post_list_json(resp.json(), blog_id) if r.comments is not None}
-        except BlockedByNaver:
+        except (BlockedByNaver, *STEP_STOPS):
             raise
         except Exception as e:
             if is_closed_error(e):

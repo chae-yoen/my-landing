@@ -793,7 +793,7 @@ class MainWindow(QMainWindow):
         self.btn_post_link.setEnabled(bool(v.target_url))
         self.btn_copy.setEnabled(bool(v.candidates) or bool(v.comment_text))
         self.btn_regen.setEnabled(v.status in ("review", "error") and bool(v.target_body))
-        self.btn_skip.setEnabled(v.status in ("pending", "review", "error", "approved"))
+        self.btn_skip.setEnabled(v.status in ("pending", "review", "error", "approved", "analyzing", "generating"))
         self.btn_approve.setEnabled(v.status == "review" and bool(v.candidates))
         self.btn_verify.setEnabled(v.status == "approved")
         if v.status in ("skipped", "error") and not v.blog_id.startswith("?"):
@@ -924,6 +924,9 @@ class MainWindow(QMainWindow):
         if not self.current:
             return
         was_open = self.current.status == "approved"
+        if self.current.status in ("analyzing", "generating"):
+            # 분석·생성 도중에도 바로 끊고 다음 이웃으로(분석 중이면 보통 1초 안에 넘어감)
+            self.engine.request_skip(self.current.id)
         self.db.update_visit(self.current.id, status="skipped", error_reason="사용자가 건너뜀", target_body=None)
         if was_open:
             self.engine.submit("close_draft", self.current.id)  # 열려 있던 그 이웃 댓글 탭도 닫기
@@ -1137,7 +1140,7 @@ class MainWindow(QMainWindow):
         깨비 브라우저만 닫았다가 다시 열어서 그 이웃부터 이어서 하게 한다(평소 쓰는 브라우저는 그대로).
         단, 사용자가 댓글을 쓰는 중인 탭이 있으면 그 글이 날아가지 않게 닫지 않고 알려만 준다."""
         e = self.engine
-        if not e.pipeline_on or e.paused or e.stuck_for() < 30 or time.time() - self._unstick_at < 120:
+        if not e.pipeline_on or e.paused or e.stuck_for() < 10 or time.time() - self._unstick_at < 120:
             return
         done = e._done_tab["visit_id"] if e._done_tab else None
         if any(k != done for k in list(e._draft_pages)):
@@ -1149,7 +1152,7 @@ class MainWindow(QMainWindow):
         from ..config import browser_profile_dir
         from ..naver.proc import kill_profile_browsers
 
-        self._append_log("🔧 분석이 한 곳에서 멈춰 있어서, 깨비 브라우저만 다시 열고 그 이웃부터 이어서 할게요. (평소 쓰는 브라우저는 그대로예요)")
+        self._append_log("🔧 브라우저가 한 블로그에서 멈춰 있어서, 그 이웃은 이유와 함께 건너뛰고 깨비 브라우저만 다시 열어 다음 이웃부터 이어서 할게요. (평소 쓰는 브라우저는 그대로예요)")
         kill_profile_browsers(browser_profile_dir(demo=self.store.get().demo_mode))
 
     # ================================================================ 휴대폰 리모컨

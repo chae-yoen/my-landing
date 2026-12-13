@@ -784,3 +784,94 @@ def test_word_private_in_post_body_is_not_mistaken_for_private_post(env):
     assert p.evaluate(_READY_JS, args) == "text"  # 진짜 안내 화면
     p.set_content("<div class='se-main-container'><p>본문</p></div><p>댓글을 사용하지 않는 글입니다</p>")
     assert p.evaluate(_READY_JS, args) == "text"
+
+
+def _one_pending(eng, db, blog="review_bear"):
+    rid = db.list_runs()[0]["id"]
+    v = _by_blog(db, rid)[blog]
+    db.update_visit(v.id, status="pending", error_reason=None)
+    for x in db.list_visits(rid):
+        if x.id != v.id and x.status == "pending":
+            db.update_visit(x.id, status="skipped")
+    eng.logged_in = True
+    assert eng.start_pipeline(rid) is None
+    eng._recheck = []
+    return v
+
+
+def test_time_limit_still_skips_even_if_a_step_swallows_the_signal(env, monkeypatch):
+    """중간 단계가 '시간 초과' 신호를 삼켜도(v23 버그) 다음 확인 지점에서 또 끊겨서 결국 건너뛴다."""
+    from kkaebi.naver import comments as cm
+
+    eng, db, store = env
+    v = _one_pending(eng, db)
+    monkeypatch.setattr(type(eng), "_STEP_LIMIT", 0.6)
+    real = cm.CommentReader.collect
+
+    def slow_collect(self, h, *a, hook=None, **k):
+        time.sleep(0.8)
+        try:
+            hook()  # 신호를 삼키는 단계 흉내
+        except Exception:
+            pass
+        return real(self, h, *a, hook=hook, **k)
+
+    monkeypatch.setattr(cm.CommentReader, "collect", slow_collect)
+    eng._next_step_at = 0
+    eng._pipeline_step()
+    got = db.get_visit(v.id)
+    assert got.status == "skipped" and "초 안에 분석이 안 끝나서" in got.error_reason, (got.status, got.error_reason)
+    eng.stop(silent=True)
+
+
+def test_user_can_skip_while_analyzing(env, monkeypatch):
+    """분석 중에도 [건너뛰기]를 누르면 바로 끊고 '사용자가 건너뜀'으로."""
+    from kkaebi.naver import comments as cm
+
+    eng, db, store = env
+    v = _one_pending(eng, db)
+    real = cm.CommentReader.collect
+
+    def collect(self, h, *a, hook=None, **k):
+        eng.request_skip(v.id)  # 화면에서 누른 것처럼
+        return real(self, h, *a, hook=hook, **k)
+
+    monkeypatch.setattr(cm.CommentReader, "collect", collect)
+    eng._next_step_at = 0
+    t0 = time.time()
+    eng._pipeline_step()
+    got = db.get_visit(v.id)
+    assert got.status == "skipped" and got.error_reason == "사용자가 건너뜀", (got.status, got.error_reason)
+    assert time.time() - t0 < 8
+    assert eng._skip_req is None and eng._cur_vid is None
+    eng.stop(silent=True)
+
+
+def test_analysis_tabs_live_in_their_own_window_and_stray_tabs_are_tidied(env):
+    """분석용 탭은 사용자 창(안내 탭·댓글 창)이 아닌 따로 접어 둔 창에 열리고, 쌓인 탭은 정리된다."""
+    eng, db, store = env
+    b = eng._ensure_browser()
+    home = b.show_home(front=False)
+    work = b.page
+
+    def win(p):
+        s = b.ctx.new_cdp_session(p)
+        try:
+            return s.send("Browser.getWindowForTarget")["windowId"]
+        finally:
+            s.detach()
+
+    assert win(work) != win(home)
+    ahead = b.ahead_page
+    assert win(ahead) == win(work)  # 분석용 탭 둘은 같은 분석용 창
+    user = b._new_user_tab()
+    assert win(user) == win(home)  # 사용자 탭은 늘 안내 탭 창에
+    user.close()
+    # 바뀐 옛 분석용 탭·안내 탭 중복은 정리
+    b.renew_work_tabs()
+    dup = b._plain_new_page()
+    dup.goto(b._local_page("home.html", "<title>x</title>"))
+    b._last_tidy = 0
+    b.tidy_tabs()
+    assert dup.is_closed()
+    assert not home.is_closed()

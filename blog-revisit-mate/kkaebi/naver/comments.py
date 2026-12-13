@@ -330,7 +330,7 @@ async (urls) => {
         want = [re.sub(r"([?&]page=)\d+", lambda m: f"{m.group(1)}{n}", url, count=1) for n in range(2, last + 1)]
         seen = {r.url for r in captured}
         try:
-            texts = page.evaluate(self._FETCH_PAGES_JS, want)
+            texts = self.b.ev(page, self._FETCH_PAGES_JS, want)
         except Exception:
             return None
         if hook:
@@ -355,11 +355,20 @@ async (urls) => {
         page, captured, on_response = h["page"], h["captured"], h["listener"]
         blog_id, log_no = h["blog_id"], h["log_no"]
         try:
-            try:
-                page.wait_for_load_state("domcontentloaded", timeout=self.b.wait_ms(page, 15000))
-            except Exception as e:
-                if "closed" in str(e).lower():
-                    raise
+            # 화면이 뜰 때까지 짧게 끊어 기다리며 그 틈틈이 사용자 작업([승인하고 등록하러 가기] 등)을 먼저 처리
+            # (한 번에 오래 기다리면 그동안 승인한 블로그가 늦게 열렸음)
+            end = time.time() + self.b.wait_ms(page, 15000) / 1000
+            while True:
+                try:
+                    page.wait_for_load_state("domcontentloaded", timeout=300)
+                    break
+                except Exception as e:
+                    if "closed" in str(e).lower():
+                        raise
+                    if time.time() >= end:
+                        break
+                    if hook:
+                        hook()
             self.b.check_block_url(page)
             ready_sel = ",".join(self.b.sel["comment_item"] + self.b.sel["comment_write_area"])
 
@@ -377,7 +386,7 @@ async (urls) => {
             deadline = time.time() + 10
             while time.time() < deadline:
                 try:
-                    settled = page.evaluate(_READY_JS, ready_args)
+                    settled = self.b.ev(page, _READY_JS, ready_args)
                     if settled:
                         break
                 except Exception as e:
@@ -391,7 +400,7 @@ async (urls) => {
                 deadline = time.time() + 2.5
                 while time.time() < deadline:
                     try:
-                        if page.evaluate(_HAS_JS, wsel):
+                        if self.b.ev(page, _HAS_JS, wsel):
                             break
                     except Exception as e:
                         if "closed" in str(e).lower():
@@ -412,9 +421,9 @@ async (urls) => {
                 n_more, extra_bodies, skip_urls = fast
                 pages += n_more
             for _ in range(0 if fast is not None else max(0, max_pages - 1)):
-                clicked = page.evaluate(_CLICK_MORE_JS, self.b.sel["more_button"])
+                clicked = self.b.ev(page, _CLICK_MORE_JS, self.b.sel["more_button"])
                 if not clicked:
-                    clicked = page.evaluate(_CLICK_MORE_JS, self.b.sel["next_page"])
+                    clicked = self.b.ev(page, _CLICK_MORE_JS, self.b.sel["next_page"])
                 if not clicked:
                     break
                 pages += 1
@@ -424,14 +433,14 @@ async (urls) => {
                 while len(captured) == before and time.time() < deadline:
                     page.wait_for_timeout(150)
                 page.wait_for_timeout(200)
-            dom = page.evaluate(_DOM_JS, self.b.sel)
+            dom = self.b.ev(page, _DOM_JS, self.b.sel)
             post_data = None
             if extract_post:
                 # 네이버 댓글 창은 게시글 화면 위에 열리므로, 같은 화면에서 본문도 함께 읽는다(이동 1번 절약)
                 try:
                     from .posts import _EXTRACT_JS
 
-                    post_data = page.evaluate(_EXTRACT_JS, self.b.sel)
+                    post_data = self.b.ev(page, _EXTRACT_JS, self.b.sel)
                 except Exception:
                     post_data = None
             bodies = []
@@ -478,7 +487,7 @@ async (urls) => {
                 has_post = bool(post_data and post_data.get("body"))
                 if not has_post:
                     try:
-                        has_post = bool(page.evaluate(_HAS_JS, ",".join(self.b.sel["post_content"])))
+                        has_post = bool(self.b.ev(page, _HAS_JS, ",".join(self.b.sel["post_content"])))
                     except Exception:
                         has_post = False
                 if not has_post and any(t in body for t in self.b.sel["unavailable_texts"]):

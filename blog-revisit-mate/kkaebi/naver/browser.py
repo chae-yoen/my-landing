@@ -19,11 +19,13 @@ from pathlib import Path
 
 from ..config import browser_profile_dir, data_dir, debug_dir
 from . import urls
-from .errors import BlockedByNaver, BrowserUnavailable
+from .errors import STEP_STOPS, BlockedByNaver, BrowserUnavailable
 
 log = logging.getLogger(__name__)
 
-_NO_POPUP_JS = "try { window.open = function () { return null; }; } catch (e) {}"
+_NO_POPUP_JS = "try { window.__kkOpen = window.open; window.open = function () { return null; }; } catch (e) {}"
+# 분석용 창은 화면에 안 보이게 작게 접어 둔다(사용자 창에는 안내 탭과 댓글 창만 보이게)
+_WORK_WINDOW_STATE = "minimized"
 
 _SELECTORS_FILE = Path(__file__).with_name("selectors.json")
 
@@ -31,7 +33,7 @@ _SELECTORS_FILE = Path(__file__).with_name("selectors.json")
 _WORK_TAB_HTML = """<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>깨비 분석용 탭</title>
 <style>body{font-family:sans-serif;margin:0;display:flex;align-items:center;justify-content:center;height:90vh;color:#555;background:#f7faf8}
 div{text-align:center;line-height:1.7}b{color:#03C75A;font-size:20px}</style></head>
-<body><div><b>🔎 깨비 분석용 탭</b><br>프로그램이 이웃 글을 읽을 때 쓰는 탭이에요.<br>신경 쓰지 않아도 돼요. (닫으면 필요할 때 다시 열려요)</div></body></html>"""
+<body><div><b>🔎 깨비 분석용 창</b><br>프로그램이 이웃 글을 읽을 때 쓰는 창이에요. 작게 접어 둔 채로 두면 돼요.<br>신경 쓰지 않아도 돼요. (닫으면 필요할 때 다시 열려요)</div></body></html>"""
 _HOME_DEFAULT_MSG = ("깨비 프로그램에서 '검토 대기' 이웃을 고르고 [승인하고 등록하러 가기]를 누르면 "
                      "여기에 그 이웃 글의 댓글 창이 열리고 댓글이 써져요.")
 _HOME_HTML = """<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>깨비 답방 메이트</title>
@@ -41,7 +43,7 @@ display:flex;align-items:center;justify-content:center;height:100vh;margin:0}
 h1{color:#03C75A;font-size:24px;margin:0 0 16px}p{font-size:16px;line-height:1.7;margin:8px 0}
 .sub{color:#888;font-size:13px}</style></head><body><div class="box">
 <h1>🧡 깨비의 블로그 답방 메이트</h1><p>{msg}</p>
-<p class="sub">맨 왼쪽 탭은 프로그램이 이웃 글을 읽는 분석용 탭이에요. 건너뛸 블로그도 지나가니 신경 쓰지 않아도 돼요.</p>
+<p class="sub">이웃 글 분석은 작게 접어 둔 '깨비 분석용 창'에서 따로 해요. 이 창에는 안내 탭과 내가 답방할 댓글 창만 열려요.</p>
 </div></body></html>"""
 
 
@@ -128,6 +130,27 @@ def load_selectors() -> dict:
     return sel
 
 
+def _no_session_restore(profile: Path):
+    """브라우저를 켤 때 지난번 탭이 되살아나 쌓이지 않게 프로필 설정을 맞춘다(깨비 전용 프로필만)."""
+    f = Path(profile) / "Default" / "Preferences"
+    try:
+        if not f.exists():
+            return
+        data = json.loads(f.read_text(encoding="utf-8"))
+        prof = data.setdefault("profile", {})
+        sess = data.setdefault("session", {})
+        if prof.get("exit_type") == "Normal" and prof.get("exited_cleanly") is True and sess.get("restore_on_startup") == 5:
+            return
+        prof["exit_type"] = "Normal"  # '비정상 종료' 뒤 탭 복원 안내/자동 복원 안 함
+        prof["exited_cleanly"] = True
+        sess["restore_on_startup"] = 5  # 시작할 때 새 탭만(지난 탭 복원 안 함)
+        tmp = f.with_suffix(".kkaebi.tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, f)
+    except Exception as e:
+        log.debug("session restore pref skipped: %s", e)
+
+
 class NaverBrowser:
     def __init__(self, settings, demo: bool = False, log=print):
         self.settings = settings
@@ -151,6 +174,11 @@ class NaverBrowser:
         self.deadline_fn = None  # 엔진이 넣어 줌: 이웃 한 명 분석에 남은 시간(초) 또는 None
         self._ahead_page = None
         self.work_tab_renewals = 0  # 멈춘 분석용 탭을 새로 바꾼 횟수
+        self._own: dict[int, str] = {}  # 프로그램이 연 탭: id(page) → 'home'/'work'/'user'
+        self._making_own = False  # 지금 프로그램이 탭을 여는 중(새 창 막기 목록에 넣지 않게)
+        self._started_at = 0.0
+        self._last_tidy = 0.0
+        self.tabs_tidied = 0
 
     # ------------------------------------------------------------------
     def _channels(self) -> list[str]:
@@ -179,6 +207,7 @@ class NaverBrowser:
             self._pw = sync_playwright().start()
         headless = os.environ.get("KKAEBI_HEADLESS") == "1"
         profile = browser_profile_dir(demo=self.demo)
+        _no_session_restore(profile)
         errors = []
         for ch in self._channels():
             kwargs = dict(
@@ -231,12 +260,23 @@ class NaverBrowser:
             self.ctx.route("**/*", self.demo_server.handle)
             self.demo_server.install_login_cookie(self.ctx)
         self.ctx.on("page", self._on_new_page)
-        self._work_page = self.ctx.pages[0] if self.ctx.pages else self.ctx.new_page()
-        self._lighten(self._work_page)
-        self._label_work_tab(self._work_page)
+        self._started_at = time.time()
+        first = self.ctx.pages[0] if self.ctx.pages else self.ctx.new_page()
+        # 지난번에 열려 있던 탭이 되살아나 쌓이지 않게(창이 지저분해지던 원인) 첫 탭 하나만 남긴다
+        for extra in list(self.ctx.pages):
+            if extra is not first:
+                try:
+                    extra.close(run_before_unload=False)
+                    self.tabs_tidied += 1
+                except Exception:
+                    pass
+        self._home_page = first
+        self._own[id(first)] = "home"
+        self.show_home(front=False)
         self.log(f"브라우저 실행 완료 ({self.channel_used}{', 데모' if self.demo else ''})")
 
     def _on_closed(self):
+        self._own.clear()
         self._closed = True
         self.ctx = None
         self._work_page = None
@@ -327,6 +367,27 @@ class NaverBrowser:
                     pass
         self.work_tab_renewals += 1
 
+    def settle_work_tabs(self):
+        """한 이웃이 20초를 넘겼을 때: 대답하는 분석용 탭은 하던 걸 멈추고 그대로 다시 쓰고(창이 새로 안 생김),
+        멈춘 탭만 닫아서 다음에 새로 연다."""
+        for name in ("_work_page", "_ahead_page"):
+            p = getattr(self, name)
+            if p is None or p.is_closed():
+                continue
+            if self._tab_responds(p, 1500):
+                try:
+                    p.goto(self._local_page("work.html", _WORK_TAB_HTML), wait_until="commit", timeout=4000)
+                    continue
+                except Exception as e:
+                    if "closed" in str(e).lower() and not self.alive:
+                        raise
+            setattr(self, name, None)
+            try:
+                p.close(run_before_unload=False)
+            except Exception:
+                pass
+        self.work_tab_renewals += 1
+
     def ensure_work_tabs_ok(self) -> str:
         """분석 전에 분석용 탭이 대답하는지 본다. 멈춰 있으면 깨우고, 그래도 안 되면 새 탭으로 바꾼다.
 
@@ -350,12 +411,172 @@ class NaverBrowser:
         return "renewed"
 
     def _new_work_tab(self):
-        """분석용 탭을 새로 만든다: 빈(about:blank) 탭으로 두지 않고, 사용자가 보던 탭이 계속 앞에 있게."""
-        p = self.ctx.new_page()
+        """분석용 탭을 사용자 창이 아닌 '분석용 창'에 만든다(작게 접어 둠).
+
+        사용자 창(안내 탭·댓글 창)에는 분석하느라 지나가는 블로그 탭이 하나도 생기지 않고,
+        창이 저절로 앞으로 튀어나오지도 않는다.
+        """
+        p = None
+        # 두 번째 분석용 탭은 첫 번째와 같은 분석용 창에 연다(창이 여러 개 생기지 않게)
+        other = self._work_page if self._work_page is not None and not self._work_page.is_closed() else (
+            self._ahead_page if self._ahead_page is not None and not self._ahead_page.is_closed() else None)
+        if other is not None and self._tab_responds(other, 1500):
+            p = self._open_from(other, "work")
+        if p is None:
+            p = self._open_window("work")
+        if p is None:  # 창을 따로 못 만드는 브라우저: 예전처럼 탭으로
+            p = self._track(self._plain_new_page(), "work")
         self._lighten(p)
         self._label_work_tab(p)
-        self._restore_front()
+        self._tuck_away(p)
         return p
+
+    def _plain_new_page(self):
+        self._making_own = True
+        try:
+            return self.ctx.new_page()
+        finally:
+            self._making_own = False
+
+    def _track(self, p, role: str):
+        self._own[id(p)] = role
+        try:
+            p.on("close", lambda *_: self._own.pop(id(p), None))
+        except Exception:
+            pass
+        return p
+
+    def _cdp_any(self):
+        for p in [self._home_page, self._front_page, self._work_page, self._ahead_page] + list(self.ctx.pages):
+            try:
+                if p is not None and not p.is_closed():
+                    return self.ctx.new_cdp_session(p)
+            except Exception:
+                continue
+        return None
+
+    def _open_window(self, role: str, background: bool = True):
+        """새 창을 하나 만들어 그 첫 탭을 돌려준다(분석용 창은 바로 작게 접음). 못 만들면 None."""
+        s = self._cdp_any()
+        if s is None:
+            return None
+        params = {"url": "about:blank", "newWindow": True, "background": background}
+        if role == "work":
+            params["windowState"] = _WORK_WINDOW_STATE
+        self._making_own = True
+        try:
+            with self.ctx.expect_page(timeout=10000) as info:
+                try:
+                    s.send("Target.createTarget", params)
+                except Exception:
+                    params.pop("windowState", None)  # 옛 브라우저는 이 값을 모름
+                    s.send("Target.createTarget", params)
+            return self._track(info.value, role)
+        except Exception as e:
+            log.debug("open window failed: %s", e)
+            return None
+        finally:
+            self._making_own = False
+            try:
+                s.detach()
+            except Exception:
+                pass
+
+    def _open_from(self, anchor, role: str):
+        """anchor 탭과 같은 창에 새 탭을 연다. 못 열면 None."""
+        self._making_own = True
+        try:
+            with self.ctx.expect_page(timeout=8000) as info:
+                anchor.evaluate("() => { const o = window.__kkOpen || window.open; o.call(window, 'about:blank', '_blank', 'noopener'); }")
+            return self._track(info.value, role)
+        except Exception as e:
+            log.debug("open tab from anchor failed: %s", e)
+            return None
+        finally:
+            self._making_own = False
+
+    def _tuck_away(self, p):
+        """분석용 창을 작게 접어 둔다(이미 접혀 있거나 접을 수 없으면 그대로)."""
+        if os.environ.get("KKAEBI_HEADLESS") == "1":
+            return
+        s = None
+        try:
+            s = self.ctx.new_cdp_session(p)
+            w = s.send("Browser.getWindowForTarget")
+            if (w.get("bounds") or {}).get("windowState") != _WORK_WINDOW_STATE:
+                s.send("Browser.setWindowBounds", {"windowId": w["windowId"], "bounds": {"windowState": _WORK_WINDOW_STATE}})
+        except Exception as e:
+            log.debug("tuck away failed: %s", e)
+        finally:
+            try:
+                if s is not None:
+                    s.detach()
+            except Exception:
+                pass
+
+    def _new_user_tab(self):
+        """사용자가 볼 탭(댓글 창·로그인 등)을 사용자 창(안내 탭이 있는 창)에 연다. 분석용 창에는 절대 안 열림."""
+        anchors = [self._home_page, self._front_page] + [
+            q for q in self.ctx.pages if self._own.get(id(q)) in ("home", "user")]
+        for a in anchors:
+            try:
+                if a is None or a.is_closed() or self.is_work_tab(a):
+                    continue
+                if not self._tab_responds(a, 1500):
+                    self._wake(a)  # 엣지가 재운 안내 탭이면 깨워서 그 창에 연다
+                    if not self._tab_responds(a, 1500):
+                        continue
+            except Exception:
+                continue
+            p = self._open_from(a, "user")
+            if p is not None:
+                return p
+        p = self._open_window("user", background=False)
+        if p is not None:
+            return p
+        return self._track(self._plain_new_page(), "user")
+
+    def tidy_tabs(self) -> int:
+        """중구난방으로 쌓인 탭을 정리한다(자주 불러도 가벼움).
+
+        닫는 것: 이미 바뀐 옛 분석용 탭, 되살아난 지난 탭, 안내 탭 중복, 분석용 창에 생긴 다른 탭.
+        사용자가 직접 연 탭(댓글 창에서 누른 링크 등)은 건드리지 않는다.
+        """
+        if not self.alive:
+            return 0
+        now = time.time()
+        if now - self._last_tidy < 2.0:
+            return 0
+        self._last_tidy = now
+        keep = {id(q) for q in (self._home_page, self._work_page, self._ahead_page) if q is not None}
+        n = 0
+        for q in list(self.ctx.pages):
+            if id(q) in keep:
+                continue
+            role = self._own.get(id(q))
+            close = False
+            if role in ("work", "home"):
+                close = True  # 이미 새로 바꾼 옛 분석용 탭 / 옛 안내 탭
+            elif role is None:
+                url = q.url or ""
+                try:
+                    op = q.opener()
+                except Exception:
+                    op = None
+                if op is not None and self.is_work_tab(op):
+                    close = True  # 분석용 탭이 띄운 새 창
+                elif "/pages/home.html" in url.replace("\\", "/") or "/pages/work.html" in url.replace("\\", "/"):
+                    close = True  # 깨비 안내 탭 중복(지난번 창에서 되살아난 것)
+                elif op is None and now - self._started_at < 30:
+                    close = True  # 브라우저를 켜자마자 되살아난 지난 탭
+            if close:
+                try:
+                    q.close(run_before_unload=False)
+                    n += 1
+                except Exception:
+                    pass
+        self.tabs_tidied += n
+        return n
 
     @staticmethod
     def _local_page(name: str, content: str) -> str:
@@ -432,7 +653,7 @@ async ([u, ms]) => {
             time.sleep(gap)
         self._last_api = time.time()
         try:
-            return page.evaluate(self._API_FETCH_JS, [url, timeout_ms])
+            return self.ev(page, self._API_FETCH_JS, [url, timeout_ms])
         except Exception as e:
             if "closed" in str(e).lower() and page.is_closed() and not self.alive:
                 raise
@@ -474,7 +695,7 @@ async ([urls, ms, conc]) => {
             return None
         self._last_api = time.time()
         try:
-            return page.evaluate(self._API_FETCH_MANY_JS, [urls_, timeout_ms, conc])
+            return self.ev(page, self._API_FETCH_MANY_JS, [urls_, timeout_ms, conc], default_ms=timeout_ms + 3000)
         except Exception as e:
             if "closed" in str(e).lower() and page.is_closed() and not self.alive:
                 raise
@@ -496,6 +717,31 @@ async ([urls, ms, conc]) => {
 
     def is_work_tab(self, p) -> bool:
         return p is not None and (p is self._work_page or p is self._ahead_page)
+
+    def ev(self, page, js: str, arg=None, default_ms: int = 10000):
+        """page.evaluate 와 같지만, 분석 중인 분석용 탭에서는 남은 시간(20초 제한) 안에 꼭 돌아온다.
+
+        무거운 블로그 화면이 브라우저를 붙잡고 있어도 여기서 끝없이 기다리지 않는다
+        (시간이 넘으면 Playwright TimeoutError → 엔진이 그 이웃을 이유와 함께 건너뜀).
+        js 는 함수 모양 문자열이어야 한다(예: "(a) => ...").
+        """
+        if not self.is_work_tab(page) or self.deadline_fn is None:
+            return page.evaluate(js, arg)
+        try:
+            left = self.deadline_fn()
+        except Exception:
+            left = None
+        if left is None:
+            return page.evaluate(js, arg)
+        h = page.wait_for_function("async (__kk) => ({v: await (" + js + ")(__kk)})", arg=arg,
+                                   timeout=self.wait_ms(page, default_ms), polling=100)
+        try:
+            return (h.json_value() or {}).get("v")
+        finally:
+            try:
+                h.dispose()
+            except Exception:
+                pass
 
     def wait_ms(self, page, default_ms: int) -> int:
         """분석용 탭에서 기다릴 최대 시간: 이웃 한 명 분석 제한(20초)에 남은 시간을 넘지 않게."""
@@ -551,6 +797,8 @@ async ([urls, ms, conc]) => {
     def _on_new_page(self, p):
         """분석용 탭(사용자가 안 보는 탭)에서 열린 새 창은 사용자에게 빈 창으로 보이기만 하므로 닫을 목록에 넣는다.
         (사용자가 댓글 창 등에서 직접 연 새 창은 건드리지 않음)"""
+        if self._making_own:
+            return
         try:
             op = p.opener()
         except Exception:
@@ -571,7 +819,6 @@ async ([urls, ms, conc]) => {
                 pass
         if n:
             self.popups_closed += n
-            self._restore_front()
         return n
 
     def _respect_gap(self):
@@ -585,6 +832,8 @@ async ([urls, ms, conc]) => {
             if self.wait_hook:
                 try:
                     self.wait_hook()  # 기다리는 동안에도 사용자가 등록했는지 계속 살핀다
+                except STEP_STOPS:
+                    raise  # 20초 제한·사용자 건너뛰기는 삼키지 않고 바로 끊는다
                 except Exception as e:
                     if "closed" in str(e).lower():
                         raise
@@ -617,7 +866,7 @@ async ([urls, ms, conc]) => {
 
     def check_block_text(self, page):
         try:
-            text = page.evaluate("() => document.body ? document.body.innerText.slice(0, 4000) : ''")
+            text = self.ev(page, "() => document.body ? document.body.innerText.slice(0, 4000) : ''")
         except Exception:
             return
         for t in self.sel["block_texts"]:
@@ -638,7 +887,7 @@ async ([urls, ms, conc]) => {
         # 로그인은 사진(보안 문자 등)이 다 보이는 일반 탭에서 한다
         if not self.alive:
             self.start()
-        p = self.ctx.new_page()
+        p = self._new_user_tab()
         p.goto(urls.LOGIN_URL, wait_until="domcontentloaded")
         self.front(p)
 
@@ -652,7 +901,8 @@ async ([urls, ms, conc]) => {
             return None
         p = self._home_page
         if p is None or p.is_closed():
-            p = self.ctx.new_page()
+            p = self._new_user_tab()
+            self._own[id(p)] = "home"
             self._home_page = p
         content = _HOME_HTML.replace("{msg}", html.escape(msg or _HOME_DEFAULT_MSG))
         try:
@@ -684,7 +934,7 @@ async ([urls, ms, conc]) => {
             bid = urls.blog_id_from_href(self.page.url)
             if bid:
                 return bid
-        except BlockedByNaver:
+        except (BlockedByNaver, *STEP_STOPS):
             raise
         except Exception:
             pass
@@ -694,7 +944,7 @@ async ([urls, ms, conc]) => {
         """사용자가 직접 보고 작업할 수 있도록 새 탭으로 연다(자동 입력/클릭 없음)."""
         if not self.alive:
             self.start()
-        p = self.ctx.new_page()
+        p = self._new_user_tab()
         p.goto(url, wait_until="domcontentloaded")
         self.front(p)
         return p
@@ -732,13 +982,17 @@ async ([urls, ms, conc]) => {
         except Exception:
             pass
 
-    def _new_comment_tab(self, url: str):
-        """새 댓글 창 탭: 뒤에서 네이버 화면이 뜰 때까지 다 불러온 다음에 쓴다(빈 탭이 앞에 보이지 않게).
+    def _new_comment_tab(self, url: str, show: bool = False):
+        """새 댓글 창 탭.
 
+        show=True ([승인하고 등록하러 가기]): 네이버가 답하기 시작하자마자(화면을 다 받기 전에) 바로 앞에 보여 준다
+          → 다 뜰 때까지 멍하니 기다리지 않고, 글이 그려지는 게 바로 보인다.
+        show=False (뒤에서 미리 열기): 다 불러온 다음에 쓴다(빈 탭이 앞에 보이지 않게).
         끝내 못 열면 빈 탭을 남기지 않고 닫은 뒤 오류를 낸다.
         """
-        p = self.ctx.new_page()
-        self._restore_front()  # 새 탭은 빈 화면으로 앞에 튀어나오므로, 보던 탭을 다시 앞으로
+        p = self._new_user_tab()
+        if not show:
+            self._restore_front()  # 새 탭은 빈 화면으로 앞에 튀어나오므로, 보던 탭을 다시 앞으로
         self._light_comment_tab(p)
         try:
             p.add_init_script(WATCH_JS)
@@ -748,7 +1002,13 @@ async ([urls, ms, conc]) => {
         last = None
         for t in (20000, 25000):
             try:
-                p.goto(url, wait_until="domcontentloaded", timeout=t)
+                if show:
+                    p.goto(url, wait_until="commit", timeout=t)
+                    self.front(p)
+                    self.raise_window(p)
+                    p.wait_for_load_state("domcontentloaded", timeout=t)
+                else:
+                    p.goto(url, wait_until="domcontentloaded", timeout=t)
                 return p
             except Exception as e:
                 if "closed" in str(e).lower() and p.is_closed():
@@ -791,10 +1051,10 @@ async ([urls, ms, conc]) => {
             self.start()
         if page is not None and not page.is_closed():
             p = page
+            self.front(p)
+            self.raise_window(p)
         else:
-            p = self._new_comment_tab(url)
-        self.front(p)
-        self.raise_window(p)
+            p = self._new_comment_tab(url, show=True)  # 열리는 즉시 앞에 보여 줌
         return p
 
     def raise_window(self, p):
@@ -810,11 +1070,19 @@ async ([urls, ms, conc]) => {
             s = self.ctx.new_cdp_session(p)
             wid = s.send("Browser.getWindowForTarget")["windowId"]
             state = (s.send("Browser.getWindowBounds", {"windowId": wid}).get("bounds") or {}).get("windowState")
-            back = state if state in ("normal", "maximized", "fullscreen") else "maximized"
-            # 최소화했다가 되살리면 운영체제가 그 창을 맨 앞으로 올려 준다
-            s.send("Browser.setWindowBounds", {"windowId": wid, "bounds": {"windowState": "minimized"}})
-            s.send("Browser.setWindowBounds", {"windowId": wid, "bounds": {"windowState": back}})
+            if state == "minimized":
+                s.send("Browser.setWindowBounds", {"windowId": wid, "bounds": {"windowState": "maximized"}})
             p.bring_to_front()
+            try:
+                focused = bool(p.evaluate("() => document.hasFocus()"))
+            except Exception:
+                focused = True
+            if not focused:
+                # 그래도 깨비 프로그램 창 뒤에 숨어 있으면: 최소화했다가 되살려서 맨 앞으로(이때만 한 번 깜빡임)
+                back = state if state in ("normal", "maximized", "fullscreen") else "maximized"
+                s.send("Browser.setWindowBounds", {"windowId": wid, "bounds": {"windowState": "minimized"}})
+                s.send("Browser.setWindowBounds", {"windowId": wid, "bounds": {"windowState": back}})
+                p.bring_to_front()
         except Exception as e:
             log.debug("raise window failed: %s", e)
         finally:

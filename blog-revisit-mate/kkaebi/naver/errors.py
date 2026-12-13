@@ -32,3 +32,11 @@ def is_closed_error(e: BaseException) -> bool:
 
 class StepTooSlow(Exception):
     """이웃 한 명을 분석하는 데 너무 오래 걸림(네이버가 답이 없음) → 이 이웃은 넘어가고 다음으로."""
+
+
+class UserSkipped(SkipVisit):
+    """사용자가 분석 도중 [건너뛰기]를 누름 → 지금 이웃 분석을 바로 끊는다."""
+
+
+# 이웃 한 명 분석을 끊는 신호들: 중간 단계에서 다른 오류처럼 삼키면 안 된다
+STEP_STOPS = (StepTooSlow, UserSkipped)
