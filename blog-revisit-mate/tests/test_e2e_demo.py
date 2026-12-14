@@ -373,7 +373,8 @@ def _like_guide_check(eng, page, v):
     d["last"] = 0
     eng._poll_done_tab()
     assert d["like"] == "guide"
-    assert f"/{v.blog_id}/{v.target_log_no}" in page.url
+    # 등록이 끝나면 댓글 창을 닫고 같은 탭이 그 글 화면으로 바뀐다(이동은 기다리지 않고 시작만 함)
+    page.wait_for_url(lambda u: f"/{v.blog_id}/{v.target_log_no}" in u, timeout=5000)
     btn = page.locator(".u_likeit_button._face")
     end = time.time() + 6
     while time.time() < end:  # 글 화면이 뜨면 테두리. 몇 번 지켜봐도 프로그램이 대신 누르지 않음
@@ -1212,3 +1213,36 @@ def test_analysis_reads_only_the_post_body_not_neighbor_comments(env, monkeypatc
     got = db.get_visit(v.id)
     assert got.status in ("generating", "review") and got.target_body, (got.status, got.error_reason)
     eng.stop(silent=True)
+
+
+def test_work_tab_navigation_is_cut_right_away_when_user_skips(env):
+    """분석용 탭 화면 이동이 느려도(네이버가 늦게 답함) 건너뛰기를 누르면 0.3초 안팎에 끊긴다."""
+    from playwright.sync_api import TimeoutError as PWTimeout
+
+    eng, db, store = env
+    b = eng._ensure_browser()
+    page = b.page
+    held = []
+    page.route("**/demo_slow/**", lambda route: held.append(route))  # 네이버가 답을 안 주는 셈(응답 보류)
+    calls = []
+    t0 = time.time()
+    b.deadline_fn = lambda: 0.0 if time.time() - t0 > 0.6 else 9.0  # 0.6초 뒤 건너뛰기를 누른 셈
+    old_hook, b.wait_hook = b.wait_hook, lambda: calls.append(1)
+    try:
+        try:
+            b._goto_sliced(page, "https://m.blog.naver.com/demo_slow/1", "domcontentloaded", 9000)
+            raise AssertionError("끊기지 않음")
+        except PWTimeout:
+            pass
+        assert time.time() - t0 < 2.0, time.time() - t0
+        assert calls  # 기다리는 틈에 사용자 작업(승인·다음 블로그)을 처리함
+    finally:
+        b.deadline_fn = None
+        b.wait_hook = old_hook
+        b.stop_tab_loading(page)
+        for r in held:
+            try:
+                r.abort()
+            except Exception:
+                pass
+        page.unroute("**/demo_slow/**")

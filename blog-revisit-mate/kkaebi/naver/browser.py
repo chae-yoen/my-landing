@@ -339,14 +339,20 @@ class NaverBrowser:
         return self._ahead_page
 
     def _tab_responds(self, p, ms: int = 3000) -> bool:
-        """탭이 살아서 대답하는지(엣지가 재운 탭·멈춘 탭은 대답이 없음). 시간 제한이 있어 여기서 멈추지 않는다."""
-        try:
-            p.wait_for_function("() => true", timeout=ms)
-            return True
-        except Exception as e:
-            if "closed" in str(e).lower():
-                raise
-            return False
+        """탭이 살아서 대답하는지(엣지가 재운 탭·멈춘 탭은 대답이 없음). 시간 제한이 있어 여기서 멈추지 않는다.
+        0.3초씩 끊어 보다가 건너뛰기·댓글 창 우선이면 '괜찮음'으로 치고 바로 돌아간다(여기서 몇 초씩 붙잡지 않게)."""
+        end = time.time() + ms / 1000
+        while True:
+            try:
+                p.wait_for_function("() => true", timeout=max(50, int(min(300, (end - time.time()) * 1000))))
+                return True
+            except Exception as e:
+                if "closed" in str(e).lower():
+                    raise
+                if time.time() >= end:
+                    return False
+                if self.is_work_tab(p) and self._ev_stop():
+                    return True
 
     def _wake(self, p):
         """엣지 '잠자는 탭' 등으로 얼어 있는 탭을 깨운다."""
@@ -377,7 +383,7 @@ class NaverBrowser:
         self.work_tab_renewals += 1
 
     def settle_work_tabs(self):
-        """한 이웃이 13초를 넘겼을 때: 대답하는 분석용 탭은 하던 걸 멈추고 그대로 다시 쓰고(창이 새로 안 생김),
+        """한 이웃이 10초를 넘겼을 때: 대답하는 분석용 탭은 하던 걸 멈추고 그대로 다시 쓰고(창이 새로 안 생김),
         멈춘 탭만 닫아서 다음에 새로 연다."""
         # 먼저 두 탭 모두 기다리지 않고 바로 비운다(무거운 화면이 하던 일을 멈추게) → 그다음 대답하는지 짧게 본다
         self.stop_tab_loading(self._work_page, self._ahead_page)
@@ -760,8 +766,8 @@ async ([urls, ms, conc]) => {
         if self._api_tab() is not None:
             return True
         try:
-            self.page.goto(urls.post_list_api_url(blog_id), wait_until="domcontentloaded",
-                           timeout=self.wait_ms(self.page, 15000))
+            self._goto_sliced(self.page, urls.post_list_api_url(blog_id), "domcontentloaded",
+                              self.wait_ms(self.page, 15000))
         except Exception as e:
             if "closed" in str(e).lower() and not self.alive:
                 raise
@@ -772,7 +778,7 @@ async ([urls, ms, conc]) => {
         return p is not None and (p is self._work_page or p is self._ahead_page)
 
     def ev(self, page, js: str, arg=None, default_ms: int = 10000):
-        """page.evaluate 와 같지만, 분석 중인 분석용 탭에서는 남은 시간(13초 제한) 안에 꼭 돌아온다.
+        """page.evaluate 와 같지만, 분석 중인 분석용 탭에서는 남은 시간(10초 제한) 안에 꼭 돌아온다.
 
         무거운 블로그 화면이 브라우저를 붙잡고 있어도 여기서 끝없이 기다리지 않는다
         (시간이 넘으면 Playwright TimeoutError → 엔진이 그 이웃을 이유와 함께 건너뜀).
@@ -839,6 +845,7 @@ async ([urls, ms, conc]) => {
                 except PWTimeout:
                     if time.time() >= end or self._ev_stop():
                         raise
+                    self._run_hook()
                     continue
                 try:
                     return h.json_value() or {}
@@ -871,7 +878,7 @@ async ([urls, ms, conc]) => {
 
         - 사용자가 [승인하고 등록하러 가기]를 눌러 댓글 창을 기다리는 중이면: 분석이든 뒤에서 하는 등록 확인이든
           0.3초 안에 끊고 양보한다(그 일은 나중에 다시 함)
-        - 이웃 분석 중이면 13초 제한에 남은 시간을 넘지 않게
+        - 이웃 분석 중이면 10초 제한에 남은 시간을 넘지 않게
         """
         if not self.is_work_tab(page):
             return default_ms
@@ -896,7 +903,7 @@ async ([urls, ms, conc]) => {
         "*://*phinf.pstatic.net/*", "*://postfiles.pstatic.net/*", "*://blogfiles.pstatic.net/*",
         "*://blogthumb.pstatic.net/*",
         # 광고·통계·외부 영상/위젯: 글자와 댓글을 읽는 데는 필요 없는데, 무거운 글에선 이것들이 화면이
-        # 다 뜨는 걸 몇 초씩 붙잡는다(분석이 13초를 넘던 주된 원인). 분석용 탭에서만 막고, 사용자가 보는
+        # 다 뜨는 걸 몇 초씩 붙잡는다(분석이 10초를 넘던 주된 원인). 분석용 탭에서만 막고, 사용자가 보는
         # 댓글 창·원본 글은 그대로 다 보여 준다. (이 주소들이 막힌 환경에서도 댓글·본문 읽기는 똑같이 됨을 확인)
         "*://*.veta.naver.com/*", "*://ssl.pstatic.net/tveta/*", "*://ssl.pstatic.net/adimg3.search/*",
         "*://ntm.pstatic.net/*", "*NtmBaLog*", "*://lcs.naver.com/*", "*://nelo2-col.navercorp.com/*",
@@ -981,7 +988,7 @@ async ([urls, ms, conc]) => {
                 try:
                     self.wait_hook()  # 기다리는 동안에도 사용자가 등록했는지 계속 살핀다
                 except STEP_STOPS:
-                    raise  # 13초 제한·사용자 건너뛰기는 삼키지 않고 바로 끊는다
+                    raise  # 10초 제한·사용자 건너뛰기는 삼키지 않고 바로 끊는다
                 except Exception as e:
                     if "closed" in str(e).lower():
                         raise
@@ -994,7 +1001,10 @@ async ([urls, ms, conc]) => {
         self._respect_gap()
         kw = {"referer": referer} if referer else {}
         # 분석용 탭은 네이버 화면이 보통 2~3초면 뜬다: 15초 넘게 안 뜨면 멈춘 걸로 보고 빨리 포기(→ 탭을 새로 바꿔 다시 시도)
-        resp = page.goto(url, wait_until=wait, timeout=self.wait_ms(page, 15000) if self.is_work_tab(page) else 30000, **kw)
+        if self.is_work_tab(page):
+            resp = self._goto_sliced(page, url, wait, self.wait_ms(page, 15000), **kw)
+        else:
+            resp = page.goto(url, wait_until=wait, timeout=30000, **kw)
         status = resp.status if resp else 0
         if status == 429:
             raise BlockedByNaver("네이버가 요청이 너무 많다고 응답했어요(429). 한참 쉬었다가 다시 시도해 주세요.")
@@ -1005,6 +1015,70 @@ async ([urls, ms, conc]) => {
             except Exception:
                 pass
         return resp
+
+    _NAV_MARK = "() => { window.__kkold = 1; return true; }"
+    _NAV_DONE = {
+        "commit": "() => !window.__kkold",
+        "domcontentloaded": "() => !window.__kkold && document.readyState !== 'loading'",
+        "load": "() => !window.__kkold && document.readyState === 'complete'",
+    }
+
+    def _run_hook(self):
+        """나눠 기다리는 틈에 엔진의 사용자 작업([승인하고 등록하러 가기]·[▶ 다음 블로그로]·공감 안내 등)을 먼저 처리."""
+        if not self.wait_hook:
+            return
+        try:
+            self.wait_hook()
+        except STEP_STOPS:
+            raise  # 10초 제한·사용자 건너뛰기는 삼키지 않고 바로 끊는다
+        except Exception as e:
+            if "closed" in str(e).lower():
+                raise
+
+    def _goto_sliced(self, page, url: str, wait: str, total_ms: int, **kw):
+        """분석용 탭 화면 이동을 0.3초씩 끊어서 기다린다.
+
+        한 번에 기다리면(page.goto) 네이버가 느릴 때 그 화면이 뜰 때까지 10초 넘게 프로그램이 붙잡혀서
+        그사이 [건너뛰기]·[승인하고 등록하러 가기]를 눌러도 아무 반응이 없었다(실제로 10.5초 걸림을 확인).
+        이제는 이동만 시작해 두고 0.3초마다 '끊어야 하는지'를 보며 기다린다 → 누르면 0.3초 안에 끊김.
+        반환: 바로 뜬 경우 응답, 나눠 기다린 경우 None.
+        """
+        from playwright.sync_api import TimeoutError as PWTimeout
+
+        end = time.time() + total_ms / 1000
+        try:
+            # 지금 화면에 표시를 해 둔다: 표시가 사라지면 새 화면으로 바뀐 것(주소가 바뀌어도 알아챔)
+            page.wait_for_function(self._NAV_MARK, timeout=800)
+        except Exception as e:
+            if "closed" in str(e).lower():
+                raise
+            # 지금 화면이 대답이 없음(멈춘 탭 등): 예전처럼 한 번에 기다린다
+            return page.goto(url, wait_until=wait, timeout=total_ms, **kw)
+        if self._ev_stop():
+            raise PWTimeout("goto: 건너뛰기/시간 초과/댓글 창 우선")
+        try:
+            resp = page.goto(url, wait_until=wait, timeout=max(50, min(300, total_ms)), **kw)
+            return resp
+        except PWTimeout:
+            pass  # 이동은 계속 진행 중. 아래에서 나눠 기다림
+        done = self._NAV_DONE.get(wait, self._NAV_DONE["domcontentloaded"])
+        while True:
+            self.last_beat = time.time()
+            self._run_hook()
+            if self._ev_stop():
+                raise PWTimeout("goto: 건너뛰기/시간 초과/댓글 창 우선")
+            ms = int(min(300, (end - time.time()) * 1000))
+            if ms <= 0:
+                raise PWTimeout(f"goto: {total_ms}ms 안에 화면이 뜨지 않음")
+            try:
+                page.wait_for_function(done, timeout=max(50, ms), polling=50)
+                return None
+            except PWTimeout:
+                continue
+            except Exception as e:
+                if "closed" in str(e).lower():
+                    raise
+                page.wait_for_timeout(50)  # 화면이 바뀌는 순간(실행 환경이 사라짐) → 다시 확인
 
     def check_block_url(self, page):
         u = (page.url or "").lower()

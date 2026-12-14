@@ -94,7 +94,7 @@ class Engine(QThread):
         self._processed = 0
         self._consecutive_errors = 0
         self._ai_errors = 0
-        self._slow_streak = 0  # 제한 시간(13초) 넘어 건너뛴 이웃이 연달아 몇 명인지
+        self._slow_streak = 0  # 제한 시간(10초) 넘어 건너뛴 이웃이 연달아 몇 명인지
         self._cur_vid: int | None = None  # 지금 분석 중인 이웃
         self._in_user_job = False
         self._skip_req: int | None = None  # 사용자가 분석 도중 [건너뛰기]를 누른 이웃(화면 쪽에서 넣음)
@@ -121,7 +121,7 @@ class Engine(QThread):
         self._cur_page = None  # 지금 이웃을 읽고 있는 분석용 탭(건너뛰면 바로 비우려고)
         self._hurry_until = 0.0  # 직접 건너뛴 직후 몇 초는 뒤에서 하는 확인을 미루고 다음 이웃부터
         self._stage_comments = None  # 지금 분석하는 글의 댓글 수(알 때만, 느린 이유 설명용)
-        self._stage = ""  # 지금 하고 있는 분석 단계(13초 안에 안 끝나면 어디서 막혔는지 알려 주려고)
+        self._stage = ""  # 지금 하고 있는 분석 단계(10초 안에 안 끝나면 어디서 막혔는지 알려 주려고)
         self._gen_inflight: set[int] = set()  # 지금 AI 가 만들고 있는 이웃
         self.refreshed_at = 0.0
         # 분석 속도: 다음 이웃들 글 목록 미리 받기 + 다음 이웃 댓글 창을 두 번째 작업 탭에 미리 띄우기
@@ -467,7 +467,7 @@ class Engine(QThread):
         b.open_for_user(url)
 
     # ---------------- 사용자 작업 우선 처리 ----------------
-    _STEP_LIMIT = 13.0  # 이웃 한 명 분석 최대 시간(초). 넘으면 그 이웃은 이유와 함께 건너뛰고 다음으로
+    _STEP_LIMIT = 10.0  # 이웃 한 명 분석 최대 시간(초: 본문을 읽어 AI 에 넘기기까지). 넘으면 그 이웃은 이유와 함께 건너뛰고 다음으로
     _USER_JOBS = ("draft", "open", "verify", "check_login", "preload", "phone_watch", "phone_verify", "close_draft",
                   "done_note")
     _LIGHT_JOBS = ("draft", "open", "preload", "close_draft", "done_note")
@@ -1060,7 +1060,7 @@ class Engine(QThread):
     def _listen_next_click(self, page):
         """[▶ 다음 블로그로] 클릭을 화면 안에서 보내는 신호로 바로 알아챈다.
 
-        전엔 0.5초마다 화면에 물어봐서, 분석 중이면 그 한 단계(최대 13초)가 끝날 때까지 못 알아챘고,
+        전엔 0.5초마다 화면에 물어봐서, 분석 중이면 그 한 단계(최대 10초)가 끝날 때까지 못 알아챘고,
         누른 순간 화면이 공감 안내로 넘어가면 클릭이 아예 사라져 다음 블로그가 안 뜨기도 했다.
         """
         if getattr(page, "_kkaebi_next_listen", False):
@@ -1095,14 +1095,23 @@ class Engine(QThread):
             if time.time() < d["like_at"] or d["asked"]:
                 return
             d["like"] = "guide"
-            try:
-                # 다 뜨기를 기다리지 않음(그동안 [▶ 다음 블로그로]·승인이 막히지 않게). 배너·테두리는 다음 확인 때 그림
-                page.goto(d["post_url"], wait_until="commit", timeout=10000)
-                return
-            except Exception as e:
-                if _is_closed_error(e):
-                    raise
-                log.info("like guide nav failed: %s", e)
+            # 댓글 등록이 끝났으니 댓글 창을 닫고(같은 탭을 그 글 화면으로) [공감] 버튼을 보여 준다.
+            # 이동은 시작만 하고 기다리지 않는다(네이버가 느려도 여기서 몇 초씩 붙잡혀 승인·다음 블로그가 막히지 않게).
+            # 배너·테두리는 글 화면이 뜨면 다음 확인(0.5초 뒤) 때 그린다.
+            ok = _ev_quick(page, "(u) => { location.replace(u); return 1; }", d["post_url"], ms=700)
+            if not ok:
+                try:
+                    s = page.context.new_cdp_session(page)
+                    try:
+                        s.send("Page.navigate", {"url": d["post_url"]})
+                    finally:
+                        s.detach()
+                except Exception as e:
+                    if _is_closed_error(e):
+                        raise
+                    log.info("like guide nav failed: %s", e)
+            d["nav_at"] = time.time()
+            return
         if d["like"] in ("guide", "on"):
             if not _ev_quick(page, "() => !!document.body"):
                 return  # 글 화면이 아직 그려지는 중 → 다음 확인 때
@@ -1865,7 +1874,7 @@ class Engine(QThread):
         return why
 
     def _slow_skip(self, v, step_t0: float):
-        """이웃 한 명 분석이 13초 안에 안 끝나면: 어느 단계에서 막혔는지 적고 건너뛴다(다시 시도 안 함).
+        """이웃 한 명 분석이 10초 안에 안 끝나면: 어느 단계에서 막혔는지 적고 건너뛴다(다시 시도 안 함).
 
         멈췄을 수 있는 분석용 탭은 새로 바꿔서 다음 이웃은 깨끗한 탭으로 시작한다.
         """
