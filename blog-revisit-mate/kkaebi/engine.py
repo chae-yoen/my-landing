@@ -563,8 +563,6 @@ class Engine(QThread):
             b.stop_work_loading()
         self._stop_watch()
         self._bg.pop(visit_id, None)
-        # 댓글 창은 한 번에 하나만: 앞 이웃 탭은 닫는다(등록했는지는 뒤에서 계속 확인)
-        self._close_other_comment_tabs(visit_id)
         pre = None
         old = self._draft_pages.get(visit_id)
         if old is not None and not old.is_closed():
@@ -592,6 +590,9 @@ class Engine(QThread):
             self.sig.draft_opened.emit(visit_id, False)
             self._show_home_if_free()
             return
+        # 댓글 창은 한 번에 하나만: 새 댓글 창을 띄운 '다음에' 앞 이웃 탭을 닫는다(등록했는지는 뒤에서 계속 확인)
+        # (전엔 먼저 닫아서, 새 탭이 뜰 때까지 엉뚱한 화면·빈 창이 잠깐 보였음)
+        self._close_other_comment_tabs(visit_id)
         b.watch_tab(page)  # 탭 안에서도 [등록] 순간을 기록해 두게
 
         if pre is not None and pre is old:

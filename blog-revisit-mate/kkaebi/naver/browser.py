@@ -35,6 +35,10 @@ _WORK_TAB_HTML = """<!doctype html><html lang="ko"><head><meta charset="utf-8"><
 <style>body{font-family:sans-serif;margin:0;display:flex;align-items:center;justify-content:center;height:90vh;color:#555;background:#f7faf8}
 div{text-align:center;line-height:1.7}b{color:#03C75A;font-size:20px}</style></head>
 <body><div><b>🔎 깨비 분석용 창</b><br>프로그램이 이웃 글을 읽을 때 쓰는 창이에요. 작게 접어 둔 채로 두면 돼요.<br>신경 쓰지 않아도 돼요. (닫으면 필요할 때 다시 열려요)</div></body></html>"""
+_OPENING_HTML = """<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>⏳ 블로그 여는 중…</title>
+<style>body{font-family:sans-serif;margin:0;display:flex;align-items:center;justify-content:center;height:90vh;color:#444;background:#f7faf8}
+div{text-align:center;line-height:1.8}b{color:#03C75A;font-size:22px}</style></head>
+<body><div><b>⏳ 깨비가 블로그를 여는 중이에요…</b><br>곧 댓글 창이 뜨고 댓글이 써져요. 잠깐만 기다려 주세요!</div></body></html>"""
 _HOME_DEFAULT_MSG = ("깨비 프로그램에서 '검토 대기' 이웃을 고르고 [승인하고 등록하러 가기]를 누르면 "
                      "여기에 그 이웃 글의 댓글 창이 열리고 댓글이 써져요.")
 _HOME_HTML = """<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>깨비 답방 메이트</title>
@@ -175,6 +179,7 @@ class NaverBrowser:
         self.deadline_fn = None  # 엔진이 넣어 줌: 이웃 한 명 분석에 남은 시간(초) 또는 None
         self.urgent_fn = None  # 엔진이 넣어 줌: 사용자가 댓글 창을 기다리는 중이면 True(분석 쪽 기다림을 짧게)
         self.cut_short = False  # 위 이유로 분석 쪽 기다림을 짧게 끊은 적이 있음
+        self._blank_seen: dict = {}  # 주인 없는 빈 탭을 처음 본 시각(오래 비어 있으면 닫음)
         self.last_beat = 0.0  # 분석 쪽이 브라우저를 기다리며 마지막으로 '살아 있음'을 알린 시각
         self._ahead_page = None
         self.work_tab_renewals = 0  # 멈춘 분석용 탭을 새로 바꾼 횟수
@@ -515,12 +520,18 @@ class NaverBrowser:
     def _open_from(self, anchor, role: str):
         """anchor 탭과 같은 창에 새 탭을 연다. 못 열면 None."""
         self._making_own = True
+        before = {id(q) for q in self.ctx.pages}
         try:
-            with self.ctx.expect_page(timeout=8000) as info:
+            with self.ctx.expect_page(timeout=3000) as info:
                 anchor.evaluate("() => { const o = window.__kkOpen || window.open; o.call(window, 'about:blank', '_blank', 'noopener'); }")
             return self._track(info.value, role)
         except Exception as e:
             log.debug("open tab from anchor failed: %s", e)
+            # 탭은 열렸는데 늦게 알려진 경우: 또 하나 만들지 않고 그 탭을 쓴다(빈 탭이 남지 않게)
+            late = [q for q in self.ctx.pages if id(q) not in before and id(q) not in self._own
+                    and (q.url or "about:blank") == "about:blank"]
+            if late:
+                return self._track(late[-1], role)
             return None
         finally:
             self._making_own = False
@@ -592,6 +603,12 @@ class NaverBrowser:
             close = False
             if role in ("work", "home"):
                 close = True  # 이미 새로 바꾼 옛 분석용 탭 / 옛 안내 탭
+            elif role is None and (q.url or "about:blank") == "about:blank":
+                # 깨비가 만들다 만 빈 탭(늦게 열린 탭 등): 5초 넘게 비어 있으면 닫는다(사람이 연 새 탭은 about:blank 가 아님)
+                first = self._blank_seen.setdefault(id(q), now)
+                close = now - first > 5
+                if not close:
+                    continue
             elif role is None:
                 url = q.url or ""
                 try:
@@ -1143,16 +1160,26 @@ async ([urls, ms, conc]) => {
         except Exception:
             pass
         last = None
+        if show:
+            # 빈 탭(하얀 화면) 대신 '여는 중' 안내를 바로 앞에 띄우고 창도 맨 앞으로 꺼낸 뒤 네이버를 연다
+            # (전엔 네이버가 답할 때까지 빈 창이 보이거나, 창이 뒤에 숨어 안 열린 것처럼 보였음)
+            try:
+                p.goto(self._local_page("opening.html", _OPENING_HTML), wait_until="commit", timeout=3000)
+            except Exception as e:
+                if "closed" in str(e).lower() and p.is_closed():
+                    raise
+            self.front(p)
+            self.raise_window(p)
         for t in (20000, 25000):
             try:
                 if show:
-                    # 네이버가 답하기 시작하면 바로 보여 주고 돌아온다. 화면이 다 뜨기를 따로 기다리지 않고
+                    # 네이버가 답하기 시작하면 바로 돌아온다. 화면이 다 뜨기를 따로 기다리지 않고
                     # 입력칸이 보이는 즉시 써 넣는다(_fill_comment 가 0.12초마다 살펴봄)
                     p.goto(url, wait_until="commit", timeout=t)
                     self.front(p)
-                    self.raise_window(p)
                 else:
-                    p.goto(url, wait_until="domcontentloaded", timeout=t)
+                    # 뒤에서 미리 여는 탭: 다 뜨기를 기다리지 않는다(그동안 다른 일·[다음 블로그로]가 막히지 않게)
+                    p.goto(url, wait_until="commit", timeout=t)
                 return p
             except Exception as e:
                 if "closed" in str(e).lower() and p.is_closed():
@@ -1198,6 +1225,19 @@ async ([urls, ms, conc]) => {
         try:
             if p is None or p.is_closed():
                 return None
+            want = (parse_qs(urlparse(url).query).get("logNo") or [""])[0]
+            cur = p.url or ""
+            if bool(want) and want in cur and ("CommentList" in cur or "modal=comment" in cur or "PostView" in cur):
+                # 미리 열어 둔 그 글 댓글 창(아직 그리는 중이어도 됨) → 바로 앞에 보여 주고 이어서 써 넣는다
+                if not self._tab_responds(p, 600):
+                    self._wake(p)
+                if self._tab_responds(p, 900):
+                    st = p.evaluate("(sel) => ({rs: document.readyState, has: !!document.querySelector(sel)})",
+                                    ", ".join(self.sel["comment_input"]))
+                    if not (st and st.get("rs") == "complete" and not st.get("has")):
+                        return p
+                    p.goto(url, wait_until="commit", timeout=15000)  # 다 떴는데 입력칸 없음(오류 화면 등)
+                    return p
             if not self._tab_responds(p, 1200):
                 self._wake(p)
                 if not self._tab_responds(p, 1200):

@@ -1154,3 +1154,35 @@ def test_refresh_restarts_program_and_resumes_the_run():
     assert prog and "--restarted" in args and "--resume=7" in args and "--autostart" in args
     prog, args = restart_command(None, False)
     assert "--restarted" in args and not any(a.startswith("--resume") for a in args) and "--autostart" not in args
+
+
+def test_orphan_blank_tabs_are_closed_and_comment_tab_shows_opening_page_first(env, monkeypatch):
+    """다음 블로그를 열 때 빈 창이 남거나 하얗게 보이지 않게:
+    주인 없는 빈 탭은 잠깐 뒤 닫고, 새 댓글 창은 '여는 중' 안내부터 띄운 뒤 네이버를 연다."""
+    eng, db, store = env
+    b = eng._ensure_browser()
+    stray = b.ctx.new_page()  # 늦게 열려서 아무도 안 쓰는 빈 탭 흉내
+    b._last_tidy = 0
+    b.tidy_tabs()
+    assert not stray.is_closed()  # 막 생긴 빈 탭은 바로 닫지 않음
+    b._blank_seen[id(stray)] = time.time() - 10
+    b._last_tidy = 0
+    b.tidy_tabs()
+    assert stray.is_closed()
+
+    seen = []
+    real_goto = type(stray).goto
+
+    def goto(self, url, *a, **k):
+        seen.append(url)
+        return real_goto(self, url, *a, **k)
+
+    monkeypatch.setattr(type(stray), "goto", goto)
+    from kkaebi.demo.data import POSTS
+    from kkaebi.naver import urls as U
+
+    bid = next(iter(POSTS))
+    log_no = POSTS[bid][0]["logNo"]
+    p = b._new_comment_tab(U.comment_list_url(bid, log_no), show=True)
+    assert "opening.html" in seen[0] and "logNo" in seen[-1], seen
+    p.close()
