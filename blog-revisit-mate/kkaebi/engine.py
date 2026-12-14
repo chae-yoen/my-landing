@@ -1615,18 +1615,18 @@ class Engine(QThread):
             if not v.is_test and self.db.target_already_done(ref_url(ref), exclude_visit=v.id):
                 raise SkipVisit("이미 답방(댓글) 완료한 게시글이에요")
             self._service_user()
-            # 댓글 창 화면에서 본문까지 한 번에 읽고, 안 되면 게시글 화면을 따로 연다.
-            # 내 댓글이 있는지는 최근 댓글 몇 쪽만 본다(최근 글이라 내 댓글이 있다면 최근 쪽에 있음).
+            # 게시글 화면에서 본문과 '댓글을 쓸 수 있는지'만 읽는다. 상대 글의 댓글 목록은 읽지 않는다
+            # (AI 에도 안 보냄. 화면이 이미 받아 둔 첫 쪽에서 '내 댓글' 표시만 기다림 없이 확인 → 중복 댓글 방지).
             reader = CommentReader(b)
-            pages = max(1, min(int(s.max_comment_pages), 4))
+            pages = 1
             hook = lambda: self._service_user(light=True)  # noqa: E731
             stage = lambda st: setattr(self, "_stage", st)  # noqa: E731
             self._stage_comments = ref.comments
             h = self._take_ahead(v.id, ref.log_no)
             if h is not None:  # 앞 단계에서 미리 띄워 둔 댓글 창 → 기다릴 필요 거의 없음
                 self._cur_page = h["page"]
-                self._stage = "댓글 읽기"
-                cpage = reader.collect(h, pages, extract_post=True, hook=hook, stage=stage)
+                self._stage = "게시글 읽기"
+                cpage = reader.collect(h, pages, extract_post=True, hook=hook, stage=stage, read_comments=False)
                 self._cur_page = None  # 다 읽었음(이 탭에 곧 다음 이웃을 미리 띄움)
                 self._start_ahead(b, pf, v.id)
             else:
@@ -1635,8 +1635,8 @@ class Engine(QThread):
                 self._cur_page = b.page
                 h = reader.open(ref.blog_id, ref.log_no, wait="commit")
                 self._start_ahead(b, pf, v.id)  # 이걸 읽는 동안 다음 이웃 댓글 창을 옆 탭에서 미리 띄움
-                self._stage = "댓글 읽기"
-                cpage = reader.collect(h, pages, extract_post=True, hook=hook, stage=stage)
+                self._stage = "게시글 읽기"
+                cpage = reader.collect(h, pages, extract_post=True, hook=hook, stage=stage, read_comments=False)
                 self._cur_page = None
             self._service_user()
             self._stage = "본문 읽기"
@@ -1848,6 +1848,7 @@ class Engine(QThread):
         "글 목록 받기": "네이버가 글 목록을 늦게 보내 줬어요",
         "댓글 창 열기": "네이버가 게시글 주소에 늦게 답했어요",
         "댓글 읽기": "댓글 목록이 늦게 떴어요(댓글이 아주 많거나 네이버가 느림)",
+        "게시글 읽기": "게시글 화면이 늦게 떴어요(네이버가 느림)",
         "게시글 화면 받기": "게시글 화면이 늦게 왔어요(글이 아주 길거나 영상·지도·외부 위젯이 많거나 네이버가 느림)",
         "댓글 영역 기다리기": "게시글은 왔는데 댓글 영역이 늦게 떴어요(네이버 댓글 서버가 느림)",
         "댓글 입력창 기다리기": "댓글 입력창이 늦게 떴어요",

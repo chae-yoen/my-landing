@@ -368,11 +368,16 @@ async (urls) => {
                 pass
 
     def collect(self, h: dict, max_pages: int, owner_is_me: bool = False,
-                extract_post: bool = False, hook=None, stage=None) -> CommentPage:
+                extract_post: bool = False, hook=None, stage=None,
+                read_comments: bool = True) -> CommentPage:
         """open() 으로 연 댓글 창이 다 뜨기를 기다렸다가 댓글(과 본문)을 읽는다.
 
         stage: 지금 무엇을 기다리는지 알려 주는 함수(제한 시간에 걸리면 어디서 막혔는지 이유를 적으려고).
+        read_comments=False: 상대 글의 댓글 목록은 기다리지도, 더 받아 오지도 않는다(이웃 분석용: 본문과
+        '댓글을 쓸 수 있는지'만 본다). 화면이 이미 받아 둔 첫 쪽에서 '내 댓글' 표시만 확인한다(중복 댓글 방지).
         """
+        if not read_comments:
+            max_pages = 1
         page, captured, on_response = h["page"], h["captured"], h["listener"]
         blog_id, log_no = h["blog_id"], h["log_no"]
         stage = stage or (lambda _s: None)
@@ -433,10 +438,11 @@ async (urls) => {
                     tick()
             # 댓글 목록 응답이 도착할 때까지만 잠깐 기다린다(최대 3초, 댓글을 막아 둔 글은 기다리지 않음)
             stage("댓글 목록 받기")
-            deadline = time.time() + (3 if settled == "ready" else 0)
+            deadline = time.time() + (3 if settled == "ready" and read_comments else 0)
             while not captured and time.time() < deadline:
                 tick()
-            page.wait_for_timeout(200)
+            if read_comments:
+                page.wait_for_timeout(200)
             pages = 1
             extra_bodies: list[str] = []
             skip_urls: set = set()
@@ -459,7 +465,7 @@ async (urls) => {
                 while len(captured) == before and time.time() < deadline:
                     page.wait_for_timeout(150)
                 page.wait_for_timeout(200)
-            stage("댓글·본문 읽기")
+            stage("댓글·본문 읽기" if read_comments else "본문 읽기")
             dom = self.b.ev(page, _DOM_JS, self.b.sel)
             post_data = None
             if extract_post:

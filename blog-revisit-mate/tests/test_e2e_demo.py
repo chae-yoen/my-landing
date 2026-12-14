@@ -1186,3 +1186,28 @@ def test_orphan_blank_tabs_are_closed_and_comment_tab_shows_opening_page_first(e
     p = b._new_comment_tab(U.comment_list_url(bid, log_no), show=True)
     assert "opening.html" in seen[0] and "logNo" in seen[-1], seen
     p.close()
+
+
+def test_analysis_reads_only_the_post_body_not_neighbor_comments(env, monkeypatch):
+    """이웃 분석에선 상대 글의 댓글 목록을 기다리거나 더 받아 오지 않고 본문만 읽는다."""
+    from kkaebi.naver import comments as cm
+
+    eng, db, store = env
+    v = _one_pending(eng, db)
+    real = cm.CommentReader.collect
+    calls, fetched = [], []
+
+    def collect(self, h, max_pages, *a, **k):
+        calls.append((max_pages, k.get("read_comments", True)))
+        orig = self._fetch_rest
+        self._fetch_rest = lambda *x, **y: fetched.append(1) or orig(*x, **y)
+        return real(self, h, max_pages, *a, **k)
+
+    monkeypatch.setattr(cm.CommentReader, "collect", collect)
+    eng._next_step_at = 0
+    eng._pipeline_step()
+    assert calls == [(1, False)], calls
+    assert not fetched
+    got = db.get_visit(v.id)
+    assert got.status in ("generating", "review") and got.target_body, (got.status, got.error_reason)
+    eng.stop(silent=True)
