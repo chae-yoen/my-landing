@@ -117,6 +117,7 @@ class Engine(QThread):
         self.phone_notes: dict[int, str] = {}
         self._blog_nos: dict[str, str] = {}  # 블로그 아이디 → 블로그 번호(댓글 목록 바로 읽기용)
         self._step_deadline = 0.0  # 이웃 한 명 분석 제한 시각(넘으면 그 이웃은 넘어감)
+        self._step_user = 0.0  # 이번 이웃 분석 도중 사용자 작업(댓글 창 열기·써 넣기)에 쓴 시간(분석 시간에서 뺌)
         self._beat = 0.0  # 엔진이 마지막으로 '살아 있음'을 알린 시각
         self._cur_page = None  # 지금 이웃을 읽고 있는 분석용 탭(건너뛰면 바로 비우려고)
         self._hurry_until = 0.0  # 직접 건너뛴 직후 몇 초는 뒤에서 하는 확인을 미루고 다음 이웃부터
@@ -530,10 +531,10 @@ class Engine(QThread):
                     self._run_job(*job)
                 finally:
                     self._in_user_job = was
-                    # 사용자 작업(댓글 창 열기 등)에 쓴 시간은 이웃 분석 시간 제한에서 빼 준다
-                    # (안 그러면 지금 분석하던 이웃이 '너무 오래 걸림'으로 잘못 넘어감)
+                    # 10초 제한은 미루지 않는다(전엔 댓글 창 작업 시간만큼 미뤄 줘서 한 이웃이 30초 넘게
+                    # 붙잡혀 있기도 했음). 쓴 시간은 로그에 따로 적기만 한다
                     if self._step_deadline:
-                        self._step_deadline += time.time() - t0
+                        self._step_user += time.time() - t0
             else:
                 later.append(job)
         for job in later:
@@ -551,10 +552,13 @@ class Engine(QThread):
         hold: 스팸 방지 간격이 남은 초(그동안 [등록] 버튼을 잠가 둠)
         next_id: 써 둔 뒤 뒤에서 미리 열어 둘 다음 '검토 대기' 이웃
         """
+        queued = (time.time() - self._urgent_at) if self._urgent_at else 0.0
         self._urgent_at = 0.0
         v = self.db.get_visit(visit_id)
         if v is None or v.status != "approved" or not v.target_log_no:
             return
+        t_start = time.time()
+        log.info("draft %s: started %.1fs after approve", visit_id, queued)  # 느릴 때 원인 확인용(로그 파일에만)
         self.sig.busy.emit("댓글 칸에 써 두는 중…")
         b = self._ensure_browser()
         if self._cur_vid is None:
@@ -590,6 +594,8 @@ class Engine(QThread):
             self.sig.draft_opened.emit(visit_id, False)
             self._show_home_if_free()
             return
+        log.info("draft %s: comment tab shown in %.1fs (%.1fs after approve)", visit_id,
+                 time.time() - t_start, time.time() - t_start + queued)
         # 댓글 창은 한 번에 하나만: 새 댓글 창을 띄운 '다음에' 앞 이웃 탭을 닫는다(등록했는지는 뒤에서 계속 확인)
         # (전엔 먼저 닫아서, 새 탭이 뜰 때까지 엉뚱한 화면·빈 창이 잠깐 보였음)
         self._close_other_comment_tabs(visit_id)
@@ -687,8 +693,8 @@ class Engine(QThread):
             ok = False
         finally:
             w["loads_fill"] = w["loads"]
-            if self._step_deadline:  # 다시 써 넣는 시간은 이웃 분석 시간 제한에서 빼 준다
-                self._step_deadline += time.time() - t0
+            if self._step_deadline:  # 10초 제한은 미루지 않고, 쓴 시간은 로그에 따로 적기만
+                self._step_user += time.time() - t0
         w["had_text"] = False
         w["empty_since"] = 0.0
         if ok and not user_posted():
@@ -1416,6 +1422,11 @@ class Engine(QThread):
                 w["empty_since"] = time.time()
             if r["ready"] and w["mine0"] is None and not (k.get("created") or k.get("seen") or w["created"]):
                 w["mine0"] = r["mine"]
+                if r["mine"] > 0:
+                    # 분석 때 댓글 영역이 늦어서 못 본 경우 등: 같은 글에 두 번 달지 않게 알려 준다
+                    self._log(f"⚠ {v.nickname}님 글에는 이미 내 댓글이 있어요. 또 달 필요 없으면 [⏭ 건너뛰기]를 눌러 주세요.")
+                    self.sig.alert.emit("이미 내 댓글이 있어요",
+                                        f"{v.nickname}님 글에는 이미 내 댓글이 있어요.\n같은 글에 또 달지 않으려면 [등록]을 누르지 말고 [⏭ 건너뛰기]를 눌러 주세요.")
             note = f"created={w['created']} ok={k.get('ok')} seen={bool(k.get('seen'))} clicked={bool(k.get('clicked'))} " \
                    f"listed={r['listed']} empty={r['empty']} mine={r['mine']}/{w['mine0']} items={r['items']}"
             if note != w["noted"]:
@@ -1589,6 +1600,7 @@ class Engine(QThread):
         self._cur_vid = v.id
         step_t0 = time.time()
         self._step_deadline = step_t0 + self._STEP_LIMIT
+        self._step_user = 0.0
         self._stage = "브라우저 준비"
         self._stage_comments = None
         self._next_step_at = step_t0 + random.uniform(s.min_delay_sec, max(s.min_delay_sec, s.max_delay_sec))
@@ -1662,7 +1674,7 @@ class Engine(QThread):
                 target_log_no=post.log_no, target_body=post.body,
             )
             self.sig.visit_changed.emit(v.id)
-            self._log(f"{v.nickname}님 최신 글: 「{post.title}」 → AI 댓글 생성 중 (블로그 읽기 {time.time() - step_t0:.1f}초)")
+            self._log(f"{v.nickname}님 최신 글: 「{post.title}」 → AI 댓글 생성 중 (블로그 읽기 {self._took(step_t0)})")
             self._consecutive_errors = 0
             self._slow_streak = 0
             self._pool.submit(self._generate, v.id)
@@ -1673,7 +1685,7 @@ class Engine(QThread):
             self.db.update_visit(v.id, status="skipped", error_reason=str(e), target_body=None)
             if isinstance(e, UserSkipped):
                 self._hurry()  # 직접 건너뛰면 쉬지 않고 바로 다음 이웃으로
-            self._log(f"{v.nickname}님 건너뜀: {e} ({time.time() - step_t0:.1f}초)")
+            self._log(f"{v.nickname}님 건너뜀: {e} ({self._took(step_t0)})")
             self._consecutive_errors = 0
             self._slow_streak = 0
         except (StepTooSlow, YieldToUser) as e:
@@ -1889,19 +1901,28 @@ class Engine(QThread):
                     raise
         self._record_slow_skip(v, step_t0)
 
+    def _took(self, step_t0: float) -> str:
+        """이웃 한 명 분석에 걸린 시간. 그사이 내가 연 댓글 창 작업 시간은 따로 적는다
+        (전엔 합쳐서 '32초'처럼 보여서, 10초 제한이 안 지켜진 것처럼 보였음)."""
+        user = self._step_user
+        total = time.time() - step_t0
+        if user >= 0.5:
+            return f"분석 {max(0.0, total - user):.1f}초 + 그사이 댓글 창 작업 {user:.1f}초"
+        return f"{total:.1f}초"
+
     def _record_slow_skip(self, v, step_t0: float):
-        took = time.time() - step_t0
+        took = self._took(step_t0)
         self._next_step_at = time.time() + 0.3
         if self._skip_req == v.id:  # 사용자가 [건너뛰기]를 눌러서 끊은 것
             self.db.update_visit(v.id, status="skipped", error_reason="사용자가 건너뜀", target_body=None)
-            self._log(f"{v.nickname}님 건너뜀: 사용자가 건너뜀 ({took:.1f}초)")
+            self._log(f"{v.nickname}님 건너뜀: 사용자가 건너뜀 ({took})")
             return
         stage = self._stage or "분석"
         why = self._stage_why(stage)
         reason = (f"{int(self._STEP_LIMIT)}초 안에 분석이 안 끝나서 건너뛰었어요 — '{stage}' 단계에서 {why}"
                   " (나중에 [다시 분석] 가능)")
         self.db.update_visit(v.id, status="skipped", error_reason=reason, target_body=None)
-        self._log(f"⏱ {v.nickname}님 건너뜀: {reason} ({took:.1f}초)")
+        self._log(f"⏱ {v.nickname}님 건너뜀: {reason} ({took})")
         self._slow_streak = self._slow_streak + 1
         if self._slow_streak >= 5:
             self._slow_streak = 0

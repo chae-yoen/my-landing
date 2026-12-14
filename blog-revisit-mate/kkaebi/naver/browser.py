@@ -792,8 +792,8 @@ async ([urls, ms, conc]) => {
                 left = self.deadline_fn()
             except Exception:
                 left = None
-        if left is None and not self._urgent():
-            return page.evaluate(js, arg)
+        # 분석 중이 아니어도(뒤에서 등록 확인·목록 다시 읽기 등) 나눠서 기다린다: 그사이 [승인하고 등록하러 가기]를
+        # 누르면 0.3초 안에 끊고 댓글 창부터 연다(전엔 이 확인이 끝날 때까지 수십 초씩 기다리기도 했음)
         return self._ev_sliced(page, js, arg, self.wait_ms(page, default_ms))
 
     _EV_START = """async ([__id, __kk]) => {
@@ -1035,7 +1035,7 @@ async ([urls, ms, conc]) => {
             if "closed" in str(e).lower():
                 raise
 
-    def _goto_sliced(self, page, url: str, wait: str, total_ms: int, **kw):
+    def _goto_sliced(self, page, url: str, wait: str, total_ms: int, stop=None, **kw):
         """분석용 탭 화면 이동을 0.3초씩 끊어서 기다린다.
 
         한 번에 기다리면(page.goto) 네이버가 느릴 때 그 화면이 뜰 때까지 10초 넘게 프로그램이 붙잡혀서
@@ -1045,6 +1045,8 @@ async ([urls, ms, conc]) => {
         """
         from playwright.sync_api import TimeoutError as PWTimeout
 
+        stop = stop or self._ev_stop
+        hooks = stop == self._ev_stop  # 분석용 탭일 때만 기다리는 틈에 사용자 작업을 처리
         end = time.time() + total_ms / 1000
         try:
             # 지금 화면에 표시를 해 둔다: 표시가 사라지면 새 화면으로 바뀐 것(주소가 바뀌어도 알아챔)
@@ -1054,7 +1056,7 @@ async ([urls, ms, conc]) => {
                 raise
             # 지금 화면이 대답이 없음(멈춘 탭 등): 예전처럼 한 번에 기다린다
             return page.goto(url, wait_until=wait, timeout=total_ms, **kw)
-        if self._ev_stop():
+        if stop():
             raise PWTimeout("goto: 건너뛰기/시간 초과/댓글 창 우선")
         try:
             resp = page.goto(url, wait_until=wait, timeout=max(50, min(300, total_ms)), **kw)
@@ -1064,8 +1066,9 @@ async ([urls, ms, conc]) => {
         done = self._NAV_DONE.get(wait, self._NAV_DONE["domcontentloaded"])
         while True:
             self.last_beat = time.time()
-            self._run_hook()
-            if self._ev_stop():
+            if hooks:
+                self._run_hook()
+            if stop():
                 raise PWTimeout("goto: 건너뛰기/시간 초과/댓글 창 우선")
             ms = int(min(300, (end - time.time()) * 1000))
             if ms <= 0:
@@ -1244,26 +1247,67 @@ async ([urls, ms, conc]) => {
                     raise
             self.front(p)
             self.raise_window(p)
-        for t in (20000, 25000):
+        # 네이버가 답하기 시작하면(commit) 바로 돌아온다. 화면이 다 뜨기는 기다리지 않고 입력칸이 보이는 즉시 써 넣는다.
+        # 한 번에 20초씩 기다리지 않는다: 몇 초 안에 답이 없으면 그 요청은 멈춘 것으로 보고(연결이 걸려 있는 경우가 많음)
+        # 멈추고 바로 다시 요청한다(전엔 20초 + 25초를 기다려서 1분 가까이 걸리기도 했음).
+        # 뒤에서 미리 여는 탭(show=False)은 그사이 [승인하고 등록하러 가기]를 누르면 바로 양보한다.
+        stop = (lambda: False) if show else self._urgent
+        for t in ((4000, 5000, 8000, 12000) if show else (6000, 10000)):
             try:
+                self._goto_sliced(p, url, "commit", t, stop=stop)
                 if show:
-                    # 네이버가 답하기 시작하면 바로 돌아온다. 화면이 다 뜨기를 따로 기다리지 않고
-                    # 입력칸이 보이는 즉시 써 넣는다(_fill_comment 가 0.12초마다 살펴봄)
-                    p.goto(url, wait_until="commit", timeout=t)
                     self.front(p)
-                else:
-                    # 뒤에서 미리 여는 탭: 다 뜨기를 기다리지 않는다(그동안 다른 일·[다음 블로그로]가 막히지 않게)
-                    p.goto(url, wait_until="commit", timeout=t)
                 return p
             except Exception as e:
                 if "closed" in str(e).lower() and p.is_closed():
                     raise
                 last = e
+                if stop():
+                    break  # 사용자 댓글 창이 먼저
+                self._stop_loading(p)
         try:
             p.close()
         except Exception:
             pass
         raise RuntimeError(f"네이버 댓글 창을 열지 못했어요(네이버 응답 지연): {str(last).splitlines()[0][:80] if last else ''}")
+
+    def _quick_eval(self, p, js: str, arg=None, ms: int = 1500):
+        """사용자 탭에서 잠깐만 확인(화면이 무거워 대답이 늦으면 기다리지 않고 None)."""
+        try:
+            h = p.wait_for_function("async (__kk) => ({v: await (" + js + ")(__kk)})", arg=arg, timeout=ms)
+            return (h.json_value() or {}).get("v")
+        except Exception as e:
+            if "closed" in str(e).lower():
+                raise
+            return None
+
+    def _goto_quick(self, p, url: str):
+        """사용자 댓글 탭을 다시 열 때: 몇 초 안에 답이 없으면 멈추고 다시 요청(한 번에 오래 기다리지 않게)."""
+        last = None
+        for t in (4000, 5000, 8000):
+            try:
+                return self._goto_sliced(p, url, "commit", t, stop=lambda: False)
+            except Exception as e:
+                if "closed" in str(e).lower() and p.is_closed():
+                    raise
+                last = e
+                self._stop_loading(p)
+        raise last
+
+    def _stop_loading(self, p):
+        """탭이 불러오던 것을 멈춘다(다시 요청하기 전에)."""
+        s = None
+        try:
+            s = self.ctx.new_cdp_session(p)
+            s.send("Page.stopLoading")
+        except Exception as e:
+            log.debug("stop loading failed: %s", e)
+        finally:
+            try:
+                if s is not None:
+                    s.detach()
+            except Exception:
+                pass
 
     def preload_page(self, url: str, front: bool = True, keep=None):
         """다음에 답방할 이웃의 댓글 창을 미리 열어 둔다(입력은 하지 않음).
@@ -1306,11 +1350,11 @@ async ([urls, ms, conc]) => {
                 if not self._tab_responds(p, 600):
                     self._wake(p)
                 if self._tab_responds(p, 900):
-                    st = p.evaluate("(sel) => ({rs: document.readyState, has: !!document.querySelector(sel)})",
-                                    ", ".join(self.sel["comment_input"]))
+                    st = self._quick_eval(p, "(sel) => ({rs: document.readyState, has: !!document.querySelector(sel)})",
+                                          ", ".join(self.sel["comment_input"]))
                     if not (st and st.get("rs") == "complete" and not st.get("has")):
                         return p
-                    p.goto(url, wait_until="commit", timeout=15000)  # 다 떴는데 입력칸 없음(오류 화면 등)
+                    self._goto_quick(p, url)  # 다 떴는데 입력칸 없음(오류 화면 등)
                     return p
             if not self._tab_responds(p, 1200):
                 self._wake(p)
@@ -1325,12 +1369,12 @@ async ([urls, ms, conc]) => {
             # 네이버는 CommentList 주소를 '글 화면 + 댓글 창(PostView…modal=comment)'으로 바꿔 보여 준다
             ok = bool(want) and want in cur and ("CommentList" in cur or "modal=comment" in cur)
             if ok:
-                st = p.evaluate("(sel) => ({rs: document.readyState, has: !!document.querySelector(sel)})",
-                                ", ".join(self.sel["comment_input"]))
+                st = self._quick_eval(p, "(sel) => ({rs: document.readyState, has: !!document.querySelector(sel)})",
+                                      ", ".join(self.sel["comment_input"]))
                 if st and st.get("rs") == "complete" and not st.get("has"):
                     ok = False
             if not ok:
-                p.goto(url, wait_until="commit", timeout=15000)
+                self._goto_quick(p, url)
             return p
         except Exception as e:
             if "closed" in str(e).lower() and not self.alive:
@@ -1420,7 +1464,7 @@ async ([urls, ms, conc]) => {
             if attempt:
                 # 댓글 창이 닫혔거나(바깥을 눌러 시트가 내려감 등) 화면이 바뀌었으면 댓글 창을 새로 연다
                 try:
-                    p.goto(url, wait_until="commit", timeout=20000)
+                    self._goto_quick(p, url)
                 except Exception as e:
                     if "closed" in str(e).lower():
                         raise

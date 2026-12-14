@@ -39,6 +39,7 @@ class CommentPage:
     disabled_reason: str = ""
     pages_checked: int = 1
     post_data: dict | None = None  # 같은 화면에서 함께 읽은 게시글 제목/본문(있으면)
+    comment_late: bool = False  # 댓글 영역이 늦게 떠서 기다리지 않음(쓸 수 있는지·내 댓글은 댓글 창에서 확인)
 
 
 # ----------------------------------------------------------------------
@@ -269,6 +270,8 @@ _HAS_JS = "(s) => { try { return !!document.querySelector(s); } catch (e) { retu
 
 
 class CommentReader:
+    COMMENT_GRACE = 3.0  # 이웃 분석: 본문이 뜬 뒤 댓글 영역을 더 기다리는 최대 시간(초). 보통 본문 뒤 2초쯤에 뜸
+
     def __init__(self, browser):
         self.b = browser
 
@@ -413,11 +416,21 @@ async (urls) => {
             settled = "ready"
             stage("댓글 영역 기다리기")
             deadline = time.time() + 10
+            post_seen = 0.0
             while time.time() < deadline:
                 try:
                     settled = self.b.ev(page, _READY_JS, ready_args)
                     if settled:
                         break
+                    if not read_comments:
+                        # 이웃 분석은 본문만 있으면 된다: 본문이 떴는데 네이버 댓글 영역(따로 오는 화면)만
+                        # 늦으면 조금만(3초) 더 보고 기다리지 않는다(전엔 여기서 10초를 다 써서 건너뛰었음).
+                        # 댓글을 쓸 수 있는지·내 댓글이 이미 있는지는 댓글 창을 열 때 다시 확인한다.
+                        if not post_seen and self.b.ev(page, _HAS_JS, post_sel):
+                            post_seen = time.time()
+                        if post_seen and time.time() - post_seen > self.COMMENT_GRACE:
+                            settled = "late"
+                            break
                 except Exception as e:
                     if "closed" in str(e).lower():
                         raise
@@ -490,6 +503,10 @@ async (urls) => {
         result = CommentPage(pages_checked=pages)
         if post_data and post_data.get("body"):
             result.post_data = post_data
+        if settled == "late" and result.post_data:
+            # 댓글 영역이 늦어서 안 기다림: 쓸 수 있다고 보고 넘어감(댓글 창을 열 때 다시 확인)
+            result.comment_late = True
+            return result
         json_comments: list[Comment] = []
         for text in bodies:
             try:

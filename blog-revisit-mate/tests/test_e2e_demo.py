@@ -1246,3 +1246,39 @@ def test_work_tab_navigation_is_cut_right_away_when_user_skips(env):
             except Exception:
                 pass
         page.unroute("**/demo_slow/**")
+
+
+def test_comment_tab_opens_fast_even_if_naver_stalls_the_first_request(env):
+    """[승인하고 등록하러 가기]: 네이버가 첫 요청에 답을 안 줘도(연결이 걸림) 몇 초 안에 다시 요청해서 연다
+    (전엔 20초 + 25초를 기다려 1분 가까이 걸리기도 했음)."""
+    from kkaebi.demo.data import POSTS
+
+    eng, db, store = env
+    b = eng._ensure_browser()
+    bid = next(iter(POSTS))
+    url = urls.comment_list_url(bid, POSTS[bid][0]["logNo"])
+    held, seen = [], []
+
+    def stall_first(route):
+        seen.append(1)
+        if len(seen) == 1:
+            held.append(route)  # 첫 요청은 답을 안 줌
+        else:
+            route.fallback()
+
+    b.ctx.route("**/CommentList*", stall_first)
+    t0 = time.time()
+    try:
+        p = b.comment_page(url)
+        took = time.time() - t0
+        assert "CommentList" in p.url or POSTS[bid][0]["logNo"] in p.url, p.url
+        assert took < 7.0, took
+        assert len(seen) >= 2
+        p.close()
+    finally:
+        b.ctx.unroute("**/CommentList*", stall_first)
+        for r in held:
+            try:
+                r.abort()
+            except Exception:
+                pass
