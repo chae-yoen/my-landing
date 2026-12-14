@@ -93,10 +93,11 @@ def test_full_demo_flow(env):
 
     # 3) 본문 추출: 광고/링크 미리보기/해시태그/프로필/다른 글 목록 제외
     body = vs["food_lover"].target_body
-    assert "옥수수 감자채전" in body and "노릇노릇" in body
+    assert "옥수수 감자채전" in body
+    assert "노릇노릇" not in body  # 사진 설명(캡션)은 사진과 함께 뺌: 글만 읽음
     for junk in ("광고 배너", "쿠폰", "#성수맛집", "이웃추가", "다른 글", "성수동 감자전 맛집"):
         assert junk not in body, junk
-    assert len(vs["food_lover"].candidates) == 2
+    assert len(vs["food_lover"].candidates) == 1  # 댓글은 1개만 만들고 그걸로 확정
 
     # 4) 승인 → (사람이 하는 동작 흉내) 데모 댓글창에 붙여넣고 등록 → 등록 확인
     v = vs["food_lover"]

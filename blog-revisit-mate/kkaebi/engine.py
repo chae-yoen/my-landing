@@ -2089,9 +2089,9 @@ class Engine(QThread):
             cost = sum(u.cost_usd for u in res.usage)
             if res.usage:
                 who = MODEL_SHORT.get(res.model, res.model)
-                self._log(f"{v.nickname}님 댓글 후보 준비 완료 ({who} · {res.seconds:.1f}초 · 비용 약 ${cost:.4f})")
+                self._log(f"{v.nickname}님 AI 댓글 준비 완료 ({who} · {res.seconds:.1f}초 · 비용 약 ${cost:.4f})")
             else:
-                self._log(f"{v.nickname}님 댓글 후보 준비 완료 (모의 생성)")
+                self._log(f"{v.nickname}님 AI 댓글 준비 완료 (모의 생성)")
         except AIError as e:
             now = self.db.get_visit(visit_id)
             if now is not None and now.status == "skipped":

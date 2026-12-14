@@ -1,7 +1,7 @@
-"""Claude API 로 답방 댓글 후보 2개를 만든다.
+"""Claude API 로 답방 댓글 1개를 만든다.
 
 - 게시글 제목/본문만 전송한다(이웃 닉네임·아이디 등은 보내지 않음).
-- 구조화 출력(JSON 스키마)으로 후보 2개를 받는다.
+- 구조화 출력(JSON 스키마)으로 댓글 1개를 받는다(후보를 고르지 않고 그 댓글로 확정).
 - 생성 후 style_check 로 규칙 위반을 검사하고, 위반 시 1회 자동 재생성한다.
 - 토큰 사용량과 예상 비용을 돌려준다.
 """
@@ -305,7 +305,7 @@ class CommentGenerator:
             except AIError:
                 data2 = None  # 다시 쓰기가 안 되면 처음 후보를 그대로(경고는 화면에 표시)
             cands2 = _to_candidates(data2, recent, s.similarity_threshold) if data2 else cands
-            # 후보별로 문제가 더 적은 쪽을 채택
+            # 문제가 더 적은 쪽을 채택
             merged = []
             for a, b in zip(cands, cands2):
                 merged.append(b if len(_hard(b)) <= len(_hard(a)) else a)
@@ -320,7 +320,7 @@ def _hard(c: Candidate) -> list[str]:
 def _to_candidates(data: dict, recent: list[str], th: float) -> list[Candidate]:
     out = []
     seen: list[str] = []
-    for key in ("candidate_1", "candidate_2"):
+    for key in ("candidate_1",):
         text = _clean(str(data.get(key, "")))
         res = check_comment(text, recent + seen, th)
         out.append(Candidate(text=text, warnings=res.hard + [f"참고: {m}" for m in res.soft]))
@@ -352,11 +352,10 @@ class MockGenerator:
         lines = [ln.strip() for ln in body.splitlines() if 8 <= len(ln.strip()) <= 60]
         detail = lines[0] if lines else key
         rnd = random.Random(title)
-        e1, e2 = rnd.sample(_MOCK_EMOJI, 2)
+        e1 = rnd.choice(_MOCK_EMOJI)
         c1 = f"[모의] {key} 이야기 잘 읽었어요ㅎㅎ '{detail[:25]}' 부분이 특히 눈에 들어오네요 {e1}"
-        c2 = f"[모의] {detail[:25]} 내용 덕분에 분위기가 그려지네용! 정리해 주셔서 참고하기 좋겠어요 {e2}"
         cands = []
-        for t in (c1, c2):
+        for t in (c1,):
             res = check_comment(t, recent, self.settings.similarity_threshold)
             cands.append(Candidate(t, res.hard + [f"참고: {m}" for m in res.soft]))
         return GenerationResult(candidates=cands, usage=[], mock=True, note="API 키가 없어 모의 댓글을 만들었어요(실제 AI 아님).")

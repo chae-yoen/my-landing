@@ -132,7 +132,7 @@ function renderCard(it){
     if(chosen[it.id]===undefined) chosen[it.id]=0;
     const cands = it.cands.map((c,i)=>{
       const t = (edits[it.id]&&edits[it.id][i]!==undefined) ? edits[it.id][i] : c.text;
-      return `<div class="cand ${chosen[it.id]===i?'sel':''}" data-i="${i}"><div class="h"><i></i>후보 ${i+1}${edits[it.id]&&edits[it.id][i]!==undefined?' · 고침':''}</div>
+      return `<div class="cand ${chosen[it.id]===i?'sel':''}" data-i="${i}"><div class="h"><i></i>${it.cands.length>1?'후보 '+(i+1):'AI 댓글'}${edits[it.id]&&edits[it.id][i]!==undefined?' · 고침':''}</div>
         <textarea data-i="${i}" rows="3">${esc(t)}</textarea>${c.warnings&&c.warnings.length?`<div class="warn">⚠ ${esc(c.warnings.join(' / '))}</div>`:''}</div>`}).join('');
     card.innerHTML = `<div class="card">${head}${cands}
       <div class="btns"><button id="regen">🔄 다시 생성</button><button id="skip">⏭ 건너뛰기</button></div>

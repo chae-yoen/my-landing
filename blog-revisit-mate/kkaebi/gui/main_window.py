@@ -147,18 +147,22 @@ class CandidateCard(QFrame):
         v = QVBoxLayout(self)
         v.setContentsMargins(10, 8, 10, 8)
         h = QHBoxLayout()
+        # 댓글은 1개만 만들고 그걸로 확정한다(후보를 고르지 않음). 선택 버튼은 안 보이게 두고 이름표만 보여 줌
         self.radio = QRadioButton(f"후보 {idx + 1}")
-        self.radio.setStyleSheet("font-weight: 700;")
         group.addButton(self.radio, idx)
+        self.radio.setVisible(False)
+        self.title = QLabel("✍ AI 댓글 (직접 고쳐 써도 돼요)")
+        self.title.setStyleSheet("font-weight: 700;")
         self.counter = QLabel("")
         self.counter.setObjectName("muted")
         h.addWidget(self.radio)
+        h.addWidget(self.title)
         h.addStretch()
         h.addWidget(self.counter)
         v.addLayout(h)
         self.edit = QPlainTextEdit()
         self.edit.setFixedHeight(66)
-        self.edit.setPlaceholderText("AI 댓글 후보가 여기에 표시돼요. 직접 고쳐 쓸 수도 있어요.")
+        self.edit.setPlaceholderText("AI 댓글이 여기에 표시돼요. 직접 고쳐 쓸 수도 있어요.")
         self.edit.textChanged.connect(self._changed)
         v.addWidget(self.edit)
         self.warn = QLabel("")
@@ -403,11 +407,11 @@ class MainWindow(QMainWindow):
         self.btn_post_link.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         rv.addWidget(self.btn_post_link)
 
-        ct = QLabel("AI 댓글 후보")
+        ct = QLabel("AI 댓글")
         ct.setObjectName("sectionTitle")
         rv.addWidget(ct)
         self.cand_group = QButtonGroup(self)
-        self.cands = [CandidateCard(i, self.cand_group, self._on_cand_selected) for i in range(2)]
+        self.cands = [CandidateCard(0, self.cand_group, self._on_cand_selected)]
         for c in self.cands:
             rv.addWidget(c)
 
@@ -448,7 +452,7 @@ class MainWindow(QMainWindow):
         self.btn_approve.setObjectName("primary")
         self.btn_next = QPushButton("▶ 다음 블로그 열기")
         self.btn_next.setObjectName("primary")
-        self.btn_next.setToolTip("다음 '검토 대기' 이웃 블로그 댓글 창을 열고, 후보 1을 댓글 칸에 써 둬요. [등록]은 직접 눌러 주세요.")
+        self.btn_next.setToolTip("다음 '검토 대기' 이웃 블로그 댓글 창을 열고, AI 댓글을 댓글 칸에 써 둬요. [등록]은 직접 눌러 주세요.")
         self.btn_verify = QPushButton("✅ 등록했어요 (답방 완료)")
         self.btn_verify.setToolTip("브라우저에서 [등록]을 눌렀으면 눌러 주세요. 바로 답방 완료로 기록하고 그 탭은 닫아요.\n"
                                    "다음 이웃은 [▶ 다음 블로그 열기]를 누르면 열려요.\n"
@@ -457,7 +461,7 @@ class MainWindow(QMainWindow):
         self.btn_refill = QPushButton("✍ 다시 써 넣기")
         self.btn_refill.setToolTip("댓글 칸이 비었거나, 블로그가 안 열렸거나, 탭을 닫아 버렸으면 눌러 주세요. 그 블로그 댓글 창을 (필요하면 다시 열어서) 댓글을 써 넣어요.")
         self.btn_unapprove = QPushButton("↩ 승인 취소")
-        self.btn_unapprove.setToolTip("다른 후보를 고르거나 내용을 고치고 싶을 때. 검토 대기로 되돌려요.")
+        self.btn_unapprove.setToolTip("댓글 내용을 고치고 싶을 때. 검토 대기로 되돌려요.")
         for b in (self.btn_approve, self.btn_next, self.btn_refill, self.btn_verify, self.btn_unapprove, self.btn_manual):
             r2.addWidget(b)
         r2.addStretch()
@@ -845,7 +849,7 @@ class MainWindow(QMainWindow):
             for c in self.cands:
                 c.edit.setPlainText("")
                 c.warn.setText("")
-            self.guide.setText("💡 [작업 시작]을 누르면 이웃의 최신 글을 하나씩 천천히 분석하고 AI 댓글 후보를 만들어요. "
+            self.guide.setText("💡 [작업 시작]을 누르면 이웃의 최신 글을 하나씩 천천히 분석하고 AI 댓글을 만들어요. "
                                "'검토 대기' 항목을 골라 댓글을 고른 뒤 승인해 주세요.")
             self._shown_sig = None
             return
@@ -872,8 +876,6 @@ class MainWindow(QMainWindow):
             if v.status in ("approved", "done") and v.comment_text:
                 texts = [v.comment_text, ""]
                 warns = [[], []]
-            single = v.status in ("approved", "done") and bool(v.comment_text)
-            self.cands[1].setVisible(not single)
             for i, c in enumerate(self.cands):
                 c.edit.setPlainText(texts[i])
                 c.warn.setText(("⚠ " + " / ".join(warns[i])) if warns[i] else "")
@@ -916,17 +918,17 @@ class MainWindow(QMainWindow):
         if busy:
             g = "⏳ 분석 중이에요. 잠시만 기다려 주세요."
         elif v.status == "review":
-            g = ("📝 마음에 드는 후보를 고르고 필요하면 직접 고친 뒤 [승인하고 등록하러 가기]를 눌러 주세요.\n"
+            g = ("📝 AI 댓글을 확인하고 필요하면 직접 고친 뒤 [승인하고 등록하러 가기]를 눌러 주세요.\n"
                  + ("테스트 모드라 승인해도 실제 등록하지 않고 기록만 남겨요." if mode == MODE_TEST else
                     "누르면 브라우저에 이 이웃 글의 댓글 창이 열리고 입력칸에 댓글이 바로 써져요. 확인 후 [등록]만 직접 눌러 주세요."))
         elif v.status == "approved":
-            g = ("1) 브라우저 댓글 칸에 미리 써 둔 내용을 확인하고 (비어 있으면 [✍ 다시 써 넣기], 다른 후보로 바꾸려면 [↩ 승인 취소])\n"
+            g = ("1) 브라우저 댓글 칸에 미리 써 둔 내용을 확인하고 (비어 있으면 [✍ 다시 써 넣기], 내용을 고치려면 [↩ 승인 취소])\n"
                  "2) 빨간 테두리 [등록] 버튼을 직접 클릭\n"
                  "3) 등록되면 자동으로 확인해서 답방 완료로 기록하고, 브라우저 창 위쪽에 [▶ 다음 블로그로] 버튼을 띄워요. 누르면 다음 이웃 블로그가 열려요.\n"
                  "자동 확인이 늦으면 [✅ 등록했어요]를 누르면 바로 답방 완료로 기록돼요. 등록 안 하고 둔 이웃은 10분쯤 뒤 '검토 대기'로 돌아와요.")
         elif v.status == "done":
             g = ("🎉 답방 완료! 브라우저 창 위쪽의 [▶ 다음 블로그로] (또는 여기 [▶ 다음 블로그 열기])를 누르면 "
-                 "다음 '검토 대기' 이웃 블로그가 열리고 댓글 칸에 후보 1이 써져요."
+                 "다음 '검토 대기' 이웃 블로그가 열리고 댓글 칸에 AI 댓글이 써져요."
                  if left is not None else "🎉 답방 완료! 다음 '검토 대기' 이웃이 아직 없어요. 분석이 끝나면 [▶ 다음 블로그 열기]가 켜져요.")
         elif v.status == "pending":
             g = "대기 중이에요. [작업 시작]을 누르면 순서대로 분석해요."
@@ -1037,7 +1039,7 @@ class MainWindow(QMainWindow):
         self._refresh_run()
 
     def _approve(self, auto: bool = False):
-        """auto=True: 답방을 끝내고 다음 이웃으로 넘어갈 때 후보 1을 자동으로 써 두기(확인 창 없이)."""
+        """auto=True: 답방을 끝내고 다음 이웃으로 넘어갈 때 AI 댓글을 자동으로 써 두기(확인 창 없이)."""
         v = self.current
         if not v or v.status != "review":
             return
@@ -1097,14 +1099,14 @@ class MainWindow(QMainWindow):
             return
         self.db.update_visit(v.id, status="approved", comment_text=text, approved_at=now())
         QGuiApplication.clipboard().setText(text)
-        who = (f"다음 이웃 {v.nickname}님 블로그를 열고 댓글(후보 1)을" if auto
+        who = (f"다음 이웃 {v.nickname}님 블로그를 열고 AI 댓글을" if auto
                else f"{v.nickname}님 댓글을 승인했어요. 블로그를 열고 댓글 칸에")
         _allow_browser_to_front()
         # 바로 써 두고, 스팸 방지 간격이 남았으면 그 시간 동안만 브라우저의 [등록] 버튼을 잠가 둔다
         self.engine.submit("draft", v.id, wait_sec)
         self._append_log(f"{who} 바로 써 둘게요(복사도 해 뒀어요)."
                          + (f" 스팸 방지로 {wait_sec}초 동안은 [등록]이 잠겨 있어요." if wait_sec else "")
-                         + (" 다른 후보로 바꾸려면 [↩ 승인 취소]를 눌러 주세요." if auto else ""))
+                         + (" 고치려면 [↩ 승인 취소]를 눌러 주세요." if auto else ""))
         self._shown_sig = None
         self._refresh_run()
         if not self._guide_shown and not auto:
@@ -1153,7 +1155,7 @@ class MainWindow(QMainWindow):
             return
         self.db.update_visit(v.id, status="review", comment_text=None, approved_at=None)
         self._verify_failed.discard(v.id)
-        self._append_log(f"{v.nickname}님 승인을 취소했어요. 후보를 고르거나 고친 뒤 다시 [승인]을 눌러 주세요. (브라우저 탭은 그대로 다시 써요)")
+        self._append_log(f"{v.nickname}님 승인을 취소했어요. 댓글을 고친 뒤 다시 [승인]을 눌러 주세요. (브라우저 탭은 그대로 다시 써요)")
         self._shown_sig = None
         self._refresh_run()
 
@@ -1207,7 +1209,7 @@ class MainWindow(QMainWindow):
         return False
 
     def _open_next(self) -> str:
-        """[▶ 다음 블로그 열기]: 다음 '검토 대기' 이웃을 고르고, 그 블로그 댓글 창을 열어 후보 1을 써 둔다.
+        """[▶ 다음 블로그 열기]: 다음 '검토 대기' 이웃을 고르고, 그 블로그 댓글 창을 열어 AI 댓글을 써 둔다.
 
         바로 열지 못하면 그 이유(브라우저 버튼 아래에도 보여 줌)를 돌려준다.
         """

@@ -50,10 +50,12 @@ def test_style_check_rules():
 
 
 def test_candidates_parse_and_dedupe():
-    data = {"candidate_1": "\"전나무숲길 산책 넘 힐링이겠어용ㅎㅎ 다람쥐도 귀엽네요 🐿️\"", "candidate_2": "전나무숲길 산책 넘 힐링이겠어용ㅎㅎ 다람쥐도 귀엽네요 🐿️", "mentioned_details": []}
+    text = "전나무숲길 산책 넘 힐링이겠어용ㅎㅎ 다람쥐도 귀엽네요 🐿️"
+    data = {"candidate_1": f"\"{text}\"", "mentioned_details": []}
     c = _to_candidates(data, [], 0.55)
-    assert not c[0].text.startswith('"')
-    assert any("비슷" in w for w in c[1].warnings)  # 두 후보가 서로 너무 비슷함
+    assert len(c) == 1 and not c[0].text.startswith('"')  # 댓글은 1개만
+    c = _to_candidates(data, [text], 0.55)
+    assert any("비슷" in w for w in c[0].warnings)  # 최근 댓글과 너무 비슷함
 
 
 def test_cost():
@@ -311,3 +313,45 @@ def test_post_body_is_read_only_up_to_1000_chars_by_default(tmp_path):
     except Exception:
         pass
     assert len(seen.get("body", "")) == 1000
+
+
+def test_post_body_ignores_photos_and_photo_captions():
+    """상대 글 본문은 글만 읽는다: 사진 칸(사진·사진 설명·'존재하지 않는 이미지') 은 통째로 뺀다."""
+    from playwright.sync_api import sync_playwright
+
+    from kkaebi.naver.browser import load_selectors
+    from kkaebi.naver.posts import _EXTRACT_JS
+
+    html = """<div class='se-main-container'>
+      <div class='se-component se-text'><p>오늘은 감자전을 부쳤어요 정말 맛있었어요</p></div>
+      <div class='se-component se-image'><div class='se-module-image'><img alt='감자전 사진'></div>
+        <div class='se-module se-module-text se-caption'><p>노릇노릇한 감자전 사진</p></div></div>
+      <div class='se-component se-imageGroup'><p>존재하지 않는 이미지입니다.</p><p>가게 외관 모습</p></div>
+      <div class='se-component se-imageStrip'><p>존재하지 않는 이미지입니다.</p></div>
+      <figure><img src=''><figcaption>옛날 편집기 사진 설명</figcaption></figure>
+      <div class='se-component se-text'><p>다음엔 김치전도 해 볼래요</p></div>
+    </div>"""
+    with sync_playwright() as pw:
+        import glob
+
+        import pytest
+        exe = (glob.glob("/opt/pw-browsers/chromium-*/chrome-linux*/chrome") or [None])[0]
+        tries = [{"executable_path": exe}] if exe else []
+        tries += [{"channel": "chrome"}, {"channel": "msedge"}, {}]
+        br = None
+        for kw in tries:
+            try:
+                br = pw.chromium.launch(**kw)
+                break
+            except Exception:
+                continue
+        if br is None:
+            pytest.skip("브라우저가 없는 환경")
+        p = br.new_page()
+        p.set_content(html)
+        data = p.evaluate(_EXTRACT_JS, load_selectors())
+        br.close()
+    body = clean_body(data["body"])
+    assert "감자전을 부쳤어요" in body and "김치전" in body
+    for photo_text in ("노릇노릇한", "가게 외관", "존재하지 않는", "옛날 편집기", "감자전 사진"):
+        assert photo_text not in body, body

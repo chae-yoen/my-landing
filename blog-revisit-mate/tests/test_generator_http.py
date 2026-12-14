@@ -53,7 +53,6 @@ def _gen(model="claude-opus-5-5"):
 
 
 GOOD = {"candidate_1": "옥수수 감자채전에 수란을 톡 터뜨려 먹으면 넘 맛있겠어용ㅎㅎ 진미채랑 크림치즈 조합도 신선하네요 😋",
-        "candidate_2": "가장자리가 과자처럼 바삭하다니 식감이 궁금해지네요! 저녁엔 웨이팅이 있다는 팁도 참고할게요 🥔",
         "mentioned_details": ["옥수수 감자채전", "수란"]}
 
 
@@ -74,14 +73,17 @@ def test_request_shape_and_parse():
     assert "thinking" not in body and "temperature" not in body
     assert "<post>" in body["messages"][0]["content"] and "예전 댓글" in body["messages"][0]["content"]
     assert "데이터" in body["system"][0]["text"]
-    assert [c.text for c in res.candidates] == [GOOD["candidate_1"], GOOD["candidate_2"]]
+    assert [c.text for c in res.candidates] == [GOOD["candidate_1"]]  # 댓글 1개만
+    schema = body["output_config"]["format"]["schema"]
+    assert schema["required"] == ["candidate_1", "mentioned_details"] and "candidate_2" not in schema["properties"]
+    assert "1개" in body["messages"][0]["content"]
     assert all(not [w for w in c.warnings if not w.startswith("참고:")] for c in res.candidates), res.candidates
     assert len(res.usage) == 1 and abs(res.usage[0].cost_usd - (2500 * 4 + 400 * 20) / 1e6) < 1e-9
 
 
 def test_haiku_no_fallback_and_auto_regenerate():
     REQUESTS.clear()
-    bad = {"candidate_1": "정말 맛있어 보입니다ㅋㅋㅋ", "candidate_2": GOOD["candidate_2"], "mentioned_details": []}
+    bad = {"candidate_1": "정말 맛있어 보입니다ㅋㅋㅋ", "mentioned_details": []}
     RESPONSES[:] = [_msg(json.dumps(bad, ensure_ascii=False), "claude-haiku-5-5"),
                     _msg(json.dumps(GOOD, ensure_ascii=False), "claude-haiku-5-5")]
     g, srv = _gen("claude-haiku-5-5")

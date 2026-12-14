@@ -50,8 +50,8 @@ SAFETY_BLOCK = """\
 
 OUTPUT_BLOCK = """\
 <output>
-서로 다른 문장 구조와 시작 표현을 가진 댓글 후보 2개를 만든다.
-- candidate_1, candidate_2 에 댓글 본문만 넣는다(따옴표, 번호, 설명 없이).
+댓글 1개를 만든다.
+- candidate_1 에 댓글 본문만 넣는다(따옴표, 번호, 설명 없이).
 - mentioned_details 에는 댓글에서 언급한 게시글 속 구체적 요소(메뉴, 장소, 제품 등)를 짧게 적는다.
 </output>
 """
@@ -78,7 +78,7 @@ def build_user_message(title: str, body: str, recent_comments: list[str], feedba
             "<revision_note>\n이전 초안이 아래 규칙을 어겼다. 이번에는 지켜서 다시 써 줘.\n"
             f"{feedback}\n</revision_note>"
         )
-    parts.append("위 게시글에 남길 답방 댓글 후보 2개를 작성해 줘.")
+    parts.append("위 게시글에 남길 답방 댓글 1개를 작성해 줘.")
     return "\n\n".join(parts)
 
 
@@ -86,9 +86,8 @@ COMMENT_SCHEMA = {
     "type": "object",
     "properties": {
         "candidate_1": {"type": "string"},
-        "candidate_2": {"type": "string"},
         "mentioned_details": {"type": "array", "items": {"type": "string"}},
     },
-    "required": ["candidate_1", "candidate_2", "mentioned_details"],
+    "required": ["candidate_1", "mentioned_details"],
     "additionalProperties": False,
 }

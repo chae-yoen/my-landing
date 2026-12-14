@@ -18,9 +18,9 @@ from ..config import MODEL_CHOICES, SettingsStore, data_dir
 from ..db import STATUS_LABELS, Database
 from ..export import export_csv, export_xlsx
 
-# 댓글 1개 생성 시 대략적인 토큰 수(시스템 프롬프트+본문 입력, 후보 2개+생각 출력)
+# 댓글 1개 생성 시 대략적인 토큰 수(시스템 프롬프트+본문 입력, 댓글 1개+생각 출력)
 EST_INPUT_TOKENS = 3000
-EST_OUTPUT_TOKENS = 900
+EST_OUTPUT_TOKENS = 700
 
 
 def _muted(text: str) -> QLabel:
