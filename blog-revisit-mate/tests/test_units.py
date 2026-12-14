@@ -215,11 +215,14 @@ def test_public_list_no_posts_is_confirmed_with_logged_in_list():
             return self.mine
 
     v = SimpleNamespace(blog_id="nb")
-    eng = SimpleNamespace(logged_in=True)
-    pr = FakePR([new])
+    cur = {}
+    # 로그인한 목록은 브라우저로 읽음(분석 스레드에선 엔진에 맡겨서 10초 안에서만)
+    eng = SimpleNamespace(logged_in=True,
+                          _browser_call=lambda kind, bid: getattr(cur["pr"], {"logged_list": "logged_in_list"}[kind])(bid))
+    pr = cur["pr"] = FakePR([new])
     assert Engine._pick_post(eng, pr, v, []) is new and pr.asked == 1
     # 로그인해서 봐도 글이 없으면 그대로 건너뜀
-    pr = FakePR([])
+    pr = cur["pr"] = FakePR([])
     try:
         Engine._pick_post(eng, pr, v, [])
         raise AssertionError("should skip")
@@ -227,7 +230,7 @@ def test_public_list_no_posts_is_confirmed_with_logged_in_list():
         assert e.kind == "no_posts"
     # 로그인 안 했으면 다시 확인하지 않음 / 다른 이유(댓글 적음 등)도 다시 확인하지 않음
     eng.logged_in = False
-    pr = FakePR([new])
+    pr = cur["pr"] = FakePR([new])
     try:
         Engine._pick_post(eng, pr, v, [])
         raise AssertionError("should skip")
@@ -355,3 +358,30 @@ def test_post_body_ignores_photos_and_photo_captions():
     assert "감자전을 부쳤어요" in body and "김치전" in body
     for photo_text in ("노릇노릇한", "가게 외관", "존재하지 않는", "옛날 편집기", "감자전 사진"):
         assert photo_text not in body, body
+
+
+def test_post_html_parser_reads_text_only_like_the_browser():
+    from kkaebi.naver.browser import load_selectors
+    from kkaebi.naver.postfetch import parse_post_html
+    from kkaebi.naver.posts import clean_body
+
+    html = """<!doctype html><html><head><meta property="og:title" content="제목 메타"><title>t</title></head><body>
+    <div id="_post_property" style="display:none" commentCount="12" commentEnable="false"></div>
+    <div class="blog_profile">프로필 이웃추가</div>
+    <div class="se-main-container">
+      <div class="se-component se-documentTitle"><div class="se-title-text">진짜 제목</div></div>
+      <div class="se-component se-text"><p class="se-text-paragraph">첫 문단이에요 &amp; 반가워요</p>
+      <p class="se-text-paragraph">둘째<br>줄</p></div>
+      <div class="se-component se-image"><img src="x.jpg"><div class="se-module se-caption"><p>사진설명노릇노릇</p></div></div>
+      <div class="se-component se-text"><p style="display:none">숨은글</p><p>마지막 문단</p></div>
+      <script>var x = "스크립트";</script>
+      <div class="revenue_unit_wrap">광고</div>
+    </div>
+    <div class="post_tag">#태그</div></body></html>"""
+    d = parse_post_html(html, load_selectors())
+    body = clean_body(d["body"])
+    assert d["title"] == "진짜 제목"
+    assert body.splitlines() == ["첫 문단이에요 & 반가워요", "둘째", "줄", "마지막 문단"], body
+    assert d["comment_enable"] is False and d["comment_count"] == 12
+    none = parse_post_html("<html><body><p>비공개 글입니다.</p></body></html>", load_selectors())
+    assert none["body"] is None and "비공개" in none["pageText"] and none["comment_enable"] is None

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import sys
 import time
 
@@ -24,6 +25,8 @@ from . import style
 from .dialogs import AddNeighborsDialog, HistoryDialog, SettingsDialog
 from .remote_api import RemoteApi
 from .icon import app_icon
+
+log = logging.getLogger(__name__)
 
 FILTERS = [
     ("전체", None),
@@ -207,7 +210,7 @@ class MainWindow(QMainWindow):
         self._unstick_at = 0.0
         self._stuck_hinted = 0.0
         self._stuck_timer = QTimer(self)
-        self._stuck_timer.setInterval(10_000)
+        self._stuck_timer.setInterval(1_000)
         self._stuck_timer.timeout.connect(self._check_stuck)
         # 다른 일을 하거나 자리를 비워도 분석이 계속되게: 작업 중엔 PC가 절전(잠자기)에 들어가지 않게 한다
         self._awake = False
@@ -1243,24 +1246,30 @@ class MainWindow(QMainWindow):
             _set_keep_awake(want)
 
     def _check_stuck(self):
-        """분석 한 단계가 제한 시간을 넘긴 뒤 20초 넘게 아무 진척이 없으면, 브라우저가 대답을 안 하는 것.
-        깨비 브라우저만 닫았다가 다시 열어서 그 이웃부터 이어서 하게 한다(평소 쓰는 브라우저는 그대로).
+        """엔진이 분석 대신 브라우저로 읽어 주다가 그 이웃의 10초를 넘기고도 3초 넘게 아무 진척이 없으면,
+        브라우저가 대답을 안 하는 것(그동안 댓글 창 열기 등이 밀림). 깨비 브라우저만 닫았다가 다시 연다.
+        분석 자체는 분석 스레드가 10초 시계대로 이미 다음 이웃으로 넘어가 있다.
         단, 사용자가 댓글을 쓰는 중인 탭이 있으면 그 글이 날아가지 않게 닫지 않고 알려만 준다."""
         e = self.engine
-        if not e.pipeline_on or e.paused or e.stuck_for() < 20 or time.time() - self._unstick_at < 120:
+        if not e.pipeline_on or e.paused or e.stuck_for() < 3 or time.time() - self._unstick_at < 30:
             return
         done = e._done_tab["visit_id"] if e._done_tab else None
         if any(k != done for k in list(e._draft_pages)):
             if time.time() - self._stuck_hinted > 300:
                 self._stuck_hinted = time.time()
-                self._append_log("⚠ 분석이 한 이웃에서 오래 멈춰 있어요. 지금 댓글을 등록한 뒤 [🔄 새로고침]을 누르면 바로 풀려요.")
+                self._append_log("⚠ 브라우저가 잠깐 멈춰 있어요. 지금 댓글을 등록한 뒤 [🔄 새로고침]을 누르면 바로 풀려요. (분석은 계속 다음 이웃으로 넘어가요)")
             return
         self._unstick_at = time.time()
+        import threading
+
         from ..config import browser_profile_dir
         from ..naver.proc import kill_profile_browsers
 
-        self._append_log("🔧 브라우저가 한 블로그에서 멈춰 있어서, 그 이웃은 이유와 함께 건너뛰고 깨비 브라우저만 다시 열어 다음 이웃부터 이어서 할게요. (평소 쓰는 브라우저는 그대로예요)")
-        kill_profile_browsers(browser_profile_dir(demo=self.store.get().demo_mode))
+        log.info("engine stuck %.1fs in a browser read; restarting the work browser", e.stuck_for())
+        self._append_log("🔧 브라우저가 대답을 안 해서 깨비 브라우저만 다시 열게요. (분석은 이미 다음 이웃으로 넘어갔고, 평소 쓰는 브라우저는 그대로예요)")
+        prof = browser_profile_dir(demo=self.store.get().demo_mode)
+        # 닫는 데 몇 초 걸릴 수 있어서 화면이 굳지 않게 뒤에서
+        threading.Thread(target=kill_profile_browsers, args=(prof,), daemon=True).start()
 
     # ================================================================ 휴대폰 리모컨
     def remote_active(self) -> bool:

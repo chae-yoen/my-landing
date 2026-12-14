@@ -695,7 +695,8 @@ def test_one_slow_neighbor_does_not_block_the_run(env, monkeypatch):
     assert got.status == "skipped", got.status
     assert "초 안에 분석이 안 끝나서" in got.error_reason and "단계에서" in got.error_reason, got.error_reason
     assert "[다시 분석]" in got.error_reason
-    assert eng.browser.work_tab_renewals > renew0  # 다음 이웃은 새 분석용 탭으로
+    # 본문을 바로 받는 방식이라 분석용 탭을 쓰지 않았으니 창을 새로 만들지도 않는다(창이 자꾸 떴다 닫히지 않게)
+    assert eng.browser.work_tab_renewals == renew0
     assert any("⏱" in m and "건너뜀" in m for m in logs), logs
     assert eng._step_deadline == 0.0 and eng._stage == ""
     eng.stop(silent=True)
@@ -847,6 +848,7 @@ def test_time_limit_still_skips_even_if_a_step_swallows_the_signal(env, monkeypa
     from kkaebi.naver import comments as cm
 
     eng, db, store = env
+    monkeypatch.setattr(eng, "_http_off_until", float("inf"))  # 로그인한 브라우저로 읽는 길(공개 글이 아닐 때)을 시험
     v = _one_pending(eng, db)
     monkeypatch.setattr(type(eng), "_STEP_LIMIT", 0.6)
     real = cm.CommentReader.collect
@@ -872,6 +874,7 @@ def test_user_can_skip_while_analyzing(env, monkeypatch):
     from kkaebi.naver import comments as cm
 
     eng, db, store = env
+    monkeypatch.setattr(eng, "_http_off_until", float("inf"))  # 로그인한 브라우저로 읽는 길(공개 글이 아닐 때)을 시험
     v = _one_pending(eng, db)
     real = cm.CommentReader.collect
 
@@ -976,6 +979,7 @@ def test_approve_interrupts_slow_analysis_without_skipping_the_neighbor(env, mon
     from kkaebi.naver import comments as cm
 
     eng, db, store = env
+    monkeypatch.setattr(eng, "_http_off_until", float("inf"))  # 로그인한 브라우저로 읽는 길(공개 글이 아닐 때)을 시험
     rid = db.list_runs()[0]["id"]
     other = _by_blog(db, rid)["forest_walk"]
     _reset(eng, db, other)
@@ -1012,6 +1016,7 @@ def test_user_skip_cuts_a_slow_page_right_away(env, monkeypatch):
     from kkaebi.naver import comments as cm
 
     eng, db, store = env
+    monkeypatch.setattr(eng, "_http_off_until", float("inf"))  # 로그인한 브라우저로 읽는 길(공개 글이 아닐 때)을 시험
     v = _one_pending(eng, db)
 
     def collect(self, h, *a, hook=None, **k):
@@ -1040,6 +1045,7 @@ def test_skip_pressed_mid_wait_on_frozen_page_cuts_fast_and_clears_tab(env, monk
     from kkaebi.naver import comments as cm
 
     eng, db, store = env
+    monkeypatch.setattr(eng, "_http_off_until", float("inf"))  # 로그인한 브라우저로 읽는 길(공개 글이 아닐 때)을 시험
     v = _one_pending(eng, db)
     seen = {}
 
@@ -1099,6 +1105,7 @@ def test_collect_does_not_wait_behind_slow_analysis(env, monkeypatch):
     from kkaebi.naver import comments as cm
 
     eng, db, store = env
+    monkeypatch.setattr(eng, "_http_off_until", float("inf"))  # 로그인한 브라우저로 읽는 길(공개 글이 아닐 때)을 시험
     v = _one_pending(eng, db)
 
     def collect(self, h, *a, hook=None, **k):
@@ -1195,6 +1202,7 @@ def test_analysis_reads_only_the_post_body_not_neighbor_comments(env, monkeypatc
     from kkaebi.naver import comments as cm
 
     eng, db, store = env
+    monkeypatch.setattr(eng, "_http_off_until", float("inf"))  # 로그인한 브라우저로 읽는 길(공개 글이 아닐 때)을 시험
     v = _one_pending(eng, db)
     real = cm.CommentReader.collect
     calls, fetched = [], []
@@ -1282,3 +1290,100 @@ def test_comment_tab_opens_fast_even_if_naver_stalls_the_first_request(env):
                 r.abort()
             except Exception:
                 pass
+
+
+def test_post_is_read_without_the_browser_and_no_analysis_tab_is_opened(env):
+    """공개 글 본문은 브라우저 탭 없이 바로 받아 읽는다 → 분석 중에 빈 창이 떴다 닫혔다 하지 않는다."""
+    eng, db, store = env
+    v = _one_pending(eng, db, "food_lover")
+    b = eng._ensure_browser()
+    pages0 = len(b.ctx.pages)
+    nav0 = b._last_nav
+    eng._next_step_at = 0
+    t0 = time.time()
+    eng._pipeline_step()
+    got = db.get_visit(v.id)
+    assert got.status in ("generating", "review") and got.target_body, (got.status, got.error_reason)
+    assert "노릇노릇" not in got.target_body  # 사진 설명은 안 읽음
+    assert time.time() - t0 < 3
+    assert b._last_nav == nav0 and len(b.ctx.pages) == pages0  # 화면 이동도, 새 탭도 없음
+    eng.stop(silent=True)
+
+
+def test_skip_during_slow_post_download_moves_on_at_once(env):
+    """본문을 받는 게 느려도 [건너뛰기]를 누르면 기다리지 않고 바로 '사용자가 건너뜀'으로 넘어간다."""
+    import threading
+
+    eng, db, store = env
+    v = _one_pending(eng, db, "cafe_hopper")
+    srv = eng._ensure_browser().demo_server
+    srv.http_delay = 6.0
+    try:
+        threading.Timer(0.3, lambda: eng.request_skip(v.id)).start()
+        eng._next_step_at = 0
+        t0 = time.time()
+        eng._pipeline_step()
+        took = time.time() - t0
+    finally:
+        srv.http_delay = 0.0
+    got = db.get_visit(v.id)
+    assert got.status == "skipped" and got.error_reason == "사용자가 건너뜀", (got.status, got.error_reason)
+    assert took < 1.2, took
+    assert eng._cur_vid is None and eng._skip_req is None
+    eng.stop(silent=True)
+
+
+def test_ten_second_limit_holds_even_if_the_browser_thread_is_frozen(env, monkeypatch):
+    """분석은 분석 스레드가 하므로, 브라우저(엔진 스레드)가 통째로 멈춰 있어도 제한 시간이 되면 이유와 함께 넘어간다.
+    (로그인한 브라우저로 읽어야 하는 글인데 엔진이 대답이 없는 경우를 흉내: 엔진 쪽 일을 아무도 처리하지 않음)"""
+    import threading
+
+    eng, db, store = env
+    eng._ensure_browser()
+    v = _one_pending(eng, db, "forest_walk")
+    monkeypatch.setattr(type(eng), "_STEP_LIMIT", 1.0)
+    monkeypatch.setattr(eng, "_http_off_until", float("inf"))  # 본문을 바로 못 받음 → 브라우저로 읽어야 함
+    monkeypatch.setattr(eng, "_browser_tid", threading.get_ident())  # 이 스레드 = 엔진(아무 일도 안 함 = 멈춤)
+    res = {}
+
+    def analyzer():
+        t0 = time.time()
+        eng._pipeline_step()
+        res["took"] = time.time() - t0
+
+    th = threading.Thread(target=analyzer)
+    th.start()
+    th.join(6)
+    assert not th.is_alive()
+    got = db.get_visit(v.id)
+    assert got.status == "skipped" and "초 안에 분석이 안 끝나서" in got.error_reason, (got.status, got.error_reason)
+    assert res["took"] < 1.6, res
+    # 엔진에 맡겼던 일은 '그만둠' 표시가 돼 있어서, 나중에 엔진이 풀려도 아무것도 안 하고 끝난다
+    import queue as _q
+    left = []
+    while True:
+        try:
+            left.append(eng._q.get_nowait())
+        except _q.Empty:
+            break
+    jobs = [j for j in left if j[0] == "an_browser"]
+    assert jobs and jobs[0][1][2]["abandoned"] is True
+    monkeypatch.setattr(eng, "_browser_tid", None)
+    eng._job_an_browser(*jobs[0][1])
+    assert isinstance(jobs[0][1][2]["err"], Exception)
+    assert db.get_visit(v.id).status == "skipped"
+    eng.stop(silent=True)
+
+
+def test_already_commented_and_comment_disabled_posts_are_skipped_without_the_browser(env):
+    eng, db, store = env
+    eng.my_blog_id = eng._ensure_browser().demo_server.MY_ID
+    for blog, word in (("hotel_note", "이미"), ("nocomment_blog", "댓글을 쓸 수 없는")):
+        v = _one_pending(eng, db, blog)
+        nav0 = eng.browser._last_nav
+        eng._next_step_at = 0
+        eng._pipeline_step()
+        got = db.get_visit(v.id)
+        assert got.status == "skipped" and word in got.error_reason, (blog, got.status, got.error_reason)
+        assert eng.browser._last_nav == nav0
+        eng.stop(silent=True)

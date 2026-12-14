@@ -1,0 +1,293 @@
+"""이웃 게시글 본문을 브라우저 없이 바로 받아 읽는다(분석용).
+
+네이버 모바일 블로그 글 주소(m.blog.naver.com/아이디/글번호)는 본문을 화면 HTML 안에 그대로 담아 보내 준다.
+그래서 브라우저 탭을 열어 화면이 다 뜨기를 기다리지 않고, 공개 글 HTML 한 장만 받아 본문 글자만 뽑는다.
+- 보통 0.5~1초면 끝나고, 브라우저가 멈칫해도 영향을 받지 않는다.
+- 받는 동안 [건너뛰기]를 누르면 기다리던 걸 그냥 버리고 바로 다음 이웃으로 간다(브라우저를 붙잡지 않으니까).
+- 로그인 정보(쿠키)는 쓰지도 보내지도 않는다. 누구나 볼 수 있는 공개 글만 이렇게 읽고,
+  이웃 공개 글처럼 로그인해야 보이는 글은 원래 방식(로그인한 브라우저)으로 읽는다.
+- 사진·캡션·광고·태그·댓글은 읽지 않는다(브라우저에서 읽을 때와 같은 규칙: selectors.json 의 post_remove).
+"""
+from __future__ import annotations
+
+import gzip
+import re
+import urllib.error
+import urllib.request
+from html.parser import HTMLParser
+
+from . import urls
+
+_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+       "Chrome/131.0.0.0 Safari/537.36")
+
+_VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track",
+         "wbr"}
+# 브라우저에서 읽을 때(_EXTRACT_JS)와 같은 '줄 바꿈 블록'
+_BLOCK = {"p", "div", "li", "br", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "section", "article", "blockquote",
+          "ul", "ol", "table", "figcaption", "dd", "dt"}
+_RAW_TEXT = {"script", "style", "noscript", "textarea", "template"}
+LIMIT = 6000  # 본문은 앞부분만 있으면 됨(브라우저 쪽과 같은 값)
+
+
+class TooManyRequests(Exception):
+    """네이버가 '잠깐 쉬어 달라'(429)고 답함."""
+
+
+def fetch_post_html(blog_id: str, log_no: str, timeout: float = 8.0) -> str | None:
+    """공개 글 HTML 을 받는다. 못 받으면 None (그러면 원래 방식으로 브라우저에서 읽음)."""
+    req = urllib.request.Request(urls.mobile_post_url(blog_id, log_no), headers={
+        "User-Agent": _UA, "Accept": "text/html", "Accept-Language": "ko-KR,ko;q=0.9", "Accept-Encoding": "gzip",
+    })
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            raw, enc = r.read(), r.headers.get("Content-Encoding")
+    except urllib.error.HTTPError as e:
+        if e.code == 429:
+            raise TooManyRequests() from e
+        return None
+    if enc == "gzip":
+        raw = gzip.decompress(raw)
+    return raw.decode("utf-8", "replace")
+
+
+# ------------------------------------------------------------------ 아주 작은 HTML 트리
+class _El:
+    __slots__ = ("tag", "attrs", "kids", "parent", "cls")
+
+    def __init__(self, tag: str, attrs: dict, parent):
+        self.tag = tag
+        self.attrs = attrs
+        self.kids: list = []  # _El 또는 str(글자)
+        self.parent = parent
+        self.cls = set((attrs.get("class") or "").split())
+
+
+class _Tree(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.root = _El("#root", {}, None)
+        self.cur = self.root
+        self.props: dict | None = None  # <div id="_post_property" ...> 의 속성(댓글 허용·댓글 수)
+
+    def handle_starttag(self, tag, attrs):
+        a = {k.lower(): (v if v is not None else "") for k, v in attrs}
+        if self.props is None and a.get("id") == "_post_property":
+            self.props = {k.lower(): v for k, v in a.items()}
+        el = _El(tag, a, self.cur)
+        self.cur.kids.append(el)
+        if tag not in _VOID:
+            self.cur = el
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+        if tag not in _VOID and self.cur.tag == tag:
+            self.cur = self.cur.parent
+
+    def handle_endtag(self, tag):
+        # 닫는 태그가 어긋나 있으면(HTML 에선 흔함) 가장 가까운 같은 태그까지 닫는다. 없으면 무시
+        n = self.cur
+        while n is not None and n.tag != tag:
+            n = n.parent
+        if n is not None and n.parent is not None:
+            self.cur = n.parent
+
+    def handle_data(self, data):
+        self.cur.kids.append(data)
+
+
+# ------------------------------------------------------------------ 간단한 CSS 선택자(selectors.json 에 쓰는 정도만)
+_SIMPLE = re.compile(r"""([a-zA-Z][\w-]*)|\.([\w-]+)|\#([\w-]+)|\[([\w-]+)(?:([*^$]?=)['"]?([^'"\]]*)['"]?)?\]""")
+
+
+def _parse_simple(s: str):
+    parts, pos = [], 0
+    while pos < len(s):
+        m = _SIMPLE.match(s, pos)
+        if not m:
+            return None  # 모르는 문법: 이 선택자는 쓰지 않음
+        parts.append(m.groups())
+        pos = m.end()
+    return parts
+
+
+def _compile(sel: str):
+    chain = []
+    for tok in sel.split():
+        p = _parse_simple(tok)
+        if p is None:
+            return None
+        chain.append(p)
+    return chain or None
+
+
+def _match_simple(el: _El, parts) -> bool:
+    for tag, cls, idv, attr, op, val in parts:
+        if tag and el.tag != tag.lower():
+            return False
+        if cls and cls not in el.cls:
+            return False
+        if idv and el.attrs.get("id") != idv:
+            return False
+        if attr:
+            have = el.attrs.get(attr.lower())
+            if have is None:
+                return False
+            if op == "=" and have != val:
+                return False
+            if op == "*=" and val not in have:
+                return False
+            if op == "^=" and not have.startswith(val):
+                return False
+            if op == "$=" and not have.endswith(val):
+                return False
+    return True
+
+
+def _matches(el: _El, chain) -> bool:
+    if not _match_simple(el, chain[-1]):
+        return False
+    i, n = len(chain) - 2, el.parent
+    while i >= 0 and n is not None:
+        if n.tag != "#root" and _match_simple(n, chain[i]):
+            i -= 1
+        n = n.parent
+    return i < 0
+
+
+def _iter(el: _El):
+    stack = [el]
+    while stack:
+        n = stack.pop()
+        yield n
+        stack.extend(k for k in reversed(n.kids) if isinstance(k, _El))
+
+
+def _find(root: _El, chain):
+    for n in _iter(root):
+        if n.tag != "#root" and _matches(n, chain):
+            return n
+    return None
+
+
+def _hidden(el: _El) -> bool:
+    st = (el.attrs.get("style") or "").replace(" ", "").lower()
+    return "display:none" in st or "visibility:hidden" in st or "hidden" in el.attrs
+
+
+def _text(el: _El, skip=None, limit: int = LIMIT) -> str:
+    out: list[str] = []
+    got = 0
+
+    def walk(n):
+        nonlocal got
+        for k in n.kids:
+            if got > limit:
+                return
+            if isinstance(k, str):
+                out.append(k)
+                got += len(k)
+                continue
+            if k.tag in _RAW_TEXT or _hidden(k) or (skip and skip(k)):
+                continue
+            if k.tag == "br":
+                out.append("\n")
+                continue
+            walk(k)
+            if k.tag in _BLOCK:
+                out.append("\n")
+
+    walk(el)
+    return "".join(out)
+
+
+def parse_post_html(html_text: str, sel: dict) -> dict:
+    """받은 HTML 에서 제목·본문 글자·댓글 허용 여부를 뽑는다(브라우저의 _EXTRACT_JS 와 같은 결과 모양).
+
+    반환: {title, body(None=본문 영역 없음), pageText, comment_enable(None=모름), comment_count(None=모름)}
+    """
+    t = _Tree()
+    try:
+        t.feed(html_text or "")
+        t.close()
+    except Exception:  # noqa: BLE001  아주 망가진 HTML
+        pass
+    root = t.root
+
+    title = ""
+    for s in sel.get("post_title", []):
+        ch = _compile(s)
+        if not ch:
+            continue
+        e = _find(root, ch)
+        if e is None:
+            continue
+        title = (e.attrs.get("content") or _text(e, limit=500) or "").strip()
+        if title:
+            break
+
+    remove = [c for c in (_compile(s) for s in sel.get("post_remove", [])) if c]
+
+    def skip(el):
+        return any(_matches(el, c) for c in remove)
+
+    body = None
+    for s in sel.get("post_content", []):
+        ch = _compile(s)
+        if not ch:
+            continue
+        c = _find(root, ch)
+        if c is not None:
+            body = _text(c, skip)
+            break
+
+    bodies = [n for n in root.kids if isinstance(n, _El)]
+    page_text = _text(bodies[0] if len(bodies) == 1 else root, limit=4000)[:4000]
+
+    props = t.props or {}
+    ce = (props.get("commentenable") or "").strip().lower()
+    cc = (props.get("commentcount") or "").strip()
+    return {
+        "title": title,
+        "body": body,
+        "pageText": page_text,
+        "comment_enable": True if ce == "true" else False if ce == "false" else None,
+        "comment_count": int(cc) if cc.isdigit() else None,
+    }
+
+
+def fetch_has_my_comment(blog_id: str, blog_no: str, log_no: str, my_blog_id: str,
+                         timeout: float = 8.0) -> bool | None:
+    """이 글에 내 댓글이 이미 있는지(같은 글에 두 번 쓰지 않으려고). 모르면 None.
+
+    공개 댓글 목록 첫 쪽(최신 100개)에서 '내 블로그 아이디'로 쓴 댓글이 있는지만 본다.
+    다른 사람 댓글 내용은 저장하지도 AI 에 보내지도 않는다. 로그인 정보는 쓰지 않는다.
+    """
+    if not (blog_no and my_blog_id):
+        return None
+    from .comments import parse_jsonp
+
+    req = urllib.request.Request(urls.cbox_list_api_url(blog_no, log_no, 1), headers={
+        "User-Agent": _UA, "Referer": urls.comment_list_url(blog_id, log_no), "Accept-Encoding": "gzip",
+    })
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            raw, enc = r.read(), r.headers.get("Content-Encoding")
+    except urllib.error.HTTPError as e:
+        if e.code == 429:
+            raise TooManyRequests() from e
+        return None
+    if enc == "gzip":
+        raw = gzip.decompress(raw)
+    try:
+        data = parse_jsonp(raw.decode("utf-8", "replace"))
+    except Exception:  # noqa: BLE001
+        return None
+    if not isinstance(data, dict) or data.get("success") is not True:
+        return None
+    for c in (data.get("result") or {}).get("commentList") or []:
+        if not isinstance(c, dict) or c.get("deleted"):
+            continue
+        if c.get("mine") or (c.get("profileUserId") or "") == my_blog_id:
+            return True
+    return False

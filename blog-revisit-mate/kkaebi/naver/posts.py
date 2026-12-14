@@ -186,8 +186,10 @@ def clean_body(raw: str) -> str:
 
 
 class PostReader:
-    def __init__(self, browser):
+    def __init__(self, browser, offline: bool = False):
         self.b = browser
+        # offline=True: 분석 스레드에서 쓸 때. 브라우저를 건드리는 일(댓글 수 다시 읽기)은 하지 않는다
+        self.offline = offline
 
     # ---------------- 최신 글 목록 ----------------
     def list_recent(self, blog_id: str) -> list[PostRef]:
@@ -316,6 +318,8 @@ class PostReader:
 
     def comment_counts(self, blog_id: str) -> dict[str, int]:
         """모바일 블로그 글 목록(공개 정보)에서 최근 글들의 댓글 수를 읽는다. 못 읽으면 빈 dict."""
+        if self.offline:
+            return {}  # 모름 → 본문을 받을 때 함께 오는 댓글 수로 다시 확인
         try:
             resp = self.b.goto(urls.post_list_api_url(blog_id), settle=False, referer=urls.mobile_home_url(blog_id))
             if resp is None or resp.status != 200:

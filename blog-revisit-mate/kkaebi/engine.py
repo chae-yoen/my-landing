@@ -10,9 +10,11 @@ from __future__ import annotations
 import logging
 import queue
 import random
+import threading
 import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
 from datetime import datetime
 
 from PySide6.QtCore import QObject, QThread, Signal
@@ -27,6 +29,7 @@ from .naver.comments import (CommentReader, find_my_comment, html_to_text, parse
                              unique_commenters)
 from .naver.errors import STEP_STOPS, BlockedByNaver, BrowserUnavailable, SkipVisit, StepTooSlow, UserSkipped, YieldToUser, is_closed_error
 from .naver.posts import PostReader, ref_url
+from .naver.postfetch import TooManyRequests, fetch_has_my_comment, fetch_post_html, parse_post_html
 from .naver.prefetch import PostListPrefetcher, fetch_post_list
 
 log = logging.getLogger("kkaebi")
@@ -102,6 +105,14 @@ class Engine(QThread):
         self._done_tab: dict | None = None  # 방금 답방을 마친 댓글 탭([▶ 다음 블로그로] 버튼을 띄워 둠)  # 멈춰서 다시 해 본 이웃(한 번만 다시)
         # AI 댓글 만들기는 여러 이웃을 동시에(6명까지) → 블로그 읽는 속도를 AI가 따라가게
         self._pool = ThreadPoolExecutor(max_workers=6, thread_name_prefix="ai")
+        # 이웃 글 본문을 브라우저 없이 받는 일꾼(건너뛰면 기다리던 걸 버리고 바로 다음으로 가려고 따로 둠)
+        self._http = ThreadPoolExecutor(max_workers=3, thread_name_prefix="post-http")
+        self._http_off_until = 0.0  # 네이버가 쉬라고 하면 그동안은 원래 방식(브라우저)으로
+        self._http_waiting = False
+        self._browser_tid: int | None = None  # 브라우저를 다루는 엔진 스레드(돌기 시작하면 정해짐)
+        self._an_box: dict | None = None  # 엔진이 지금 분석 스레드 대신 브라우저로 읽어 주는 일
+        self._an_asked_browser = 0.0
+        self._used_browser = False
         # 댓글 '미리 써 두기' 후 사용자의 [등록] 클릭을 지켜보는 상태
         self._watch: dict | None = None
         # 검토 중인 이웃의 댓글 창을 미리 열어 둔 탭 {"visit_id", "page", "t"}
@@ -314,6 +325,9 @@ class Engine(QThread):
 
     # ================= 스레드 루프 =================
     def run(self):
+        self._browser_tid = threading.get_ident()
+        self._an_thread = threading.Thread(target=self._analyzer_loop, name="analyzer", daemon=True)
+        self._an_thread.start()
         while not self._quit:
             try:
                 # 다음 이웃 분석 차례가 곧이면 그때까지만 기다린다(전엔 이웃마다 0.25초씩 그냥 쉬었음)
@@ -331,9 +345,7 @@ class Engine(QThread):
                     self._run_job(*job)
                     continue
                 self._idle_tick()
-                if (self.pipeline_on and not self.paused and time.time() >= self._next_step_at
-                        and not self._user_is_posting()):
-                    self._pipeline_step()
+                # 이웃 분석은 분석 스레드가 한다(여긴 사용자 작업·확인만 → 브라우저가 멈칫해도 분석은 안 밀림)
             except Exception as e:  # 루프는 절대 죽지 않게
                 log.error("engine loop error: %s", traceback.format_exc())
                 self.sig.busy.emit("")
@@ -1588,7 +1600,11 @@ class Engine(QThread):
         # 새 이웃 분석과 '검토 대기' 다시 확인을 번갈아 한다(다시 확인할 게 남았거나 새 이웃이 없으면)
         if self._recheck and (v is None or self._recheck_turn):
             self._recheck_turn = False
-            self._recheck_one(self._recheck.pop(0))
+            vid = self._recheck.pop(0)
+            if self._on_browser_thread():
+                self._recheck_one(vid)
+            else:
+                self.submit("recheck_one", vid)  # 브라우저로 확인하는 일이라 엔진에 맡김(분석은 안 기다림)
             return
         self._recheck_turn = bool(self._recheck)
         if v is None:
@@ -1601,87 +1617,54 @@ class Engine(QThread):
         step_t0 = time.time()
         self._step_deadline = step_t0 + self._STEP_LIMIT
         self._step_user = 0.0
-        self._stage = "브라우저 준비"
+        self._stage = "글 목록 받기"
         self._stage_comments = None
         self._next_step_at = step_t0 + random.uniform(s.min_delay_sec, max(s.min_delay_sec, s.max_delay_sec))
         self.db.update_visit(v.id, status="analyzing", error_reason=None)
         self.sig.visit_changed.emit(v.id)
         self.sig.busy.emit(f"{v.nickname}님 블로그 분석 중…")
         nav0 = None
+        inline = self._on_browser_thread()
+        self._used_browser = False
         try:
-            b = self._ensure_browser()
-            # 엣지가 분석용 탭을 재웠거나 탭이 멈춰 있으면 여기서 몇 초 만에 알아채고 깨우거나 새 탭으로 바꾼다
-            fix = b.ensure_work_tabs_ok()
-            if fix == "renewed":
-                self._drop_ahead()
-                self._log("🔧 분석용 탭이 멈춰 있어서 새로 열었어요. 이어서 할게요.")
-            elif fix == "woke":
-                log.info("work tab was asleep; woke it")
-            if not b.has_home():
-                # 안내 탭이 없으면 다시 만들어 둔다(분석 중엔 창을 앞으로 끌어오지 않음)
-                b.show_home(front=False)
-            b.tidy_tabs()
+            b = self._ensure_browser() if inline else self.browser
             nav0 = b._last_nav
-            b.deadline_fn = self._deadline_left
-            b.urgent_fn = self._urgent
-            b.cut_short = False
-            self._stage = "글 목록 받기"
+            if inline:
+                b.deadline_fn = self._deadline_left
+                b.urgent_fn = self._urgent
+                b.cut_short = False
             pf = self._get_prefetcher(b)
             # 지금 이웃(맨 앞) + 다음 이웃들의 글 목록을 받아 둔다
             pf.want([x.blog_id for x in self.db.pending_visits(self.run_id, 6) if x.blog_id])
             pf.want_first(v.blog_id)  # 지금 이웃은 줄 맨 앞으로
-            pr = PostReader(b)
+            pr = PostReader(b, offline=True)
             # 미리 받아 둔 글 목록이 있으면 브라우저 이동 없이 바로 판단(글 없음·오래됨·댓글 적음은 즉시 건너뜀)
-            ref = self._pick_post(pr, v, self._pf_get(pf, v.blog_id, 3.0))
+            refs = self._pf_get(pf, v.blog_id, 3.0)
+            ref = self._pick_post(pr, v, refs)
             if not v.is_test and self.db.target_already_done(ref_url(ref), exclude_visit=v.id):
                 raise SkipVisit("이미 답방(댓글) 완료한 게시글이에요")
-            self._service_user()
-            # 게시글 화면에서 본문과 '댓글을 쓸 수 있는지'만 읽는다. 상대 글의 댓글 목록은 읽지 않는다
-            # (AI 에도 안 보냄. 화면이 이미 받아 둔 첫 쪽에서 '내 댓글' 표시만 기다림 없이 확인 → 중복 댓글 방지).
-            reader = CommentReader(b)
-            pages = 1
-            hook = lambda: self._service_user(light=True)  # noqa: E731
-            stage = lambda st: setattr(self, "_stage", st)  # noqa: E731
-            self._stage_comments = ref.comments
-            h = self._take_ahead(v.id, ref.log_no)
-            if h is not None:  # 앞 단계에서 미리 띄워 둔 댓글 창 → 기다릴 필요 거의 없음
-                self._cur_page = h["page"]
-                self._stage = "게시글 읽기"
-                cpage = reader.collect(h, pages, extract_post=True, hook=hook, stage=stage, read_comments=False)
-                self._cur_page = None  # 다 읽었음(이 탭에 곧 다음 이웃을 미리 띄움)
-                self._start_ahead(b, pf, v.id)
+            self._an_tick()
+            # 1) 공개 글이면 본문 HTML 한 장만 바로 받아 읽는다(브라우저 탭을 쓰지 않음 → 보통 1초 안팎,
+            #    브라우저가 멈칫해도 상관없고, [건너뛰기]를 누르면 기다리던 걸 버리고 곧장 다음 이웃으로)
+            got = self._read_post_http(b, ref)
+            if got is not None:
+                self._stage = "본문 읽기"
+                if got.get("comment_enable") is False:
+                    raise SkipVisit("댓글을 쓸 수 없는 게시글이에요(댓글 사용 안 함)")
+                need = int(getattr(s, "min_post_comments", 0) or 0)
+                n = got.get("comment_count")
+                if need > 0 and ref.comments is None and n is not None and n < need:
+                    raise SkipVisit(f"최신 글 댓글이 {n}개뿐이라(기준 {need}개 이상) 건너뛰었어요")
+                post = pr.post_from_data(ref, got)
             else:
-                self._stage = "댓글 창 열기"
-                # 화면이 다 뜰 때까지 붙잡고 있지 않고 바로 돌아옴(기다리는 건 collect 에서 틈틈이 사용자 작업을 처리하며)
-                self._cur_page = b.page
-                h = reader.open(ref.blog_id, ref.log_no, wait="commit")
-                self._start_ahead(b, pf, v.id)  # 이걸 읽는 동안 다음 이웃 댓글 창을 옆 탭에서 미리 띄움
-                self._stage = "게시글 읽기"
-                cpage = reader.collect(h, pages, extract_post=True, hook=hook, stage=stage, read_comments=False)
-                self._cur_page = None
-            self._service_user()
-            self._stage = "본문 읽기"
-            post = pr.post_from_data(ref, cpage.post_data) if cpage.post_data else pr.read_post(ref)
-            mine = find_my_comment(cpage, self.my_blog_id)
-            if mine:
-                raise SkipVisit("이미 내가 댓글을 단 게시글이에요")
-            if not cpage.can_write:
-                raise SkipVisit(f"댓글을 쓸 수 없는 게시글이에요({cpage.disabled_reason})")
-            if self._skip_req == v.id:
-                raise UserSkipped("사용자가 건너뜀")
-            self.db.update_visit(
-                v.id, status="generating", target_title=post.title, target_url=post.url,
-                target_log_no=post.log_no, target_body=post.body,
-            )
-            self.sig.visit_changed.emit(v.id)
-            self._log(f"{v.nickname}님 최신 글: 「{post.title}」 → AI 댓글 생성 중 (블로그 읽기 {self._took(step_t0)})")
-            self._consecutive_errors = 0
-            self._slow_streak = 0
-            self._pool.submit(self._generate, v.id)
+                # 2) 로그인해야 보이는 글(이웃 공개 등)이거나 바로 못 받았으면: 로그인한 브라우저로(이것도 10초 안에서만)
+                post = self._browser_call("post", v.id, ref)
+            self._finish_analysis(v, post, step_t0)
         except SkipVisit as e:
-            if self._yielded(v, e):
+            if inline and self._yielded(v, e):
                 return
-            self._stop_cur_page()
+            if inline:
+                self._stop_cur_page()
             self.db.update_visit(v.id, status="skipped", error_reason=str(e), target_body=None)
             if isinstance(e, UserSkipped):
                 self._hurry()  # 직접 건너뛰면 쉬지 않고 바로 다음 이웃으로
@@ -1689,27 +1672,43 @@ class Engine(QThread):
             self._consecutive_errors = 0
             self._slow_streak = 0
         except (StepTooSlow, YieldToUser) as e:
-            if self._yielded(v, e):
+            if isinstance(e, YieldToUser) and not inline:
+                # 작업을 멈췄거나 일시정지함: 그 이웃은 대기로 돌려 다음에 다시
+                self.db.update_visit(v.id, status="pending", error_reason=None)
+                self._processed = max(0, self._processed - 1)
                 return
-            self._slow_skip(v, step_t0)
+            if inline and self._yielded(v, e):
+                return
+            if inline and self._used_browser:
+                self._slow_skip(v, step_t0)
+            else:
+                # 브라우저를 안 썼거나(본문을 바로 받는 중이었음) 다른 스레드: 탭 정리 없이 바로 기록하고 다음 이웃으로
+                self._record_slow_skip(v, step_t0)
         except BlockedByNaver as e:
             self.db.update_visit(v.id, status="pending")
             self._processed -= 1
-            self._reveal_block()
+            if inline:
+                self._reveal_block()
+            else:
+                self.submit("reveal_block")
             self._pause_with_alert(
                 "네이버 보안 확인 감지",
                 f"{e}\n\n프로그램은 보안 확인을 우회하지 않고 작업을 멈췄어요. 브라우저 창에서 직접 처리하고, 충분히 쉬었다가 [재개]를 눌러 주세요.",
             )
         except Exception as e:
             if _is_pw_timeout(e):  # 네이버 화면이 제한 시간 안에 안 뜸(탭이 멈췄을 수 있음)
-                if self._yielded(v, e):
+                if inline and self._yielded(v, e):
                     return
                 if self._skip_req == v.id:  # 직접 건너뛰기 → 그 화면만 바로 비우고 곧장 다음 이웃으로
-                    self._stop_cur_page()
+                    if inline:
+                        self._stop_cur_page()
                     self._record_slow_skip(v, step_t0)
                     self._hurry()
                     return
-                self._slow_skip(v, step_t0)
+                if inline:
+                    self._slow_skip(v, step_t0)
+                else:
+                    self._record_slow_skip(v, step_t0)
                 return
             closed = _is_closed_error(e)
             reason = "브라우저 창이 닫혔어요" if closed else f"{type(e).__name__}: {str(e).splitlines()[0][:150]}"
@@ -1724,15 +1723,16 @@ class Engine(QThread):
                 if not late:
                     self._processed -= 1
                     self.db.update_visit(v.id, status="pending", error_reason=None)
-                n = self._browser_closed()
-                if n >= 4:
-                    self._pause_with_alert(
-                        "브라우저가 자꾸 닫혀요",
-                        "5분 안에 브라우저가 여러 번 닫혀서 잠깐 멈췄어요. 브라우저를 그대로 두고 [재개]를 눌러 주세요.\n"
-                        "(브라우저 창은 최소화해 둬도 괜찮아요)")
-                else:
-                    self._log("브라우저 창이 닫혔어요. 다시 열어서 이어서 할게요.")
-                    self._next_step_at = time.time() + 1
+                if inline:
+                    n = self._browser_closed()
+                    if n >= 4:
+                        self._pause_with_alert(
+                            "브라우저가 자꾸 닫혀요",
+                            "5분 안에 브라우저가 여러 번 닫혀서 잠깐 멈췄어요. 브라우저를 그대로 두고 [재개]를 눌러 주세요.\n"
+                            "(브라우저 창은 최소화해 둬도 괜찮아요)")
+                    else:
+                        self._log("브라우저 창이 닫혔어요. 다시 열어서 이어서 할게요.")
+                self._next_step_at = time.time() + 1
             else:
                 self._consecutive_errors += 1
                 self._log(f"{v.nickname}님 처리 중 오류: {reason}")
@@ -1742,15 +1742,266 @@ class Engine(QThread):
             self._step_deadline = 0.0
             self._stage = ""
             self._cur_vid = None
-            self._cur_page = None
+            if inline:
+                self._cur_page = None
             if self._skip_req == v.id:
                 self._skip_req = None
             if nav0 is not None and self.browser is not None and self.browser._last_nav == nav0:
-                # 네이버 화면을 하나도 열지 않고(미리 받은 목록으로) 끝난 경우 기다릴 필요 없음
-                self._next_step_at = time.time() + 0.05
+                # 네이버 화면을 하나도 열지 않고(미리 받은 목록·본문 바로 받기로) 끝난 경우 길게 쉴 필요 없음
+                self._next_step_at = min(self._next_step_at, time.time() + 0.5)
             self.sig.visit_changed.emit(v.id)
             self.sig.run_changed.emit(self.run_id)
             self.sig.busy.emit("")
+
+    # ---------------- 분석 전용 스레드 ----------------
+    def _on_browser_thread(self) -> bool:
+        """지금 브라우저를 직접 다뤄도 되는 스레드인지(브라우저는 엔진 스레드에서만 다룬다).
+        엔진 스레드가 아직 안 돌면(시험 등) 부른 쪽이 직접 다룬다."""
+        return self._browser_tid is None or threading.get_ident() == self._browser_tid
+
+    def _analyzer_loop(self):
+        """이웃 분석만 하는 스레드. 브라우저(엔진 스레드)가 무슨 일로 멈칫해도 분석은 10초 시계대로 넘어간다.
+        엔진 스레드는 그동안 사용자 작업(댓글 창 열기·등록 확인·공감)을 바로바로 처리한다."""
+        while not self._quit:
+            try:
+                # (본문은 브라우저 없이 가볍게 받으므로 사용자가 댓글 창을 여는 동안에도 쉬지 않고 계속)
+                if not self.pipeline_on or self.paused or time.time() < self._next_step_at:
+                    time.sleep(0.05)
+                    continue
+                if self.browser is None or not self.browser.alive:
+                    # 브라우저가 닫혀 있으면 엔진에 열어 달라고 하고 기다린다(이웃 10초에는 안 셈)
+                    if time.time() - self._an_asked_browser > 5:
+                        self._an_asked_browser = time.time()
+                        self.submit("ensure_browser")
+                    time.sleep(0.1)
+                    continue
+                self._pipeline_step()
+            except Exception as e:  # 분석 스레드는 절대 죽지 않게
+                log.error("analyzer loop error: %s", traceback.format_exc())
+                self.sig.busy.emit("")
+                self._log(f"내부 오류: {e}")
+                self._next_step_at = time.time() + 1
+
+    def _job_ensure_browser(self):
+        self._ensure_browser()
+
+    def _job_reveal_block(self):
+        self._reveal_block()
+
+    def _job_recheck_one(self, vid: int):
+        self._recheck_one(vid)
+
+    def _an_tick(self):
+        """분석 도중 확인 지점: [건너뛰기]·10초 제한·작업 종료를 0.05~0.1초마다 본다.
+        (엔진 스레드에서 직접 분석하는 경우엔 예전처럼 사이사이 사용자 작업도 처리)"""
+        if self._on_browser_thread():
+            self._gap_hook()
+            self._check_deadline()
+            return
+        self._beat = time.time()
+        if self._quit or not self.pipeline_on or self.paused:
+            raise YieldToUser("작업을 멈춤")
+        if self._skip_req is not None and self._skip_req == self._cur_vid:
+            raise UserSkipped("사용자가 건너뜀")
+        if self._step_deadline and time.time() > self._step_deadline:
+            raise StepTooSlow("네이버가 너무 오래 답하지 않아서 이 이웃은 넘어갔어요")
+
+    def _an_wait(self, fut, step: float = 0.05):
+        """다른 스레드에서 하는 일을 기다린다. 그사이 건너뛰기·10초가 되면 기다리던 건 버리고 바로 넘어간다."""
+        while True:
+            try:
+                return fut.result(timeout=step)
+            except FutureTimeout:
+                self._an_tick()
+
+    def _browser_call(self, kind: str, *args):
+        """로그인한 브라우저가 꼭 있어야 하는 읽기(이웃 공개 글 등). 엔진 스레드에 맡기고, 10초가 되면 결과를 안 기다린다."""
+        self._used_browser = True
+        if self._on_browser_thread():
+            return self._do_browser(kind, *args)
+        box = {"ev": threading.Event(), "res": None, "err": None, "vid": self._cur_vid,
+               "deadline": self._step_deadline, "abandoned": False}
+        self._q.put(("an_browser", (kind, args, box)))
+        try:
+            while not box["ev"].wait(0.05):
+                self._an_tick()
+        finally:
+            if not box["ev"].is_set():
+                box["abandoned"] = True  # 엔진 쪽은 다음 확인 지점에서 바로 그만둠
+        if box["err"] is not None:
+            raise box["err"]
+        return box["res"]
+
+    def _job_an_browser(self, kind: str, args: tuple, box: dict):
+        if box["abandoned"] or time.time() > box["deadline"]:
+            box["err"] = StepTooSlow("시간이 지나서 브라우저 읽기는 안 함")
+            box["ev"].set()
+            return
+        b = None
+        self._an_box = box
+        try:
+            b = self._ensure_browser()
+            b.deadline_fn = self._deadline_left
+            b.urgent_fn = lambda: False  # 사이사이 사용자 작업은 hook 으로 바로 처리(분석을 끊지 않음)
+            b.cut_short = False
+            box["res"] = self._do_browser(kind, *args)
+        except BaseException as e:  # noqa: BLE001
+            box["err"] = e
+            if _is_closed_error(e):
+                self._browser_closed()
+        finally:
+            self._an_box = None
+            if b is not None:
+                b.urgent_fn = self._urgent
+            box["ev"].set()
+
+    def _do_browser(self, kind: str, *args):
+        b = self._ensure_browser()
+        pr = PostReader(b)
+        if kind == "list_recent":
+            return pr.list_recent(args[0])
+        if kind == "logged_list":
+            return pr.logged_in_list(args[0])
+        if kind == "post":
+            return self._read_post_in_browser(b, pr, *args)
+        raise ValueError(kind)
+
+    def _read_post_in_browser(self, b, pr, vid: int, ref):
+        """로그인한 브라우저 탭으로 게시글을 읽는다(공개 글이 아니라 바로 못 받았을 때만)."""
+        self._stage = "브라우저 준비"
+        # 엣지가 분석용 탭을 재웠거나 탭이 멈춰 있으면 여기서 몇 초 만에 알아채고 깨우거나 새 탭으로 바꾼다
+        fix = b.ensure_work_tabs_ok()
+        if fix == "renewed":
+            self._drop_ahead()
+            log.info("work tab was frozen; renewed")
+        elif fix == "woke":
+            log.info("work tab was asleep; woke it")
+        # 게시글 화면에서 본문과 '댓글을 쓸 수 있는지'만 읽는다. 상대 글의 댓글 목록은 읽지 않는다
+        # (AI 에도 안 보냄. 화면이 이미 받아 둔 첫 쪽에서 '내 댓글' 표시만 기다림 없이 확인 → 중복 댓글 방지).
+        reader = CommentReader(b)
+        hook = lambda: self._service_user(light=True)  # noqa: E731
+        stage = lambda st: setattr(self, "_stage", st)  # noqa: E731
+        self._stage_comments = ref.comments
+        h = self._take_ahead(vid, ref.log_no)
+        try:
+            if h is not None:  # 앞 단계에서 미리 띄워 둔 댓글 창 → 기다릴 필요 거의 없음
+                self._cur_page = h["page"]
+            else:
+                self._stage = "댓글 창 열기"
+                self._cur_page = b.page
+                h = reader.open(ref.blog_id, ref.log_no, wait="commit")
+            self._stage = "게시글 읽기"
+            cpage = reader.collect(h, 1, extract_post=True, hook=hook, stage=stage, read_comments=False)
+            self._cur_page = None
+        except BaseException:
+            if not self._on_browser_thread() or self._an_box is not None:
+                # 분석 스레드가 이미 넘어갔을 수 있음: 그 화면만 바로 비우고(창은 그대로) 끝
+                p, self._cur_page = self._cur_page, None
+                if p is not None and b.alive:
+                    try:
+                        b.stop_tab_loading(p)
+                    except Exception:  # noqa: BLE001
+                        pass
+            raise
+        self._stage = "본문 읽기"
+        post = pr.post_from_data(ref, cpage.post_data) if cpage.post_data else pr.read_post(ref)
+        if find_my_comment(cpage, self.my_blog_id):
+            raise SkipVisit("이미 내가 댓글을 단 게시글이에요")
+        if not cpage.can_write:
+            raise SkipVisit(f"댓글을 쓸 수 없는 게시글이에요({cpage.disabled_reason})")
+        return post
+
+    def _finish_analysis(self, v, post, step_t0: float):
+        """본문을 다 읽었으면: 저장하고 AI 댓글 만들기를 맡긴다(기다리지 않음)."""
+        if self._skip_req == v.id:
+            raise UserSkipped("사용자가 건너뜀")
+        cur = self.db.get_visit(v.id)
+        if cur is not None and cur.status == "skipped":
+            raise UserSkipped("사용자가 건너뜀")  # 화면에서 이미 건너뜀으로 바꿈
+        self.db.update_visit(
+            v.id, status="generating", target_title=post.title, target_url=post.url,
+            target_log_no=post.log_no, target_body=post.body,
+        )
+        self.sig.visit_changed.emit(v.id)
+        self._log(f"{v.nickname}님 최신 글: 「{post.title}」 → AI 댓글 생성 중 (블로그 읽기 {self._took(step_t0)})")
+        self._consecutive_errors = 0
+        self._slow_streak = 0
+        self._pool.submit(self._generate, v.id)
+
+    def _http_fetch_fn(self, b):
+        """본문 HTML 을 받는 함수(데모 모드면 내장 샘플 화면에서, 실제로는 네이버 공개 글 주소에서)."""
+        if b.demo:
+            from urllib.parse import urlparse
+
+            def demo_fetch(bid, log_no, _b=b):
+                srv = _b.demo_server
+                if srv is None:
+                    return None
+                delay = float(getattr(srv, "http_delay", 0.0) or 0.0)
+                if delay:
+                    time.sleep(delay)
+                u = urlparse(urls.mobile_post_url(bid, log_no))
+                st, _ct, body = srv._dispatch(u.netloc, u, None)
+                return body if st == 200 else None
+            return demo_fetch
+        return fetch_post_html
+
+    def _mine_fetch_fn(self, b):
+        if b.demo:
+            def demo_mine(bid, _blog_no, log_no, my_id, _b=b):
+                srv = _b.demo_server
+                if srv is None or not my_id:
+                    return None
+                for pg in srv._comments_for(bid, log_no):
+                    for c in pg:
+                        if not c.get("deleted") and (c.get("mine") or c.get("profileUserId") == my_id):
+                            return True
+                return False
+            return demo_mine
+        return fetch_has_my_comment
+
+    def _read_post_http(self, b, ref) -> dict | None:
+        """이웃 글 본문을 브라우저 없이 받는다. 못 받으면(로그인해야 보이는 글 등) None → 브라우저로 읽기.
+
+        받는 동안 0.05초마다 [건너뛰기]·10초 제한을 확인한다. 건너뛰면 받던 건 그냥 버린다(브라우저를 안 붙잡음).
+        """
+        if time.time() < self._http_off_until:
+            return None
+        self._stage = "게시글 받기"
+        fut = self._http.submit(self._http_fetch_fn(b), ref.blog_id, ref.log_no)
+        # 같은 글에 두 번 쓰지 않게 '내 댓글이 이미 있는지'도 동시에 확인(내 아이디만 찾음)
+        mine_fut = self._http.submit(self._mine_fetch_fn(b), ref.blog_id, getattr(ref, "blog_no", "") or "",
+                                     ref.log_no, self.my_blog_id or "")
+        self._http_waiting = True
+        try:
+            html_text = self._an_wait(fut)
+            if html_text:
+                try:
+                    mine = self._an_wait(mine_fut)
+                except (SkipVisit, StepTooSlow, YieldToUser, BlockedByNaver):
+                    raise
+                except Exception as e:  # noqa: BLE001  모르면 그냥 진행(댓글 창을 열 때 한 번 더 확인함)
+                    log.info("my-comment check failed for %s: %s", ref.blog_id, e)
+                    mine = None
+                if mine:
+                    raise SkipVisit("이미 내가 댓글을 단 게시글이에요")
+        except TooManyRequests:
+            self._http_off_until = time.time() + 600
+            log.info("post http: 429, using browser for 10 min")
+            return None
+        except (SkipVisit, StepTooSlow, YieldToUser, BlockedByNaver):
+            raise
+        except Exception as e:  # noqa: BLE001
+            log.info("post http failed for %s: %s", ref.blog_id, e)
+            return None
+        finally:
+            self._http_waiting = False
+        if not html_text:
+            return None
+        data = parse_post_html(html_text, b.sel)
+        if data.get("body") is None:
+            return None  # 본문 영역이 없음: 비공개·이웃 공개·삭제 등 → 로그인한 브라우저로 다시 확인
+        return data
 
     def _recheck_one(self, vid: int):
         """'검토 대기' 이웃의 글에 내 댓글이 이미 있는지 다시 보고, 있으면 건너뜀으로 바꾼다."""
@@ -1876,6 +2127,7 @@ class Engine(QThread):
         "댓글 목록 받기": "댓글 목록을 받는 데 오래 걸렸어요",
         "댓글·본문 읽기": "화면이 무거워서 댓글·본문을 읽는 데 오래 걸렸어요",
         "본문 읽기": "게시글 본문이 늦게 떴어요",
+        "게시글 받기": "네이버가 게시글을 늦게 보내 줬어요(인터넷이 느리거나 네이버가 느림)",
     }
 
     def _stage_why(self, stage: str) -> str:
@@ -1957,6 +2209,12 @@ class Engine(QThread):
 
     def _deadline_left(self) -> float | None:
         """이번 이웃 분석에 남은 시간(초). 분석 중이 아니면 None (브라우저 대기 시간을 여기에 맞춤)."""
+        box = self._an_box
+        if box is not None and self._on_browser_thread():
+            # 분석 스레드 대신 브라우저로 읽어 주는 중: 그 이웃의 시계·건너뛰기를 따른다
+            if box["abandoned"] or (self._skip_req is not None and self._skip_req == box["vid"]):
+                return 0.0
+            return box["deadline"] - time.time()
         d = self._step_deadline
         if d and self._skip_req is not None and self._skip_req == self._cur_vid:
             return 0.0  # 사용자가 건너뛰기를 눌렀으면 브라우저도 오래 기다리지 않게
@@ -1964,13 +2222,17 @@ class Engine(QThread):
 
     def _pick_post(self, pr, v, refs):
         """답방할 글 고르기. 로그인 없이 받은 공개 목록이 '글 없음'·'오래됨'이면 건너뛰기 전에
-        로그인한 브라우저 목록으로 한 번 더 확인한다(내가 볼 수 있는 이웃 공개 글을 놓치지 않게 — 첫 버전 방식)."""
+        로그인한 브라우저 목록으로 한 번 더 확인한다(내가 볼 수 있는 이웃 공개 글을 놓치지 않게 — 첫 버전 방식).
+        브라우저로 읽는 것도 이 이웃의 10초 안에서만 한다."""
+        if refs is None:
+            # 공개 목록을 아직(또는 끝내) 못 받음 → 로그인한 브라우저로 목록 읽기
+            refs = self._browser_call("list_recent", v.blog_id)
         try:
             return pr.latest_ref(v.blog_id, refs)
         except SkipVisit as e:
-            if refs is None or e.kind not in ("no_posts", "too_old") or not self.logged_in:
+            if e.kind not in ("no_posts", "too_old") or not self.logged_in or isinstance(e, UserSkipped):
                 raise
-            mine = pr.logged_in_list(v.blog_id)
+            mine = self._browser_call("logged_list", v.blog_id)
             if not mine:
                 raise
             seen = {r.log_no for r in refs}
@@ -1980,14 +2242,22 @@ class Engine(QThread):
             return pr.latest_ref(v.blog_id, mine)
 
     def stuck_for(self) -> float:
-        """분석 한 단계가 제한 시간을 넘기고도 '아무 진척 없이' 멈춰 있는 시간(초). 0 이면 괜찮음(화면 쪽 감시용).
+        """엔진(브라우저 쪽)이 제한 시간을 넘기고도 '아무 진척 없이' 멈춰 있는 시간(초). 0 이면 괜찮음(화면 쪽 감시용).
 
-        전엔 제한 시간만 넘으면 멈춘 걸로 셌다. 그래서 느린 블로그를 끊고 탭을 정리하거나 사용자 작업(댓글 창 열기 등)을
-        하느라 조금 늦어진 것까지 '멈춤'으로 보고 브라우저를 껐다 켜서, 브라우저가 저절로 닫히고 진행이 막혔다.
-        이제는 엔진이 계속 움직이는 신호(확인 지점·브라우저 대기)가 끊긴 시간만 센다.
+        분석은 분석 스레드가 10초 시계대로 넘어가므로, 여기서 세는 건 엔진이 분석 대신 브라우저로 읽어 주다가
+        브라우저가 대답을 안 해서 엔진 스레드가 묶여 있는 경우뿐이다(그동안 댓글 창 열기 등이 밀리니까).
+        엔진이 계속 움직이는 신호(확인 지점·브라우저 대기)가 끊긴 시간만 센다.
         """
-        d = self._step_deadline
-        if not d or self._in_user_job:
+        if self._in_user_job:
+            return 0.0
+        box = self._an_box
+        if box is not None:
+            d = box["deadline"]
+        elif self._browser_tid is None:
+            d = self._step_deadline  # 엔진 스레드에서 직접 분석하는 경우(예전 방식)
+        else:
+            return 0.0
+        if not d:
             return 0.0
         t = time.time()
         over = t - d
@@ -2001,9 +2271,18 @@ class Engine(QThread):
         # 사용자 작업(댓글 창 열기 등) 도중엔 끊지 않는다(그 작업이 망가지지 않게, 끝나고 나서 끊음)
         if self._in_user_job:
             return
+        box = self._an_box
+        if box is not None and self._on_browser_thread():
+            if self._skip_req is not None and self._skip_req == box["vid"]:
+                raise UserSkipped("사용자가 건너뜀")
+            if box["abandoned"] or time.time() > box["deadline"]:
+                raise StepTooSlow("네이버가 너무 오래 답하지 않아서 이 이웃은 넘어갔어요")
+            return
+        if self._browser_tid is not None and self._on_browser_thread():
+            return  # 이웃 분석은 분석 스레드가 함(엔진 스레드의 다른 일은 여기서 끊지 않음)
         if self._skip_req is not None and self._skip_req == self._cur_vid:
             raise UserSkipped("사용자가 건너뜀")
-        if self._cur_vid is not None and self._urgent():
+        if self._cur_vid is not None and self._urgent() and not self._http_waiting:
             # 사용자가 승인했으면 이웃 분석을 여기서 멈추고(그 이웃은 곧 다시) 댓글 창부터 연다
             raise YieldToUser("댓글 창 먼저")
         # 제한 시각은 지우지 않는다: 어딘가에서 이 신호가 삼켜져도 다음 확인 지점에서 또 끊기게
@@ -2017,7 +2296,7 @@ class Engine(QThread):
             refs = pf.get(blog_id, wait=0.15)
             if refs is not None or pf.known(blog_id) or time.time() >= end:
                 return refs
-            self._gap_hook()
+            self._an_tick()
 
     def _drop_ahead(self):
         a, self._ahead = self._ahead, None

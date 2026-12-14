@@ -144,7 +144,11 @@ class DemoNaver:
             if p.get("caption") else ""
         )
         tags = " ".join(f"<span>{html.escape(t)}</span>" for t in p.get("tags", []))
+        # 실제 네이버 글 화면처럼 '댓글 허용·댓글 수'를 숨은 속성으로 담아 둔다
+        enable = "false" if p.get("comments_disabled") else "true"
+        ncom = sum(len(x) for x in self._comments_for(bid, log_no))
         inner = f"""
+<div id="_post_property" style="display:none" commentCount="{ncom}" commentEnable="{enable}"></div>
 <div class="blog_profile">프로필 · 이웃 1,234명 · 이웃추가</div>
 <div class="se-viewer">
  <div class="se-main-container">
