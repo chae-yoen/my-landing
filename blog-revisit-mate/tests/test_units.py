@@ -281,3 +281,33 @@ def test_direct_comment_read_fetches_all_pages_in_one_round_when_count_is_known(
     fb = FakeB(3)  # 댓글 수를 모르면 예전처럼 1쪽 먼저
     pg = cm.read_comments_direct(fb, "o", "123", "456", 15, strict=True)
     assert pg.pages_checked == 3 and fb.single == 1 and fb.rounds == [2]
+
+
+def test_post_body_is_read_only_up_to_1000_chars_by_default(tmp_path):
+    """상대 글 본문은 통째로가 아니라 앞 1000자만 분석한다(예전 기본값 4000자를 쓰던 사람도 옮겨 줌)."""
+    import json
+    from kkaebi.config import Settings, SettingsStore
+
+    assert Settings().max_body_chars == 1000
+    p = tmp_path / "settings.json"
+    p.write_text(json.dumps({"max_body_chars": 4000, "settings_rev": 7}), encoding="utf-8")
+    assert SettingsStore(p).get().max_body_chars == 1000
+    p.write_text(json.dumps({"max_body_chars": 2500, "settings_rev": 7}), encoding="utf-8")
+    assert SettingsStore(p).get().max_body_chars == 2500  # 직접 바꾼 값은 그대로
+
+    from kkaebi.ai.generator import CommentGenerator
+
+    seen = {}
+    g = CommentGenerator.__new__(CommentGenerator)
+    g.settings = Settings()
+
+    def fake(title, body, recent, extra, order):
+        seen["body"] = body
+        raise RuntimeError("stop")
+
+    g._call_auto = fake
+    try:
+        g.generate("제목", "가" * 5000, [])
+    except Exception:
+        pass
+    assert len(seen.get("body", "")) == 1000

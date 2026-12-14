@@ -84,7 +84,7 @@ class Settings:
     model: str = "auto"  # 자동: 쓸 수 있는 모델 중 실제로 가장 빠른 모델로
     effort: str = "low"  # 짧은 댓글이라 low 로 충분. 설정에서 변경 가능
     ai_fast_mode: bool = False  # AI 빠른 모드(Opus 5.5 전용): 글 쓰는 속도 최대 2.5배, 요금 2배
-    max_body_chars: int = 4000
+    max_body_chars: int = 1000  # 상대 글 본문은 앞에서 이만큼만 읽고 분석(긴 글을 통째로 볼 필요 없음)
     auto_regenerate_on_violation: bool = True
     like_guide: bool = True  # 댓글 등록 후 그 글 화면으로 옮겨 [공감] 버튼을 보여 주기(누르는 건 사용자가 직접)
     similarity_threshold: float = 0.55
@@ -103,7 +103,7 @@ class Settings:
     min_comment_interval_sec: int = 20  # 댓글 승인 사이 최소 간격
     max_consecutive_errors: int = 3  # 연속 오류 시 자동 일시정지
     max_comment_pages: int = 15  # 댓글 '더보기'/페이지 최대 확인 횟수
-    settings_rev: int = 7  # 설정 형식 버전(기본값 변경 시 이전 기본값을 옮겨 주기 위함)
+    settings_rev: int = 8  # 설정 형식 버전(기본값 변경 시 이전 기본값을 옮겨 주기 위함)
     max_post_age_days: int = 30  # 최신 글이 이보다 오래됐으면 답방 대상에서 제외 (0 = 제한 없음)
     min_post_comments: int = 10  # 이웃 최신 글 댓글 수가 이보다 적으면 자동으로 건너뜀 (0 = 확인 안 함)
     auto_fill_next: bool = True  # 답방 완료 후 다음 '검토 대기' 이웃 댓글 창을 열면서 후보 1을 바로 써 두기
@@ -171,6 +171,9 @@ class SettingsStore:
         # 예전 기본 모델(Opus 5.5)을 그대로 쓰던 사람 → '⚡ 자동(가장 빠른 모델)'로 한 번만 바꿔 준다
         if raw_rev < 7 and s.model == "claude-opus-5-5":
             s.model = Settings.model
+        # 본문 분석 길이 기본값 4000자 → 1000자 (예전 기본값을 그대로 쓰던 사람만)
+        if raw_rev < 8 and s.max_body_chars == 4000:
+            s.max_body_chars = Settings.max_body_chars
         s.settings_rev = Settings.settings_rev
         # 새 모델 가격이 추가된 경우 병합
         for m, p in DEFAULT_PRICES.items():

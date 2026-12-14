@@ -142,8 +142,13 @@ _EXTRACT_JS = r"""
   const skip = (el) => sel.post_remove.some(s => { try { return el.matches(s); } catch (e) { return false; } });
   const BLOCK = new Set(['P','DIV','LI','BR','H1','H2','H3','H4','H5','H6','TR','SECTION','ARTICLE','BLOCKQUOTE','UL','OL','TABLE','FIGCAPTION','DD','DT']);
   const out = [];
+  // 본문은 앞부분만 있으면 된다(분석은 앞 1000자 정도만 씀). 아주 긴 글을 끝까지 훑느라 느려지지 않게
+  // 넉넉히(정리하면 줄어드는 몫까지) 모이면 그만 읽는다
+  const LIMIT = 6000;
+  let got = 0;
   const walk = (node) => {
-    if (node.nodeType === 3) { out.push(node.nodeValue); return; }
+    if (got > LIMIT) return;
+    if (node.nodeType === 3) { out.push(node.nodeValue); got += node.nodeValue.length; return; }
     if (node.nodeType !== 1) return;
     if (skip(node)) return;
     const st = window.getComputedStyle(node);
@@ -156,6 +161,8 @@ _EXTRACT_JS = r"""
   return {title, body: out.join(''), pageText};
 }
 """
+
+BODY_KEEP = 3000  # 정리한 본문은 이만큼만 보관(AI 에는 설정의 '본문 읽을 길이'만큼만 보냄, 기본 1000자)
 
 _HASHTAG_LINE = re.compile(r"^(#[^\s#]+\s*)+$")
 _JUNK_LINES = {
@@ -248,7 +255,7 @@ class PostReader:
     @staticmethod
     def post_from_data(ref: PostRef, data: dict) -> Post:
         """페이지에서 뽑은 제목/본문으로 Post 를 만든다(본문이 거의 없으면 건너뜀)."""
-        body = clean_body(data["body"])
+        body = clean_body(data["body"])[:BODY_KEEP]
         title = (data.get("title") or ref.title or "").strip()
         title = re.sub(r"\s*:\s*네이버 블로그\s*$", "", title)
         if len(re.sub(r"\s", "", body)) < 20:
