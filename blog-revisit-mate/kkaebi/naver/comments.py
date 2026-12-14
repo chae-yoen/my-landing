@@ -123,15 +123,18 @@ def comments_from_payload(payload) -> list[Comment]:
 
 
 def read_comments_direct(browser, blog_id: str, blog_no: str, log_no: str, max_pages: int,
-                         strict: bool = False) -> CommentPage | None:
+                         strict: bool = False, known_total: int | None = None) -> CommentPage | None:
     """댓글 창을 열지 않고 댓글 목록만 바로 읽는다(최신 댓글부터 100개씩). 못 읽으면 None → 원래 방식으로.
 
-    첫 쪽에서 전체 쪽 수를 알면 나머지 쪽은 한꺼번에(동시에 몇 개씩) 받아 온다.
+    known_total(글 목록에서 미리 안 댓글 수)이 있으면 1쪽부터 마지막 쪽까지 처음부터 한꺼번에 받는다
+    (1쪽을 받고 나서야 쪽 수를 알던 예전보다 한 번 덜 기다림). 1쪽의 실제 쪽 수와 다르면 모자란 쪽만 더 받는다.
     strict=True(댓글 작성자 불러오기): 한 쪽이라도 끝내 못 받으면 None → 빠짐없이 읽는 원래 방식으로.
     """
     if not blog_no:
         return None
     referer = urls.comment_list_url(blog_id, log_no)
+    many = getattr(browser, "api_get_many", None)
+    cap = max(1, int(max_pages or 1))
 
     def parse(text):
         if not text:
@@ -144,25 +147,33 @@ def read_comments_direct(browser, blog_id: str, blog_no: str, log_no: str, max_p
             return None
         return data
 
-    first = parse(browser.api_get(urls.cbox_list_api_url(blog_no, log_no, 1), referer))
+    def fetch(nums: list[int]) -> dict[int, dict]:
+        out = {}
+        if not nums:
+            return out
+        texts = many([urls.cbox_list_api_url(blog_no, log_no, n) for n in nums], conc=10) if many else None
+        for n, t in zip(nums, texts or []):
+            d = parse(t)
+            if d is not None:
+                out[n] = d
+        return out
+
+    got: dict[int, dict] = {}
+    guess = 0
+    if known_total is not None and known_total >= 0:
+        guess = min(cap, max(1, (int(known_total) + 99) // 100))
+        got = fetch(list(range(1, guess + 1)))
+    first = got.get(1) or parse(browser.api_get(urls.cbox_list_api_url(blog_no, log_no, 1), referer))
     if first is None:
         return None
-    out: list[Comment] = list(comments_from_payload(first))
+    got[1] = first
     pm = (first.get("result") or {}).get("pageModel") or {}
     try:
         last = int(pm.get("lastPage") or pm.get("totalPages") or 1)
     except (TypeError, ValueError):
         last = 1
-    want = list(range(2, min(last, max(1, max_pages)) + 1))
-    if not want:
-        return CommentPage(comments=out, pages_checked=1)
-    got: dict[int, dict] = {}
-    many = getattr(browser, "api_get_many", None)
-    texts = many([urls.cbox_list_api_url(blog_no, log_no, n) for n in want]) if many else None
-    for n, t in zip(want, texts or []):
-        d = parse(t)
-        if d is not None:
-            got[n] = d
+    want = list(range(2, min(last, cap) + 1))
+    got.update(fetch([n for n in want if n not in got]))
     for n in want:  # 못 받은 쪽은 하나씩 한 번 더
         if n not in got:
             d = parse(browser.api_get(urls.cbox_list_api_url(blog_no, log_no, n), referer))
@@ -172,6 +183,7 @@ def read_comments_direct(browser, blog_id: str, blog_no: str, log_no: str, max_p
                 return None
             else:
                 break
+    out: list[Comment] = list(comments_from_payload(first))
     pages = 1
     for n in want:
         if n not in got:

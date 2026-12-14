@@ -914,44 +914,18 @@ def test_analysis_tabs_live_in_their_own_window_and_stray_tabs_are_tidied(env):
     assert not home.is_closed()
 
 
-def test_only_mutual_neighbors_are_collected(env, monkeypatch):
-    """댓글 작성자를 불러올 때 서로이웃만 대기에 넣고, 그냥 '이웃'은 이유와 함께 제외한다."""
-    from kkaebi import engine as engmod
-    from kkaebi.demo import data
-
+def test_neighbors_skipped_by_old_mutual_filter_come_back(env):
+    """v27 '서로이웃만 불러오기'로 빠진 이웃은 다시 불러오면 대기로 돌아온다(그 기능은 뺐음)."""
     eng, db, store = env
     rid = db.list_runs()[0]["id"]
     v = _by_blog(db, rid)["cafe_hopper"]
     keep = (v.status, v.error_reason)
-    db.update_visit(v.id, status="pending", error_reason=None)
-    logs = []
-    eng.sig.log.connect(logs.append)
-    monkeypatch.setattr(data, "ONE_WAY_NEIGHBORS", {"cafe_hopper"})
+    db.update_visit(v.id, status="skipped", error_reason=eng._NOT_MUTUAL)
     try:
-        assert store.get().mutual_only
-        eng._job_collect(DEMO_POST_URL)
-        v2 = db.get_visit(v.id)
-        assert v2.status == "skipped" and "서로이웃이 아니라서" in v2.error_reason
-        assert any("서로이웃이 아닌 이웃 1명 제외" in m for m in logs), logs
-        # 설정을 끄고 다시 불러오면 다시 대기로
-        store.update(mutual_only=False)
         eng._job_collect(DEMO_POST_URL)
         assert db.get_visit(v.id).status == "pending"
-        # 서로이웃인지 확인을 못 하면 아무도 불러오지 않고 이유를 알려 준다
-        store.update(mutual_only=True)
-        alerts = []
-        eng.sig.alert.connect(lambda t, m: alerts.append((t, m)))
-        from kkaebi.naver.buddies import MutualResult
-        monkeypatch.setattr(engmod, "fetch_mutual_ids", lambda b, my: MutualResult(False, reason="테스트"))
-        before = {x.blog_id: x.status for x in db.list_visits(rid)}
-        eng._job_collect(DEMO_POST_URL)
-        assert alerts and "서로이웃" in alerts[-1][0] and "테스트" in alerts[-1][1]
-        assert {x.blog_id: x.status for x in db.list_visits(rid)} == before
-        eng.sig.alert.disconnect()
     finally:
-        store.update(mutual_only=True)
         db.update_visit(v.id, status=keep[0], error_reason=keep[1])
-        eng.sig.log.disconnect()
 
 
 def test_redraft_reopens_closed_or_broken_tab_and_fills_again(env):
@@ -1073,3 +1047,35 @@ def test_waits_are_cut_short_while_user_waits_for_comment_tab(env):
     finally:
         b.deadline_fn, b.urgent_fn = old
         b.cut_short = False
+
+
+def test_collect_does_not_wait_behind_slow_analysis(env, monkeypatch):
+    """분석 중에 [댓글 작성자 불러오기]를 눌러도 느린 블로그를 기다리지 않고 바로 불러온다(그 이웃은 건너뛰지 않고 다시)."""
+    from kkaebi.naver import comments as cm
+
+    eng, db, store = env
+    v = _one_pending(eng, db)
+
+    def collect(self, h, *a, hook=None, **k):
+        eng.submit("collect", DEMO_POST_URL)  # 분석 도중 사용자가 불러오기
+        b = eng.browser
+        b.ev(b._work_page, "() => new Promise(r => setTimeout(() => r(1), 8000))")  # 느린 블로그 흉내
+        raise AssertionError("기다림이 끊기지 않았어요")
+
+    monkeypatch.setattr(cm.CommentReader, "collect", collect)
+    eng._next_step_at = 0
+    t0 = time.time()
+    eng._pipeline_step()
+    assert time.time() - t0 < 4
+    got = db.get_visit(v.id)
+    assert got.status == "pending" and not got.error_reason, (got.status, got.error_reason)
+    monkeypatch.undo()
+    eng.stop(silent=True)
+    jobs = []
+    while not eng._q.empty():
+        jobs.append(eng._q.get_nowait())
+    job = next(j for j in jobs if j[0] == "collect")
+    t0 = time.time()
+    eng._run_job(*job)
+    assert eng._urgent_at == 0.0 and time.time() - t0 < 6
+    db.update_visit(v.id, status="skipped", error_reason="테스트")

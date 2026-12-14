@@ -86,7 +86,6 @@ class Settings:
     ai_fast_mode: bool = False  # AI 빠른 모드(Opus 5.5 전용): 글 쓰는 속도 최대 2.5배, 요금 2배
     max_body_chars: int = 4000
     auto_regenerate_on_violation: bool = True
-    mutual_only: bool = True  # 댓글 작성자를 불러올 때 서로이웃만(그냥 '이웃'은 제외)
     like_guide: bool = True  # 댓글 등록 후 그 글 화면으로 옮겨 [공감] 버튼을 보여 주기(누르는 건 사용자가 직접)
     similarity_threshold: float = 0.55
     recent_compare_count: int = 30

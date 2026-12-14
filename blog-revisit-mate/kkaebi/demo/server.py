@@ -80,8 +80,6 @@ class DemoNaver:
         if host in ("m.blog.naver.com", "blog.naver.com"):
             if path.startswith("CommentList.naver"):
                 return self._comment_page(q.get("blogId", ""), q.get("logNo", ""))
-            if path.startswith("api/blogs/") and len(parts) >= 4 and parts[3] == "my-buddies":
-                return self._my_buddies(parts[2])
             if path.startswith("api/blogs/") and len(parts) >= 3:
                 return self._post_list(parts[2])
             if path.startswith("PostView"):
@@ -123,17 +121,6 @@ class DemoNaver:
                   "addDate": int((datetime.now(timezone.utc) - timedelta(days=p.get("days_ago", 2))).timestamp() * 1000)}
                  for p in data.POSTS.get(bid, [])]
         return 200, "application/json", json.dumps({"isSuccess": True, "result": {"items": items}}, ensure_ascii=False)
-
-    def _my_buddies(self, bid):
-        ids = []
-        for pg in data.MY_POST_COMMENTS:
-            for c in pg:
-                u = c.get("profileUserId")
-                if u and u != data.MY_ID and u not in ids:
-                    ids.append(u)
-        items = [{"blogId": u, "nickName": u, "relation": 0 if u in data.ONE_WAY_NEIGHBORS else 1} for u in ids]
-        return 200, "application/json", json.dumps({"isSuccess": True, "result": {
-            "blogId": bid, "totalPageCount": 1, "currentPage": 1, "buddyList": items}}, ensure_ascii=False)
 
     def _home(self, bid):
         if bid not in data.POSTS and bid != data.MY_ID:

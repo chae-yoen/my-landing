@@ -167,9 +167,6 @@ class SettingsDialog(QDialog):
         f3.addRow("댓글 더보기 최대 확인 횟수", self.max_pages)
         f3.addRow("최신 글이 이보다 오래되면 제외", self.post_age)
         f3.addRow("최신 글 댓글이 이보다 적으면 제외", self.min_cmt)
-        self.mutual_only = QCheckBox("댓글 작성자를 불러올 때 서로이웃만 불러오기 (그냥 '이웃'은 제외)")
-        self.mutual_only.setChecked(s.mutual_only)
-        f3.addRow("", self.mutual_only)
         self.like_guide = QCheckBox("댓글 등록 후 그 글 화면에서 [공감] 버튼을 바로 보여 주기 (누르는 건 직접)")
         self.like_guide.setChecked(s.like_guide)
         f3.addRow("", self.like_guide)
@@ -312,7 +309,6 @@ class SettingsDialog(QDialog):
             max_body_chars=self.max_body.value(),
             auto_regenerate_on_violation=self.auto_regen.isChecked(),
             like_guide=self.like_guide.isChecked(),
-            mutual_only=self.mutual_only.isChecked(),
             style_rules=self.rules.toPlainText().strip() or DEFAULT_RULES,
             style_examples=self.examples.toPlainText().strip() or DEFAULT_EXAMPLES,
             similarity_threshold=round(self.sim.value(), 2),

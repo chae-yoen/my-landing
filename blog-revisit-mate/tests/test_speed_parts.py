@@ -92,7 +92,7 @@ class FakeManyBrowser(FakeBrowser):
         self.asked.append(url)
         return None if n in self.fail_single else self.pages.get(n)
 
-    def api_get_many(self, urls_):
+    def api_get_many(self, urls_, timeout_ms=10000, conc=4):
         self.batches.append(len(urls_))
         out = []
         for u in urls_:

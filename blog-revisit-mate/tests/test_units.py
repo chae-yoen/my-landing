@@ -250,13 +250,34 @@ def test_secret_comments_are_counted_as_secret_not_deleted():
     assert [p.blog_id for p in people] == ["rksvndrl300"]
 
 
-def test_buddy_list_mutual_parsing():
-    from kkaebi.naver.buddies import is_mutual, parse_page
+def test_direct_comment_read_fetches_all_pages_in_one_round_when_count_is_known():
+    from kkaebi.naver import comments as cm
+    import json as _j
 
-    items, pages, err = parse_page({"isSuccess": True, "result": {"totalPageCount": 3, "buddyList": [
-        {"blogId": "a", "relation": 1}, {"blogId": "b", "relation": 0}, {"blogId": "c", "relation": 3},
-        {"blogId": "d", "relation": "BOTH_NEIGHBOR"}, {"blogId": "e", "relation": None}]}})
-    assert pages == 3 and not err
-    assert [b for b, r in items if is_mutual(r)] == ["a", "d"]
-    assert parse_page({"isSuccess": False, "error": {"code": "notlogined"}})[2] == "notlogined"
-    assert not is_mutual(True) and not is_mutual(None)
+    def payload(n, last):
+        return "cb(" + _j.dumps({"success": True, "result": {
+            "pageModel": {"lastPage": last},
+            "commentList": [{"commentNo": n * 1000 + i, "userName": f"u{n}_{i}", "profileUserId": f"b{n}x{i}",
+                             "contents": "hi", "visible": True} for i in range(3)]}}) + ")"
+
+    class FakeB:
+        def __init__(self, last):
+            self.last, self.rounds, self.single = last, [], 0
+
+        def api_get_many(self, us, timeout_ms=0, conc=1):
+            self.rounds.append(len(us))
+            return [payload(int(u.split("page=")[1].split("&")[0]), self.last) for u in us]
+
+        def api_get(self, u, ref=""):
+            self.single += 1
+            return payload(int(u.split("page=")[1].split("&")[0]), self.last)
+
+    fb = FakeB(10)
+    pg = cm.read_comments_direct(fb, "o", "123", "456", 15, strict=True, known_total=982)
+    assert pg.pages_checked == 10 and fb.rounds == [10] and fb.single == 0  # 한 번에 10쪽
+    fb = FakeB(12)  # 그새 댓글이 늘어 쪽이 더 많아짐 → 모자란 쪽만 더
+    pg = cm.read_comments_direct(fb, "o", "123", "456", 15, strict=True, known_total=982)
+    assert pg.pages_checked == 12 and fb.rounds == [10, 2]
+    fb = FakeB(3)  # 댓글 수를 모르면 예전처럼 1쪽 먼저
+    pg = cm.read_comments_direct(fb, "o", "123", "456", 15, strict=True)
+    assert pg.pages_checked == 3 and fb.single == 1 and fb.rounds == [2]

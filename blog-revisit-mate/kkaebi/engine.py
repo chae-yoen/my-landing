@@ -22,7 +22,6 @@ from .ai.generator import MODEL_SHORT, AIError, CommentGenerator, MockGenerator
 from .config import SettingsStore
 from .db import Database, now
 from .naver import urls
-from .naver.buddies import fetch_mutual_ids
 from .naver.browser import NaverBrowser
 from .naver.comments import (CommentReader, find_my_comment, html_to_text, parse_jsonp, read_comments_direct,
                              unique_commenters)
@@ -130,7 +129,7 @@ class Engine(QThread):
 
     # ================= 외부(GUI)에서 호출 =================
     def submit(self, name: str, *args):
-        if name == "draft":
+        if name in ("draft", "collect"):
             self._urgent_at = time.time()  # 분석 중이면 분석 쪽 기다림을 끊고 바로 이 일부터
         self._q.put((name, args))
 
@@ -1423,9 +1422,10 @@ class Engine(QThread):
             w["last"] = time.time() + 2  # 조금 기다렸다가 다시 확인
 
     # ---------------- 댓글 작성자 수집 ----------------
-    _NOT_MUTUAL = "서로이웃이 아니라서 제외했어요(설정 > '서로이웃만 불러오기'를 끄면 다시 불러와요)"
+    _NOT_MUTUAL = "서로이웃이 아니라서 제외했어요(설정 > '서로이웃만 불러오기'를 끄면 다시 불러와요)"  # v27 기록 되살리기용
 
     def _job_collect(self, url: str):
+        self._urgent_at = 0.0
         s = self.store.get()
         mode = MODE_DEMO if s.demo_mode else (MODE_TEST if s.test_mode else MODE_REAL)
         self.sig.busy.emit("댓글 작성자를 불러오는 중…")
@@ -1453,64 +1453,42 @@ class Engine(QThread):
         page = None
         if mode != MODE_DEMO:
             # 빠른 길: 댓글 창을 열지 않고 네이버가 주는 댓글 목록(글자만)을 여러 쪽 한꺼번에 받는다
+            # (블로그 번호 알아내기와 목록 탭 준비를 동시에)
             try:
-                no = self._blog_no(owner)
-                if no and b.ensure_api_tab(owner):
-                    page = read_comments_direct(b, owner, no, log_no, s.max_comment_pages, strict=True)
+                fut = self._pool.submit(self._post_info, owner, log_no)
+                tab_ok = b.ensure_api_tab(owner)
+                try:
+                    no, total = fut.result(timeout=8)
+                except Exception:
+                    no, total = "", None
+                if no and tab_ok:
+                    page = read_comments_direct(b, owner, no, log_no, s.max_comment_pages, strict=True,
+                                                known_total=total)
             except Exception as e:
                 if _is_closed_error(e):
                     raise
                 log.info("quick collect failed: %s", e)
                 page = None
-        if page is not None and mode != MODE_DEMO and any(c.secret for c in page.comments):
-            # 비밀댓글 작성자가 숨겨져 왔으면: 내 글이면 댓글 창(로그인한 화면)에서는 보일 수 있으니 한 번 더 읽어 보고
-            # 작성자가 더 많이 보이는 쪽을 쓴다
-            try:
-                alt = CommentReader(b).read(owner, log_no, s.max_comment_pages, owner_is_me=True)
-                if sum(1 for c in alt.comments if c.secret) < sum(1 for c in page.comments if c.secret):
-                    page = alt
-            except Exception as e:
-                if _is_closed_error(e):
-                    raise
-                log.info("secret re-read failed: %s", e)
+        # (v25~v27: 비밀댓글이 있으면 댓글 창을 열어 한 번 더 읽었는데, 10초 넘게 걸리면서 작성자가 더 보인 적이 없어 뺐다.
+        #  비밀댓글은 그대로 '비밀댓글 N개'로 따로 세어 알려 준다)
         if page is None:  # 안 되면 원래대로 댓글 창을 열어서 읽기
             page = CommentReader(b).read(owner, log_no, s.max_comment_pages, owner_is_me=True)
         log.info("collect read %d comments in %.1fs", len(page.comments), time.time() - t0)
         commenters, st = unique_commenters(page.comments, my_id)
         commenters = [c for c in commenters if c.blog_id not in (owner, my_id)]
-        # 서로이웃만: 내 이웃 목록(로그인한 본인만 보는 목록)에서 서로이웃을 확인해 그냥 '이웃'은 제외
-        one_way: set[str] = set()
-        if s.mutual_only:
-            self.sig.busy.emit("서로이웃인지 확인하는 중…")
-            res = fetch_mutual_ids(b, self.my_blog_id or owner)
-            if not res.ok:
-                self.sig.alert.emit(
-                    "서로이웃 확인 실패",
-                    f"서로이웃인지 확인하지 못해서 이번엔 아무도 불러오지 않았어요.\n이유: {res.reason}\n\n"
-                    "로그인을 확인하고 다시 [불러오기]를 눌러 주세요. (설정 > '서로이웃만 불러오기'를 끄면 이웃 모두를 불러와요)")
-                self._log(f"⚠ 서로이웃 확인 실패: {res.reason} → 불러오기를 멈췄어요")
-                return
-            one_way = {c.blog_id for c in commenters if c.blog_id and c.blog_id not in res.mutual}
-            log.info("mutual check: %d buddies, %d mutual, %d commenters not mutual", res.total, len(res.mutual), len(one_way))
         run_id = self.db.get_or_create_run(urls.canonical_post_url(owner, log_no), my_id, mode)
-        rows = [(c.nickname, c.blog_id, c.blog_url, "skipped", self._NOT_MUTUAL) if c.blog_id in one_way else
-                (c.nickname, c.blog_id, c.blog_url, "pending", None) if c.blog_id else
+        rows = [(c.nickname, c.blog_id, c.blog_url, "pending", None) if c.blog_id else
                 (c.nickname, f"?{c.nickname}", "", "skipped", "블로그 주소를 확인할 수 없는 계정(비공개·탈퇴·익명 등)")
                 for c in commenters]
         added, skipped = self.db.add_visits(run_id, rows)  # 수백 명도 한 번에 저장
-        if s.mutual_only:
-            # 예전에 불러와 둔(아직 분석 전) 이웃 중 서로이웃이 아닌 사람도 제외
-            self.db.set_status_where(run_id, one_way, "pending", "skipped", self._NOT_MUTUAL)
-        else:
-            # 설정을 끄고 다시 불러오면, 서로이웃이 아니라서 빼 두었던 이웃을 다시 대기로
-            self.db.set_status_where(run_id, [c.blog_id for c in commenters if c.blog_id], "skipped", "pending",
-                                     None, only_reason=self._NOT_MUTUAL)
+        # v27 의 '서로이웃만 불러오기'로 빠져 있던 이웃은 다시 대기로(그 기능은 v28 에서 뺐음)
+        self.db.set_status_where(run_id, [c.blog_id for c in commenters if c.blog_id], "skipped", "pending",
+                                 None, only_reason=self._NOT_MUTUAL)
         self.db.touch_run(run_id)
         self._log(
             f"댓글 {st['comments']}개 확인(페이지 {page.pages_checked}개) → 새 이웃 {added}명 추가"
             + (f"(이미 목록에 있는 이웃 {len(commenters) - added - skipped}명)" if len(commenters) - added - skipped > 0 else "")
             + f", 내 댓글 {st['mine']}개 제외"
-            + (f", 서로이웃이 아닌 이웃 {len(one_way)}명 제외" if s.mutual_only else "")
             + (f", 비밀댓글 {st['secret']}개(누가 썼는지 네이버가 보여 주지 않아 제외)" if st.get('secret') else "")
             + (f", 삭제·숨김 댓글 {st['deleted']}개 제외" if st['deleted'] else "")
             + f", 접근 불가 {skipped}명 건너뜀"
@@ -1721,6 +1699,20 @@ class Engine(QThread):
             self._log(f"{v.nickname}님 글엔 이미 내 댓글이 있어서 건너뛰었어요.")
             self.sig.visit_changed.emit(vid)
             self.sig.run_changed.emit(v.run_id)
+
+    def _post_info(self, blog_id: str, log_no: str) -> tuple[str, int | None]:
+        """(블로그 번호, 그 글의 댓글 수) — 공개 글 목록 한 번으로. 댓글 수는 최근 글일 때만 알 수 있음."""
+        total = None
+        try:
+            refs = fetch_post_list(blog_id, timeout=5.0)
+        except Exception:
+            refs = None
+        for r in refs or []:
+            if r.blog_no and not self._blog_nos.get(blog_id):
+                self._blog_nos[blog_id] = r.blog_no
+            if r.log_no == log_no:
+                total = r.comments
+        return self._blog_no(blog_id), total
 
     def _blog_no(self, blog_id: str) -> str:
         """블로그 번호(댓글 목록을 바로 읽을 때 필요). 공개 글 목록에서 한 번 알아 두고 기억한다."""
