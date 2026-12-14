@@ -404,6 +404,11 @@ def _press_next_in_browser(eng, page, vid):
     """답방을 마친 탭에 뜬 [▶ 다음 블로그로]를 사람이 누르는 동작 → 프로그램에 '다음' 요청이 가야 한다."""
     assert not page.is_closed() and eng._done_tab and eng._done_tab["visit_id"] == vid
     assert page.is_visible("#kkaebi-next")
+    # 네이버가 화면을 새로 그려도(새로고침·글 화면으로 이동) 깨비를 기다리지 않고 화면이 스스로 배너를 다시 그린다
+    page.reload()
+    page.wait_for_selector("#kkaebi-next", timeout=3000)
+    page.evaluate("() => document.getElementById('kkaebi-done').remove()")
+    page.wait_for_selector("#kkaebi-next", timeout=2000)
     page.evaluate("() => { const b = document.getElementById('kkaebi-next'); b.disabled = false; }")  # 남은 이웃 수와 무관하게
     got = []
     eng.sig.next_requested.connect(lambda: got.append(1))
@@ -1387,3 +1392,19 @@ def test_already_commented_and_comment_disabled_posts_are_skipped_without_the_br
         assert got.status == "skipped" and word in got.error_reason, (blog, got.status, got.error_reason)
         assert eng.browser._last_nav == nav0
         eng.stop(silent=True)
+
+
+def test_done_banner_says_when_everything_is_done(env, monkeypatch):
+    """남은 '검토 대기'가 없을 때: 분석 중이면 '준비 중', 멈췄으면 '재개', 다 끝났으면 '모두 답방했어요'."""
+    eng, db, store = env
+    monkeypatch.setattr(db, "review_ids", lambda rid: [])
+    monkeypatch.setattr(eng, "_gen_inflight", {})
+    monkeypatch.setattr(eng, "pipeline_on", True)
+    monkeypatch.setattr(eng, "paused", False)
+    assert eng._done_args(1) == [0, None, "wait"]
+    monkeypatch.setattr(eng, "paused", True)
+    assert eng._done_args(1)[2] == "paused"
+    monkeypatch.setattr(eng, "pipeline_on", False)
+    assert eng._done_args(1)[2] == "all"
+    monkeypatch.setattr(db, "review_ids", lambda rid: [5, 6])
+    assert eng._done_args(1, "x") == [2, "x", "wait"]

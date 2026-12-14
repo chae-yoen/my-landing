@@ -1211,24 +1211,64 @@ class MainWindow(QMainWindow):
         self._show_visit(self.db.get_visit(self.current.id) if self.current else None)
         return False
 
+    def _select_row_of(self, vid: int) -> bool:
+        for i in range(self.table.rowCount()):
+            if self.table.item(i, 0).data(Qt.UserRole) == vid:
+                self._prog_select = True
+                try:
+                    self.table.selectRow(i)
+                finally:
+                    self._prog_select = False
+                return True
+        return False
+
     def _open_next(self) -> str:
         """[▶ 다음 블로그 열기]: 다음 '검토 대기' 이웃을 고르고, 그 블로그 댓글 창을 열어 AI 댓글을 써 둔다.
 
-        바로 열지 못하면 그 이유(브라우저 버튼 아래에도 보여 줌)를 돌려준다.
+        다음 이웃 댓글에 확인할 점이 있어서(비슷한 댓글 등) 자동으로 못 써 두면, 멈추지 않고 그다음 이웃으로 넘어간다
+        (그 이웃은 '검토 대기'로 남아서 깨비에서 보고 직접 승인하면 돼요). 바로 열지 못하면 그 이유를 돌려준다.
         """
-        if not self._select_next_review() or not self.current or self.current.status != "review":
+        self._refresh_run()
+        held = []
+        for _ in range(50):
+            vid = next((x.id for x in self._rows_in_order() if x.status == "review" and x.target_log_no
+                        and x.id not in held), None)
+            if vid is None:
+                break
+            self._select_row_of(vid)
+            if not self.current or self.current.id != vid:
+                self._show_visit(self.db.get_visit(vid))
+            run = self.db.get_run(self.current.run_id)
+            if run is None or run["is_test"] == MODE_TEST:
+                return "테스트 모드라 블로그를 열지 않아요. 깨비 프로그램에서 확인해 주세요."
+            s = self.store.get()
+            if run["is_test"] == MODE_REAL and self.db.approvals_today() >= s.daily_comment_limit:
+                msg = f"오늘 승인 한도({s.daily_comment_limit}개)에 도달했어요. 스팸으로 보이지 않게 내일 이어서 해 주세요."
+                self._append_log(msg)
+                return msg
+            self._approve(auto=True)
+            v = self.db.get_visit(vid)
+            if v is not None and v.status == "approved":
+                return ""
+            held.append(vid)
+        if held:
+            names = ", ".join(f"{self.db.get_visit(x).nickname}님" for x in held[:3]) + (" 등" if len(held) > 3 else "")
+            msg = f"{names} 댓글은 확인할 점이 있어서 자동으로 열지 않았어요. 깨비 프로그램에서 보고 [승인]을 눌러 주세요."
+        else:
             msg = "다음 '검토 대기' 이웃이 아직 없어요. 분석이 끝나면 다시 눌러 주세요."
-            self._append_log(msg)
-            return msg
-        run = self.db.get_run(self.current.run_id)
-        if run is None or run["is_test"] == MODE_TEST:
-            return "테스트 모드라 블로그를 열지 않아요. 깨비 프로그램에서 확인해 주세요."
-        vid = self.current.id
-        self._approve(auto=True)
-        v = self.db.get_visit(vid)
-        if v is None or v.status != "approved":
-            return f"{v.nickname if v else '다음 이웃'}님 댓글은 확인할 점이 있어요. 깨비 프로그램에서 보고 [승인]을 눌러 주세요."
-        return ""
+            self._select_next_review()
+        self._append_log(msg)
+        return msg
+
+    def _rows_in_order(self) -> list:
+        """목록에 보이는 순서대로의 이웃들."""
+        out = []
+        for i in range(self.table.rowCount()):
+            vid = self.table.item(i, 0).data(Qt.UserRole)
+            v = next((x for x in self.visits if x.id == vid), None)
+            if v is not None:
+                out.append(v)
+        return out
 
     def _open_next_from_browser(self):
         """브라우저 댓글 창의 [▶ 다음 블로그로]를 눌렀을 때."""

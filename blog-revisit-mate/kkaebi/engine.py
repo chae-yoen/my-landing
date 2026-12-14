@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import json
 import logging
 import queue
 import random
@@ -990,7 +991,10 @@ class Engine(QThread):
         self._close_draft_page(visit_id)
         self._show_home_if_free()
 
-    _DONE_JS = """([n, note]) => {
+    _DONE_JS = """([n, note, st]) => {
+  if (window.top !== window) return;  // 화면 안 작은 틀(iframe)에는 안 그림
+  window.__kkaebiN = n; if (st) window.__kkaebiS = st;
+  st = st || window.__kkaebiS || 'wait';
   let d = document.getElementById('kkaebi-done');
   if (!d) {
     d = document.createElement('div'); d.id = 'kkaebi-done';
@@ -1018,9 +1022,24 @@ class Engine(QThread):
   const b = document.getElementById('kkaebi-next'), m = document.getElementById('kkaebi-done-note');
   if (note !== null) { m.textContent = note; window.__kkaebiNext = 0; }
   else if (window.__kkaebiNext) return;
-  if (n > 0) { b.disabled = false; b.style.opacity = '1'; b.textContent = '▶ 다음 블로그로 (남은 ' + n + '명)'; }
-  else { b.disabled = true; b.style.opacity = '.55'; b.textContent = '다음 이웃 댓글 준비 중… 잠깐만요'; }
+  if (n > 0) { b.disabled = false; b.style.opacity = '1'; b.style.display = ''; b.textContent = '▶ 다음 블로그로 (남은 ' + n + '명)'; }
+  else if (st === 'all') { b.disabled = true; b.style.display = 'none'; m.style.color = '#03a04a';
+    if (note === null) m.textContent = '🎉 검토 대기 이웃을 모두 답방했어요! 이 탭은 닫아도 돼요.'; }
+  else if (st === 'paused') { b.disabled = true; b.style.opacity = '.55'; b.style.display = ''; b.textContent = '분석이 멈춰 있어요';
+    if (note === null) m.textContent = '깨비에서 [재개]를 누르면 다음 이웃 댓글을 준비해요.'; }
+  else { b.disabled = true; b.style.opacity = '.55'; b.style.display = ''; b.textContent = '다음 이웃 댓글 준비 중… 잠깐만요'; }
 }"""
+
+    # 답방을 마친 탭에 넣어 두는 스크립트: 그 탭에서 새 화면이 뜰 때마다(공감 안내로 글 화면으로 넘어갈 때 등)
+    # 깨비를 기다리지 않고 화면이 스스로 [▶ 다음 블로그로] 배너를 바로 다시 그린다. 누가 지워도 0.5초 안에 다시 그림.
+    _DONE_INIT = """(() => {
+  if (window.top !== window) return;
+  const draw = __DRAW__;
+  const go = () => { try { if (document.body && !document.getElementById('kkaebi-done'))
+    draw([window.__kkaebiN === undefined ? __N__ : window.__kkaebiN, null, window.__kkaebiS || __S__]); } catch (e) {} };
+  document.addEventListener('DOMContentLoaded', go);
+  setInterval(go, 500);
+})();"""
 
     # 공감 안내: 프로그램은 [공감]을 누르지 않는다(네이버가 자동 공감을 허용하는 공식 방법이 없고,
     # 자동으로 누르는 건 어뷰징으로 제재받을 수 있음). 버튼을 찾아 보이게 하고 테두리로 알려 주기만 한다.
@@ -1054,18 +1073,42 @@ class Engine(QThread):
   return on ? 'on' : (btns.length ? 'off' : 'none');
 }"""
 
+    def _done_args(self, run_id, note=None) -> list:
+        """배너에 보여 줄 것: [남은 검토 대기 수, 안내 문구, 상태(wait 준비 중 / all 모두 끝 / paused 멈춤)]."""
+        n = len(self.db.review_ids(run_id))
+        if n > 0:
+            st = "wait"
+        elif self.pipeline_on and self.paused:
+            st = "paused"
+        elif self.pipeline_on or self._gen_inflight:
+            st = "wait"  # 아직 분석·AI 댓글 만드는 중 → 곧 생김
+        else:
+            st = "all"
+        return [n, note, st]
+
     def _show_done_banner(self, v) -> bool:
-        """답방을 마친 댓글 탭에 [▶ 다음 블로그로] 버튼을 띄운다. 탭이 없으면 False."""
+        """답방을 마친 댓글 탭에 [▶ 다음 블로그로] 버튼을 띄운다. 탭이 없으면 False.
+
+        전엔 이 순간 화면에 그리기가 한 번 실패하면(등록 직후 네이버가 댓글 창을 새로 그리는 중 등) 탭을 닫아 버려서
+        버튼이 통째로 사라졌다. 이제는 탭에 '스스로 다시 그리는' 스크립트를 넣어 두고, 지금 못 그려도 탭은 그대로 둔다.
+        """
         page = self._draft_pages.get(v.id)
+        if page is None:
+            return False
         try:
-            if page is None or page.is_closed():
+            if page.is_closed():
                 return False
-            page.evaluate(self._DONE_JS, [len(self.db.review_ids(v.run_id)), None])
+            args = self._done_args(v.run_id)
+            if not getattr(page, "_kkaebi_done_init", False):
+                page.add_init_script(self._DONE_INIT.replace("__DRAW__", self._DONE_JS)
+                                      .replace("__N__", str(int(args[0]))).replace("__S__", json.dumps(args[2])))
+                page._kkaebi_done_init = True
+            if _ev_quick(page, self._DONE_JS, args) is None:
+                log.info("done banner not drawn yet (page busy); the page will draw it itself")
         except Exception as e:
             if _is_closed_error(e):
                 return False
-            log.info("done banner failed: %s", e)
-            return False
+            log.info("done banner setup failed: %s", e)
         self._listen_next_click(page)
         self._done_tab = {"visit_id": v.id, "run_id": v.run_id, "page": page, "last": time.time(),
                           "upd": time.time(), "asked": False, "nick": v.nickname,
@@ -1134,7 +1177,7 @@ class Engine(QThread):
             if not _ev_quick(page, "() => !!document.body"):
                 return  # 글 화면이 아직 그려지는 중 → 다음 확인 때
             if not _ev_quick(page, "() => !!document.getElementById('kkaebi-done')"):
-                _ev_quick(page, self._DONE_JS, [len(self.db.review_ids(d["run_id"])), None])
+                _ev_quick(page, self._DONE_JS, self._done_args(d["run_id"]))
             st = _ev_quick(page, self._LIKE_JS)
             if st == "on" and d["like"] != "on":
                 d["like"] = "on"
@@ -1165,8 +1208,8 @@ class Engine(QThread):
             d["asked_at"] = 0
             log.warning("next blog did not open after click; re-arming the button")
             try:
-                page.evaluate(self._DONE_JS, [len(self.db.review_ids(d["run_id"])),
-                                              "다음 블로그를 아직 못 열었어요. 버튼을 한 번 더 눌러 주세요."])
+                _ev_quick(page, self._DONE_JS,
+                          self._done_args(d["run_id"], "다음 블로그를 아직 못 열었어요. 버튼을 한 번 더 눌러 주세요."))
             except Exception:
                 pass
             return
@@ -1178,7 +1221,7 @@ class Engine(QThread):
                 return
             if not d["asked"] and t - d["upd"] > 3:
                 d["upd"] = t
-                page.evaluate(self._DONE_JS, [len(self.db.review_ids(d["run_id"])), None])
+                _ev_quick(page, self._DONE_JS, self._done_args(d["run_id"]))
             if d.get("like") and not d["asked"]:
                 self._like_step(d)
         except Exception as e:
@@ -1193,7 +1236,7 @@ class Engine(QThread):
             return
         d["asked"] = False
         try:
-            d["page"].evaluate(self._DONE_JS, [len(self.db.review_ids(d["run_id"])), msg])
+            _ev_quick(d["page"], self._DONE_JS, self._done_args(d["run_id"], msg))
         except Exception:
             pass
 
@@ -2215,6 +2258,8 @@ class Engine(QThread):
             if box["abandoned"] or (self._skip_req is not None and self._skip_req == box["vid"]):
                 return 0.0
             return box["deadline"] - time.time()
+        if self._browser_tid is not None and self._on_browser_thread():
+            return None  # 엔진 스레드의 다른 일(등록 확인 등)은 분석 스레드의 10초 시계와 상관없음
         d = self._step_deadline
         if d and self._skip_req is not None and self._skip_req == self._cur_vid:
             return 0.0  # 사용자가 건너뛰기를 눌렀으면 브라우저도 오래 기다리지 않게
