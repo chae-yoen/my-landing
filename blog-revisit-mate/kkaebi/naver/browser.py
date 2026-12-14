@@ -175,6 +175,7 @@ class NaverBrowser:
         self.deadline_fn = None  # 엔진이 넣어 줌: 이웃 한 명 분석에 남은 시간(초) 또는 None
         self.urgent_fn = None  # 엔진이 넣어 줌: 사용자가 댓글 창을 기다리는 중이면 True(분석 쪽 기다림을 짧게)
         self.cut_short = False  # 위 이유로 분석 쪽 기다림을 짧게 끊은 적이 있음
+        self.last_beat = 0.0  # 분석 쪽이 브라우저를 기다리며 마지막으로 '살아 있음'을 알린 시각
         self._ahead_page = None
         self.work_tab_renewals = 0  # 멈춘 분석용 탭을 새로 바꾼 횟수
         self._own: dict[int, str] = {}  # 프로그램이 연 탭: id(page) → 'home'/'work'/'user'
@@ -371,19 +372,16 @@ class NaverBrowser:
         self.work_tab_renewals += 1
 
     def settle_work_tabs(self):
-        """한 이웃이 20초를 넘겼을 때: 대답하는 분석용 탭은 하던 걸 멈추고 그대로 다시 쓰고(창이 새로 안 생김),
+        """한 이웃이 13초를 넘겼을 때: 대답하는 분석용 탭은 하던 걸 멈추고 그대로 다시 쓰고(창이 새로 안 생김),
         멈춘 탭만 닫아서 다음에 새로 연다."""
+        # 먼저 두 탭 모두 기다리지 않고 바로 비운다(무거운 화면이 하던 일을 멈추게) → 그다음 대답하는지 짧게 본다
+        self.stop_tab_loading(self._work_page, self._ahead_page)
         for name in ("_work_page", "_ahead_page"):
             p = getattr(self, name)
             if p is None or p.is_closed():
                 continue
             if self._tab_responds(p, 1500):
-                try:
-                    p.goto(self._local_page("work.html", _WORK_TAB_HTML), wait_until="commit", timeout=4000)
-                    continue
-                except Exception as e:
-                    if "closed" in str(e).lower() and not self.alive:
-                        raise
+                continue
             setattr(self, name, None)
             try:
                 p.close(run_before_unload=False)
@@ -397,8 +395,13 @@ class NaverBrowser:
         불러오기만 멈추면 이미 뜬 화면의 스크립트(움직이는 그림·광고 등)는 계속 돌아서 CPU를 먹으므로
         가벼운 안내 화면으로 바꿔 둔다. 기다리지 않는다(분석은 다음 이웃 때 어차피 새로 연다).
         """
+        self.stop_tab_loading(self._work_page, self._ahead_page)
+
+    def stop_tab_loading(self, *pages):
+        """주어진 분석용 탭의 화면을 기다리지 않고 바로 비운다(건너뛴 블로그가 뒤에서 계속 뜨며
+        컴퓨터·인터넷을 붙잡아 다음 이웃 분석이 버벅이지 않게). 화면이 멈춰 있어도 브라우저 쪽에서 바꾼다."""
         blank = self._local_page("work.html", _WORK_TAB_HTML)
-        for p in (self._work_page, self._ahead_page):
+        for p in pages:
             s = None
             try:
                 if p is None or p.is_closed():
@@ -752,7 +755,7 @@ async ([urls, ms, conc]) => {
         return p is not None and (p is self._work_page or p is self._ahead_page)
 
     def ev(self, page, js: str, arg=None, default_ms: int = 10000):
-        """page.evaluate 와 같지만, 분석 중인 분석용 탭에서는 남은 시간(20초 제한) 안에 꼭 돌아온다.
+        """page.evaluate 와 같지만, 분석 중인 분석용 탭에서는 남은 시간(13초 제한) 안에 꼭 돌아온다.
 
         무거운 블로그 화면이 브라우저를 붙잡고 있어도 여기서 끝없이 기다리지 않는다
         (시간이 넘으면 Playwright TimeoutError → 엔진이 그 이웃을 이유와 함께 건너뜀).
@@ -768,15 +771,75 @@ async ([urls, ms, conc]) => {
                 left = None
         if left is None and not self._urgent():
             return page.evaluate(js, arg)
-        h = page.wait_for_function("async (__kk) => ({v: await (" + js + ")(__kk)})", arg=arg,
-                                   timeout=self.wait_ms(page, default_ms), polling=100)
+        return self._ev_sliced(page, js, arg, self.wait_ms(page, default_ms))
+
+    _EV_START = """async ([__id, __kk]) => {
+  window.__kkev = {id: __id};
+  Promise.resolve().then(() => (%s)(__kk)).then(
+    v => { if (window.__kkev && window.__kkev.id === __id) window.__kkev.r = {v: v}; },
+    e => { if (window.__kkev && window.__kkev.id === __id) window.__kkev.r = {e: String(e && e.message || e)}; });
+  return {ok: 1};
+}"""
+    _EV_POLL = """(__id) => {
+  const s = window.__kkev;
+  if (!s || s.id !== __id) return {lost: 1};
+  return s.r || null;
+}"""
+
+    def _ev_stop(self) -> bool:
+        """기다리는 도중 끊어야 하는지: 사용자가 [건너뛰기]를 눌렀거나 시간이 다 됐거나 댓글 창을 기다리는 중."""
+        if self._urgent():
+            self.cut_short = True
+            return True
+        if self.deadline_fn is None:
+            return False
         try:
-            return (h.json_value() or {}).get("v")
-        finally:
-            try:
-                h.dispose()
-            except Exception:
-                pass
+            left = self.deadline_fn()
+        except Exception:
+            return False
+        return left is not None and left <= 0
+
+    def _ev_sliced(self, page, js: str, arg, total_ms: int):
+        """화면 안에서 js 를 돌려 두고, 0.3초씩 끊어서 결과를 확인한다.
+
+        한 번에 오래 기다리면 그사이 [건너뛰기]를 눌러도 기다림이 끝날 때까지(몇 초) 못 끊었다.
+        이제는 무거운 화면이 브라우저를 붙잡고 있어도 0.3초 안에 알아채고 끊는다.
+        (네이버가 화면을 다른 주소로 바꿔서 결과가 사라지면 새 화면에서 다시 돌린다)
+        """
+        from playwright.sync_api import TimeoutError as PWTimeout
+
+        end = time.time() + total_ms / 1000
+        start_js = self._EV_START % js
+
+        def wait(fn: str, a):
+            while True:
+                self.last_beat = time.time()  # 기다리는 중이어도 살아 있음(멈춤 감시가 브라우저를 끄지 않게)
+                ms = int(min(300, (end - time.time()) * 1000))
+                if ms <= 0:
+                    raise PWTimeout(f"evaluate: {total_ms}ms 안에 화면이 답하지 않음")
+                try:
+                    h = page.wait_for_function(fn, arg=a, timeout=max(50, ms), polling=50)
+                except PWTimeout:
+                    if time.time() >= end or self._ev_stop():
+                        raise
+                    continue
+                try:
+                    return h.json_value() or {}
+                finally:
+                    try:
+                        h.dispose()
+                    except Exception:
+                        pass
+
+        while True:
+            ev_id = random.random()
+            wait(start_js, [ev_id, arg])
+            r = wait(self._EV_POLL, ev_id)
+            if r.get("lost"):
+                continue  # 화면이 바뀌었음 → 새 화면에서 다시
+            if "e" in r:
+                raise RuntimeError(f"evaluate failed: {r['e']}")
+            return r.get("v")
 
     def _urgent(self) -> bool:
         if self.urgent_fn is None:
@@ -791,7 +854,7 @@ async ([urls, ms, conc]) => {
 
         - 사용자가 [승인하고 등록하러 가기]를 눌러 댓글 창을 기다리는 중이면: 분석이든 뒤에서 하는 등록 확인이든
           0.3초 안에 끊고 양보한다(그 일은 나중에 다시 함)
-        - 이웃 분석 중이면 20초 제한에 남은 시간을 넘지 않게
+        - 이웃 분석 중이면 13초 제한에 남은 시간을 넘지 않게
         """
         if not self.is_work_tab(page):
             return default_ms
@@ -815,6 +878,18 @@ async ([urls, ms, conc]) => {
         "*.woff*", "*.ttf*", "*.otf*", "*.mp4*", "*.m3u8*", "*.webm*",
         "*://*phinf.pstatic.net/*", "*://postfiles.pstatic.net/*", "*://blogfiles.pstatic.net/*",
         "*://blogthumb.pstatic.net/*",
+        # 광고·통계·외부 영상/위젯: 글자와 댓글을 읽는 데는 필요 없는데, 무거운 글에선 이것들이 화면이
+        # 다 뜨는 걸 몇 초씩 붙잡는다(분석이 13초를 넘던 주된 원인). 분석용 탭에서만 막고, 사용자가 보는
+        # 댓글 창·원본 글은 그대로 다 보여 준다. (이 주소들이 막힌 환경에서도 댓글·본문 읽기는 똑같이 됨을 확인)
+        "*://*.veta.naver.com/*", "*://ssl.pstatic.net/tveta/*", "*://ssl.pstatic.net/adimg3.search/*",
+        "*://ntm.pstatic.net/*", "*NtmBaLog*", "*://lcs.naver.com/*", "*://nelo2-col.navercorp.com/*",
+        "*://fe-collector-pinpoint.navercorp.com/*", "*://scv-blog.io.naver.com/*", "*://camp-api.naver.com/*",
+        "*://simg.pstatic.net/static.map/*", "*prismplayer*", "*://apis.naver.com/rmcnmv/*",
+        "*://serviceapi.nmv.naver.com/*", "*://tv.naver.com/embed/*",
+        "*://*.youtube.com/*", "*://*.youtube-nocookie.com/*", "*://*.ytimg.com/*", "*://*.googlevideo.com/*",
+        "*://*.doubleclick.net/*", "*://*.googlesyndication.com/*", "*://*.google-analytics.com/*",
+        "*://*.googletagmanager.com/*", "*://connect.facebook.net/*", "*://*.facebook.com/*",
+        "*://*.instagram.com/*", "*://*.tiktok.com/*",
     ]
 
     def _lighten(self, page):
@@ -884,11 +959,12 @@ async ([urls, ms, conc]) => {
             if left <= 0:
                 break
             time.sleep(min(left, 0.15))
+            self.last_beat = time.time()
             if self.wait_hook:
                 try:
                     self.wait_hook()  # 기다리는 동안에도 사용자가 등록했는지 계속 살핀다
                 except STEP_STOPS:
-                    raise  # 20초 제한·사용자 건너뛰기는 삼키지 않고 바로 끊는다
+                    raise  # 13초 제한·사용자 건너뛰기는 삼키지 않고 바로 끊는다
                 except Exception as e:
                     if "closed" in str(e).lower():
                         raise
@@ -1011,6 +1087,18 @@ async ([urls, ms, conc]) => {
         "*://blogthumb.pstatic.net/*", "*://mblogvideo-phinf.pstatic.net/*",
         "*.mp4*", "*.m3u8*",
     ]
+    # 댓글 창에서도 광고·통계·외부 영상 위젯은 막는다: 댓글 쓰는 데 필요 없는데 화면이 뜨는 걸 몇 초씩 붙잡음
+    # (깨비 브라우저 안에서만. 평소 쓰는 브라우저는 그대로)
+    _AD_URLS = [
+        "*://*.veta.naver.com/*", "*://ssl.pstatic.net/tveta/*", "*://ssl.pstatic.net/adimg3.search/*",
+        "*://ntm.pstatic.net/*", "*NtmBaLog*", "*://lcs.naver.com/*", "*://nelo2-col.navercorp.com/*",
+        "*://fe-collector-pinpoint.navercorp.com/*", "*://scv-blog.io.naver.com/*", "*://camp-api.naver.com/*",
+        "*prismplayer*", "*://serviceapi.nmv.naver.com/*", "*://tv.naver.com/embed/*",
+        "*://*.youtube.com/*", "*://*.youtube-nocookie.com/*", "*://*.ytimg.com/*", "*://*.googlevideo.com/*",
+        "*://*.doubleclick.net/*", "*://*.googlesyndication.com/*", "*://*.google-analytics.com/*",
+        "*://*.googletagmanager.com/*", "*://connect.facebook.net/*", "*://*.facebook.com/*",
+        "*://*.instagram.com/*", "*://*.tiktok.com/*",
+    ]
 
     def _light_comment_tab(self, p):
         if self.demo:
@@ -1018,7 +1106,7 @@ async ([urls, ms, conc]) => {
         try:
             cdp = self.ctx.new_cdp_session(p)
             cdp.send("Network.enable")
-            cdp.send("Network.setBlockedURLs", {"urls": self._HEAVY_URLS})
+            cdp.send("Network.setBlockedURLs", {"urls": self._HEAVY_URLS + self._AD_URLS})
             self._cdp_keep[id(p)] = cdp
             p.on("close", lambda _p=None, k=id(p): self._cdp_keep.pop(k, None))
         except Exception:
@@ -1169,6 +1257,15 @@ async ([urls, ms, conc]) => {
             if state == "minimized":
                 s.send("Browser.setWindowBounds", {"windowId": wid, "bounds": {"windowState": "maximized"}})
             p.bring_to_front()
+            # 윈도우: 깨비 프로그램이 직접 그 브라우저 창을 맨 앞으로 꺼낸다(브라우저 혼자서는 윈도우가 막음)
+            from .winfront import bring_to_front
+
+            try:
+                bounds = s.send("Browser.getWindowBounds", {"windowId": wid}).get("bounds") or {}
+            except Exception:
+                bounds = {}
+            if bring_to_front(bounds):
+                return
             try:
                 focused = bool(p.evaluate("() => document.hasFocus()"))
             except Exception:

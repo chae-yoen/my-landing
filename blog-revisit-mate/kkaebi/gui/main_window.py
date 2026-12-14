@@ -6,9 +6,9 @@ import sys
 import time
 
 from PySide6.QtCore import Qt, QTimer, QUrl
-from PySide6.QtGui import QDesktopServices, QGuiApplication
+from PySide6.QtGui import QAction, QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
-    QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, QHeaderView,
+    QAbstractItemView, QApplication, QMenu, QSystemTrayIcon, QButtonGroup, QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, QHeaderView,
     QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QRadioButton,
     QScrollArea, QSizePolicy, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
@@ -60,6 +60,59 @@ def _set_keep_awake(on: bool):
         ctypes.windll.kernel32.SetThreadExecutionState(ctypes.c_uint(flags))
     except Exception:
         pass
+
+
+def restart_command(run_id: int | None, autostart: bool) -> tuple[str, list[str]]:
+    """지금 프로그램을 다시 켜는 명령(설치본 exe 또는 파이썬)."""
+    import os
+
+    args = ["--restarted"]
+    if run_id is not None:
+        args.append(f"--resume={run_id}")
+    if autostart:
+        args.append("--autostart")
+    if getattr(sys, "frozen", False):
+        return sys.executable, args
+    script = os.path.abspath(sys.argv[0]) if sys.argv and sys.argv[0].endswith(".py") else ""
+    return sys.executable, ([script] if script else ["-m", "kkaebi.app"]) + args
+
+
+def restart_program(run_id, autostart: bool, demo: bool, engine=None, remote=None, tray=None):
+    """깨비를 껐다가 다시 켠다: 작업 정리 → 깨비 브라우저 닫기 → 새 프로그램 실행 → 이 프로그램 끝."""
+    import os
+
+    from PySide6.QtCore import QProcess
+
+    from ..config import browser_profile_dir
+    from ..naver.proc import kill_profile_browsers
+
+    _set_keep_awake(False)
+    try:
+        if remote:
+            remote.stop()
+    except Exception:
+        pass
+    if engine is not None:
+        try:
+            engine.stop(silent=True)
+            engine.shutdown()
+            engine.wait(3000)  # 멈춰 있으면 오래 기다리지 않음(어차피 아래에서 브라우저를 닫음)
+        except Exception:
+            pass
+    kill_profile_browsers(browser_profile_dir(demo=demo))
+    app = QApplication.instance()
+    lock = getattr(app, "_kkaebi_lock", None)
+    if lock is not None:
+        lock.unlock()  # 새 프로그램이 바로 켜질 수 있게
+    prog, args = restart_command(run_id, autostart)
+    ok = QProcess.startDetached(prog, args)
+    if isinstance(ok, tuple):
+        ok = ok[0]
+    if not ok:
+        QMessageBox.warning(None, APP_NAME, "다시 켜지 못했어요. 깨비를 직접 다시 실행해 주세요. (하던 작업은 그대로 이어서 할 수 있어요)")
+    if tray is not None:
+        tray.hide()
+    os._exit(0)  # 멈춘 작업 스레드가 있어도 확실히 끝냄(기록은 이미 저장돼 있음)
 
 
 def card(obj_name: str = "card") -> QFrame:
@@ -273,8 +326,8 @@ class MainWindow(QMainWindow):
         self.btn_stop = QPushButton("⏹  종료")
         self.btn_stop.setObjectName("danger")
         self.btn_refresh = QPushButton("🔄  새로고침")
-        self.btn_refresh.setToolTip("멈추거나 꼬였을 때: 하던 일을 정리하고 브라우저를 새로 열어요.\n"
-                                    "분석 중이었다면 멈춘 이웃부터 다시 시작해요. (로그인·기록은 그대로)")
+        self.btn_refresh.setToolTip("멈추거나 꼬였을 때: 깨비 프로그램을 껐다가 바로 다시 켜요(브라우저도 새로).\n"
+                                    "분석 중이었다면 다시 켜진 뒤 멈춘 이웃부터 이어서 해요. (로그인·기록·검토 대기는 그대로)")
         for b in (self.btn_start, self.btn_pause, self.btn_resume, self.btn_stop, self.btn_refresh):
             ctl.addWidget(b)
         ctl.addSpacing(12)
@@ -439,7 +492,8 @@ class MainWindow(QMainWindow):
         sig.visit_changed.connect(self._on_visit_changed)
         sig.run_changed.connect(lambda rid: rid == self.run_id and self._on_visit_changed(-1))
         sig.login_changed.connect(self._on_login_changed)
-        sig.alert.connect(lambda t, m: QMessageBox.warning(self, t, m))
+        sig.alert.connect(self._on_alert)
+        sig.finished.connect(self._notify)
         sig.state_changed.connect(self._on_state)
         sig.collect_done.connect(self._on_collect_done)
         sig.verify_result.connect(self._on_verify_result)
@@ -480,6 +534,10 @@ class MainWindow(QMainWindow):
         sig.draft_opened.connect(self._on_draft_opened)
         sig.next_requested.connect(self._open_next_from_browser)
         self._on_state("idle")
+        self._quitting = False
+        self._tray_hint_shown = False
+        self.tray = None
+        self._setup_tray()
 
     # ================================================================ 시작 안내
     def _startup_notice(self):
@@ -644,6 +702,9 @@ class MainWindow(QMainWindow):
         self.log_view.appendPlainText(msg)
 
     def _on_login_changed(self, ok: bool, my_id: str):
+        if ok and getattr(self, "_resume_pending", False):
+            self._resume_pending = False
+            QTimer.singleShot(300, self._start)  # 새로고침 전에 하던 분석 이어서
         if ok:
             self.login_chip.setText(f"● 로그인됨 · {my_id or '아이디 확인 중'}")
             self.login_chip.setStyleSheet(f"background:{style.GREEN_LIGHT}; color:{style.GREEN_DARK};")
@@ -654,24 +715,39 @@ class MainWindow(QMainWindow):
             self.btn_login.setText("네이버 로그인")
 
     def _refresh_everything(self):
-        """[🔄 새로고침]: 작업 스레드에 정리를 부탁하고, 4초 안에 답이 없으면(멈춰 있으면)
-        깨비 전용 브라우저만 강제로 닫아서 멈춘 곳을 풀어 준다."""
-        t = time.time()
-        restart = bool(self.engine.pipeline_on and not self.engine.paused)
-        self._append_log("🔄 새로고침 중이에요… 잠깐만 기다려 주세요." + (" 끝나면 분석을 이어서 할게요." if restart else ""))
+        """[🔄 새로고침]: 깨비 프로그램 전체를 껐다가 바로 다시 켠다(멈추거나 꼬인 게 확실히 풀리게).
+
+        전엔 하던 일만 정리했는데, 꼬인 경우엔 풀리지 않고 브라우저도 다시 안 열리기도 했다.
+        다시 켜지면 같은 작업을 고르고, 분석 중이었다면 로그인을 확인한 뒤 멈춘 이웃부터 이어서 한다.
+        (기록·검토 대기·승인한 댓글은 모두 저장돼 있어서 그대로)
+        """
+        e = self.engine
+        run_id = self.run_id if self.run_id is not None else e.run_id
+        autostart = bool(e.pipeline_on and not e.paused)
+        if any(k for k in list(e._draft_pages) if not (e._done_tab and e._done_tab["visit_id"] == k)):
+            r = QMessageBox.question(
+                self, "새로고침", "지금 열려 있는 댓글 창이 있어요. 새로고침하면 브라우저도 닫혔다가 다시 열려요.\n"
+                "(써 둔 댓글은 저장돼 있어서 다시 써 넣을 수 있어요) 새로고침할까요?")
+            if r != QMessageBox.Yes:
+                return
+        self._append_log("🔄 깨비를 다시 켜는 중이에요… 잠깐만요! 하던 작업은 그대로 이어서 할게요.")
         self.btn_refresh.setEnabled(False)
-        self.engine.request_refresh(restart)
-        QTimer.singleShot(4000, lambda: self._refresh_watchdog(t))
-        QTimer.singleShot(8000, lambda: self.btn_refresh.setEnabled(True))
+        QApplication.processEvents()
+        restart_program(run_id, autostart, self.store.get().demo_mode, engine=e, remote=self.remote, tray=self.tray)
 
-    def _refresh_watchdog(self, t: float):
-        if self.engine.refreshed_at >= t:
+    def resume_after_restart(self, run_id: int | None, autostart: bool):
+        """[🔄 새로고침]으로 다시 켜졌을 때: 같은 작업을 고르고, 분석 중이었으면 이어서 한다."""
+        if run_id is not None and self.db.get_run(run_id) is not None:
+            self._reload_runs(select_id=run_id)
+        self._append_log("🔄 깨비를 다시 켰어요." + (" 로그인을 확인하고 하던 분석을 이어서 할게요." if autostart else ""))
+        if not autostart or self.run_id is None:
             return
-        from ..config import browser_profile_dir
-        from ..naver.proc import kill_profile_browsers
-
-        self._append_log("프로그램이 어딘가에서 멈춰 있어서, 깨비 브라우저 창만 닫고 다시 열게요. (평소 쓰는 브라우저는 그대로예요)")
-        kill_profile_browsers(browser_profile_dir(demo=self.store.get().demo_mode))
+        run = self.db.get_run(self.run_id)
+        if run is not None and run["is_test"] == MODE_DEMO:
+            QTimer.singleShot(300, self._start)
+            return
+        self._resume_pending = True
+        self.engine.submit("login")  # 브라우저를 다시 열고 로그인 상태를 확인(되어 있으면 바로 이어서 분석)
 
     def _on_state(self, st: str):
         running, paused = st == "running", st == "paused"
@@ -1165,11 +1241,11 @@ class MainWindow(QMainWindow):
             _set_keep_awake(want)
 
     def _check_stuck(self):
-        """분석 한 단계가 제한 시간(45초)을 넘기고도 40초 넘게 안 끝나면, 브라우저가 대답을 안 하는 것.
+        """분석 한 단계가 제한 시간을 넘긴 뒤 20초 넘게 아무 진척이 없으면, 브라우저가 대답을 안 하는 것.
         깨비 브라우저만 닫았다가 다시 열어서 그 이웃부터 이어서 하게 한다(평소 쓰는 브라우저는 그대로).
         단, 사용자가 댓글을 쓰는 중인 탭이 있으면 그 글이 날아가지 않게 닫지 않고 알려만 준다."""
         e = self.engine
-        if not e.pipeline_on or e.paused or e.stuck_for() < 10 or time.time() - self._unstick_at < 120:
+        if not e.pipeline_on or e.paused or e.stuck_for() < 20 or time.time() - self._unstick_at < 120:
             return
         done = e._done_tab["visit_id"] if e._done_tab else None
         if any(k != done for k in list(e._draft_pages)):
@@ -1227,17 +1303,85 @@ class MainWindow(QMainWindow):
 
         RemoteDialog(self).exec()
 
+    # ================================================================ 트레이(창을 닫아도 계속) · 알림
+    def _setup_tray(self):
+        """작업 표시줄 오른쪽 아래(트레이)에 깨비 아이콘. 창을 닫으면 여기로 숨고 하던 일은 계속한다."""
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return
+        t = QSystemTrayIcon(app_icon(), self)
+        t.setToolTip(f"{APP_NAME} — 창을 닫아도 계속 일해요")
+        m = QMenu(self)
+        a_show = QAction("🏠 깨비 창 열기", m)
+        a_show.triggered.connect(self._show_window)
+        a_quit = QAction("⏻ 깨비 완전히 끄기", m)
+        a_quit.triggered.connect(self._quit_app)
+        m.addAction(a_show)
+        m.addSeparator()
+        m.addAction(a_quit)
+        t.setContextMenu(m)
+        t.activated.connect(self._on_tray_activated)
+        t.messageClicked.connect(self._show_window)
+        t.show()
+        self.tray = t
+        self._tray_menu = m
+
+    def _on_tray_activated(self, reason):
+        if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
+            self._show_window()
+
+    def _show_window(self):
+        if self.isMinimized():
+            self.showNormal()
+        else:
+            self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def _notify(self, title: str, msg: str):
+        """윈도우 알림(오른쪽 아래)으로 알려 준다. 창이 열려 있으면 작업 표시줄 아이콘도 깜빡인다."""
+        self._append_log(f"🔔 {msg}")
+        if self.tray is not None:
+            self.tray.showMessage(title, msg, app_icon(), 10000)
+        if self.isVisible():
+            QApplication.alert(self, 0)
+
+    def _on_alert(self, title: str, msg: str):
+        if not self.isVisible() or self.isMinimized():
+            self._notify(f"깨비: {title}", msg.split("\n")[0])
+        QMessageBox.warning(self, title, msg)
+
+    def _quit_app(self):
+        """트레이 메뉴 [깨비 완전히 끄기]."""
+        self._quitting = True
+        if self.engine.pipeline_on:
+            self._show_window()
+        if not self.close():
+            self._quitting = False
+
     # ================================================================ 종료
     def closeEvent(self, e):
-        _set_keep_awake(False)
+        if self.tray is not None and not self._quitting:
+            # 창만 숨긴다: 분석·등록 확인·휴대폰 리모컨은 계속 돈다
+            e.ignore()
+            self.hide()
+            if not self._tray_hint_shown:
+                self._tray_hint_shown = True
+                self.tray.showMessage(
+                    APP_NAME, "깨비는 계속 일하고 있어요! 오른쪽 아래 깨비 아이콘을 누르면 창이 다시 열려요. "
+                    "완전히 끄려면 아이콘을 오른쪽 클릭 → [깨비 완전히 끄기].", app_icon(), 8000)
+            return
         if self.engine.pipeline_on:
             r = QMessageBox.question(self, "종료", "분석 작업이 진행 중이에요. 종료할까요?\n(남은 작업은 다음 실행 때 이어서 할 수 있어요)")
             if r != QMessageBox.Yes:
                 e.ignore()
                 return
+        _set_keep_awake(False)
         if self.remote:
             self.remote.stop()
         self.engine.stop()
         self.engine.shutdown()
         self.engine.wait(8000)
+        if self.tray is not None:
+            self.tray.hide()
         e.accept()
+        QApplication.quit()

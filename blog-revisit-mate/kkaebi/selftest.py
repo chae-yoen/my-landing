@@ -52,7 +52,7 @@ def run() -> int:
         st = db.stats(rid)
         print(f"결과: {st}  브라우저={eng.browser.channel_used if eng.browser else '-'}")
         ok = st["total"] == 8 and st["review"] == 4 and st["skipped"] == 4 and not alerts
-        ok = ok and _remote_ok()
+        ok = ok and _remote_ok() and _winfront_ok()
         print("SELFTEST", "OK" if ok else f"FAIL {alerts}")
     finally:
         if eng.browser:
@@ -60,6 +60,21 @@ def run() -> int:
         eng._pool.shutdown(wait=True)
         db.close()
     return 0 if ok else 1
+
+
+def _winfront_ok() -> bool:
+    """윈도우: 브라우저 창 맨 앞으로 꺼내기 코드가 설치본에서 오류 없이 도는지(창이 없는 headless 라 결과는 False)."""
+    if sys.platform != "win32":
+        return True
+    from .naver import winfront
+
+    try:
+        r = winfront._bring(None)
+    except Exception as e:
+        print(f"FAIL: 창 앞으로 꺼내기 {type(e).__name__}: {e}")
+        return False
+    print(f"창 앞으로 꺼내기 점검: {r}")
+    return True
 
 
 def _remote_ok() -> bool:

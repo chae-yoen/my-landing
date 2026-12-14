@@ -48,6 +48,7 @@ class EngineSignals(QObject):
     usage_changed = Signal()
     busy = Signal(str)  # 현재 하는 일 (빈 문자열이면 한가함)
     next_requested = Signal()  # 브라우저 댓글 창의 [▶ 다음 블로그로]를 누름
+    finished = Signal(str, str)  # 분석 작업이 끝남(제목, 내용) → 창을 닫아 둬도 알림으로 알려 줌
 
 
 def _ev_quick(page, js: str, arg=None, ms: int = 1500):
@@ -93,7 +94,7 @@ class Engine(QThread):
         self._processed = 0
         self._consecutive_errors = 0
         self._ai_errors = 0
-        self._slow_streak = 0  # 20초 넘어 건너뛴 이웃이 연달아 몇 명인지
+        self._slow_streak = 0  # 제한 시간(13초) 넘어 건너뛴 이웃이 연달아 몇 명인지
         self._cur_vid: int | None = None  # 지금 분석 중인 이웃
         self._in_user_job = False
         self._skip_req: int | None = None  # 사용자가 분석 도중 [건너뛰기]를 누른 이웃(화면 쪽에서 넣음)
@@ -116,7 +117,11 @@ class Engine(QThread):
         self.phone_notes: dict[int, str] = {}
         self._blog_nos: dict[str, str] = {}  # 블로그 아이디 → 블로그 번호(댓글 목록 바로 읽기용)
         self._step_deadline = 0.0  # 이웃 한 명 분석 제한 시각(넘으면 그 이웃은 넘어감)
-        self._stage = ""  # 지금 하고 있는 분석 단계(20초 안에 안 끝나면 어디서 막혔는지 알려 주려고)
+        self._beat = 0.0  # 엔진이 마지막으로 '살아 있음'을 알린 시각
+        self._cur_page = None  # 지금 이웃을 읽고 있는 분석용 탭(건너뛰면 바로 비우려고)
+        self._hurry_until = 0.0  # 직접 건너뛴 직후 몇 초는 뒤에서 하는 확인을 미루고 다음 이웃부터
+        self._stage_comments = None  # 지금 분석하는 글의 댓글 수(알 때만, 느린 이유 설명용)
+        self._stage = ""  # 지금 하고 있는 분석 단계(13초 안에 안 끝나면 어디서 막혔는지 알려 주려고)
         self._gen_inflight: set[int] = set()  # 지금 AI 가 만들고 있는 이웃
         self.refreshed_at = 0.0
         # 분석 속도: 다음 이웃들 글 목록 미리 받기 + 다음 이웃 댓글 창을 두 번째 작업 탭에 미리 띄우기
@@ -310,7 +315,12 @@ class Engine(QThread):
     def run(self):
         while not self._quit:
             try:
-                job = self._q.get(timeout=0.25)
+                # 다음 이웃 분석 차례가 곧이면 그때까지만 기다린다(전엔 이웃마다 0.25초씩 그냥 쉬었음)
+                wait = 0.25
+                nxt = self._next_step_at - time.time()
+                if self.pipeline_on and not self.paused and nxt > 0:
+                    wait = min(0.25, max(0.01, nxt))
+                job = self._q.get(timeout=wait)
             except queue.Empty:
                 job = None
             if self._quit:
@@ -362,7 +372,8 @@ class Engine(QThread):
             # 사용자가 댓글 창에 있는 동안엔 다른 블로그 확인(몇 초씩 걸림)을 미뤄서
             # 지금 등록하는 댓글을 놓치지 않게 한다
             # 분석 중엔 '등록 확인 중' 이웃 확인을 조금 느긋하게(12초에 한 번) → 분석이 덜 끊긴다
-            self._bg_verify_tick(min_gap=12.0 if (self.pipeline_on and not self.paused) else None)
+            if time.time() >= self._hurry_until:
+                self._bg_verify_tick(min_gap=12.0 if (self.pipeline_on and not self.paused) else None)
             if not self.pipeline_on or self.paused:
                 self._bg_review_tick()
         else:
@@ -456,7 +467,7 @@ class Engine(QThread):
         b.open_for_user(url)
 
     # ---------------- 사용자 작업 우선 처리 ----------------
-    _STEP_LIMIT = 20.0  # 이웃 한 명 분석 최대 시간(초). 넘으면 그 이웃은 이유와 함께 건너뛰고 다음으로
+    _STEP_LIMIT = 13.0  # 이웃 한 명 분석 최대 시간(초). 넘으면 그 이웃은 이유와 함께 건너뛰고 다음으로
     _USER_JOBS = ("draft", "open", "verify", "check_login", "preload", "phone_watch", "phone_verify", "close_draft",
                   "done_note")
     _LIGHT_JOBS = ("draft", "open", "preload", "close_draft", "done_note")
@@ -529,6 +540,8 @@ class Engine(QThread):
             self._q.put(job)
         if self._watch and time.time() - self._watch["last"] > 0.7:
             self._poll_draft(allow_reread=not light)
+        if self._done_tab and not self._done_tab["asked"]:
+            self._poll_done_tab()  # 분석 중에도 [▶ 다음 블로그로]·공감 안내를 챙긴다
 
     # ---------------- 댓글 미리 써 두기 + 등록 감지 ----------------
     def _job_draft(self, visit_id: int, hold: int = 0, next_id: int | None = None):
@@ -974,6 +987,7 @@ class Engine(QThread):
       e.preventDefault(); e.stopPropagation();
       if (b.disabled) return;
       window.__kkaebiNext = Date.now(); b.disabled = true; b.textContent = '⏳ 다음 블로그 여는 중…';
+      try { console.debug('__kkaebi_next__'); } catch (err) {}  // 깨비가 바로 알아채게(분석 중이어도)
     });
     const m = document.createElement('div'); m.id = 'kkaebi-done-note';
     m.style.cssText = 'margin-top:7px;font-size:13px;color:#b45309';
@@ -1033,13 +1047,45 @@ class Engine(QThread):
                 return False
             log.info("done banner failed: %s", e)
             return False
+        self._listen_next_click(page)
         self._done_tab = {"visit_id": v.id, "run_id": v.run_id, "page": page, "last": time.time(),
                           "upd": time.time(), "asked": False, "nick": v.nickname,
-                          # 공감 안내: 등록 확인 1.5초 뒤 같은 탭을 그 글 화면으로 옮겨 [공감] 버튼을 보여 줌
+                          # 공감 안내: 등록 확인 0.6초 뒤 같은 탭을 그 글 화면으로 옮겨 [공감] 버튼을 보여 줌
                           "like": "wait" if (self.store.get().like_guide and v.target_log_no) else "",
-                          "like_at": time.time() + 1.5,
+                          "like_at": time.time() + 0.6,
                           "post_url": urls.mobile_post_url(v.blog_id, v.target_log_no) if v.target_log_no else ""}
         return True
+
+    def _listen_next_click(self, page):
+        """[▶ 다음 블로그로] 클릭을 화면 안에서 보내는 신호로 바로 알아챈다.
+
+        전엔 0.5초마다 화면에 물어봐서, 분석 중이면 그 한 단계(최대 13초)가 끝날 때까지 못 알아챘고,
+        누른 순간 화면이 공감 안내로 넘어가면 클릭이 아예 사라져 다음 블로그가 안 뜨기도 했다.
+        """
+        if getattr(page, "_kkaebi_next_listen", False):
+            return
+
+        def on_console(msg):
+            try:
+                if msg.text != "__kkaebi_next__":
+                    return
+            except Exception:
+                return
+            self._next_clicked(page)
+
+        try:
+            page.on("console", on_console)
+            page._kkaebi_next_listen = True
+        except Exception:
+            pass
+
+    def _next_clicked(self, page):
+        d = self._done_tab
+        if not d or d["page"] is not page or d["asked"]:
+            return
+        d["asked"] = True
+        d["asked_at"] = time.time()
+        self.sig.next_requested.emit()
 
     def _like_step(self, d: dict):
         """공감 안내 진행: 글 화면으로 옮기고, 배너·테두리를 다시 띄우고, 사용자가 눌렀는지 본다(누르지는 않음)."""
@@ -1085,11 +1131,22 @@ class Engine(QThread):
             self._done_tab = None
             self._draft_pages.pop(d["visit_id"], None)
             return
+        if d["asked"] and d.get("asked_at") and t - d["asked_at"] > 12:
+            # 눌렀는데 12초가 지나도 다음 블로그 창이 안 열렸으면(드물게 중간에 막힘) 다시 누를 수 있게 되돌린다
+            d["asked"] = False
+            d["asked_at"] = 0
+            log.warning("next blog did not open after click; re-arming the button")
+            try:
+                page.evaluate(self._DONE_JS, [len(self.db.review_ids(d["run_id"])),
+                                              "다음 블로그를 아직 못 열었어요. 버튼을 한 번 더 눌러 주세요."])
+            except Exception:
+                pass
+            return
         try:
-            clicked = _ev_quick(page, "() => { const t = window.__kkaebiNext; window.__kkaebiNext = 0; return !!t; }")
+            clicked = _ev_quick(page, "() => { const t = window.__kkaebiNext; window.__kkaebiNext = 0; return !!t; }",
+                                ms=700)
             if clicked:
-                d["asked"] = True
-                self.sig.next_requested.emit()
+                self._next_clicked(page)  # (보통은 화면 신호로 이미 알아챘음)
                 return
             if not d["asked"] and t - d["upd"] > 3:
                 d["upd"] = t
@@ -1504,6 +1561,7 @@ class Engine(QThread):
         if self._processed >= s.max_blogs_per_run:
             self._log(f"이번 작업 한도({s.max_blogs_per_run}개)에 도달해서 멈췄어요. 필요하면 다시 [작업 시작]을 눌러 주세요.")
             self.stop(silent=True)
+            self._notify_finished(f"이번 작업 한도({s.max_blogs_per_run}개)까지 분석했어요.")
             return
         v = self.db.next_pending(self.run_id)
         # 새 이웃 분석과 '검토 대기' 다시 확인을 번갈아 한다(다시 확인할 게 남았거나 새 이웃이 없으면)
@@ -1515,12 +1573,14 @@ class Engine(QThread):
         if v is None:
             self._log("분석할 이웃을 모두 확인했어요. 검토 대기 중인 댓글을 확인해 주세요 🙌")
             self.stop(silent=True)
+            self._notify_finished("분석할 이웃을 모두 확인했어요.")
             return
         self._processed += 1
         self._cur_vid = v.id
         step_t0 = time.time()
         self._step_deadline = step_t0 + self._STEP_LIMIT
         self._stage = "브라우저 준비"
+        self._stage_comments = None
         self._next_step_at = step_t0 + random.uniform(s.min_delay_sec, max(s.min_delay_sec, s.max_delay_sec))
         self.db.update_visit(v.id, status="analyzing", error_reason=None)
         self.sig.visit_changed.emit(v.id)
@@ -1559,18 +1619,24 @@ class Engine(QThread):
             reader = CommentReader(b)
             pages = max(1, min(int(s.max_comment_pages), 4))
             hook = lambda: self._service_user(light=True)  # noqa: E731
+            stage = lambda st: setattr(self, "_stage", st)  # noqa: E731
+            self._stage_comments = ref.comments
             h = self._take_ahead(v.id, ref.log_no)
             if h is not None:  # 앞 단계에서 미리 띄워 둔 댓글 창 → 기다릴 필요 거의 없음
+                self._cur_page = h["page"]
                 self._stage = "댓글 읽기"
-                cpage = reader.collect(h, pages, extract_post=True, hook=hook)
+                cpage = reader.collect(h, pages, extract_post=True, hook=hook, stage=stage)
+                self._cur_page = None  # 다 읽었음(이 탭에 곧 다음 이웃을 미리 띄움)
                 self._start_ahead(b, pf, v.id)
             else:
                 self._stage = "댓글 창 열기"
                 # 화면이 다 뜰 때까지 붙잡고 있지 않고 바로 돌아옴(기다리는 건 collect 에서 틈틈이 사용자 작업을 처리하며)
+                self._cur_page = b.page
                 h = reader.open(ref.blog_id, ref.log_no, wait="commit")
                 self._start_ahead(b, pf, v.id)  # 이걸 읽는 동안 다음 이웃 댓글 창을 옆 탭에서 미리 띄움
                 self._stage = "댓글 읽기"
-                cpage = reader.collect(h, pages, extract_post=True, hook=hook)
+                cpage = reader.collect(h, pages, extract_post=True, hook=hook, stage=stage)
+                self._cur_page = None
             self._service_user()
             self._stage = "본문 읽기"
             post = pr.post_from_data(ref, cpage.post_data) if cpage.post_data else pr.read_post(ref)
@@ -1593,9 +1659,10 @@ class Engine(QThread):
         except SkipVisit as e:
             if self._yielded(v, e):
                 return
+            self._stop_cur_page()
             self.db.update_visit(v.id, status="skipped", error_reason=str(e), target_body=None)
             if isinstance(e, UserSkipped):
-                self._next_step_at = time.time() + 0.05  # 직접 건너뛰면 쉬지 않고 바로 다음 이웃으로
+                self._hurry()  # 직접 건너뛰면 쉬지 않고 바로 다음 이웃으로
             self._log(f"{v.nickname}님 건너뜀: {e} ({time.time() - step_t0:.1f}초)")
             self._consecutive_errors = 0
             self._slow_streak = 0
@@ -1615,9 +1682,10 @@ class Engine(QThread):
             if _is_pw_timeout(e):  # 네이버 화면이 제한 시간 안에 안 뜸(탭이 멈췄을 수 있음)
                 if self._yielded(v, e):
                     return
-                if self._skip_req == v.id:  # 직접 건너뛰기 → 탭 정리 없이 바로 다음 이웃으로
+                if self._skip_req == v.id:  # 직접 건너뛰기 → 그 화면만 바로 비우고 곧장 다음 이웃으로
+                    self._stop_cur_page()
                     self._record_slow_skip(v, step_t0)
-                    self._next_step_at = time.time() + 0.05
+                    self._hurry()
                     return
                 self._slow_skip(v, step_t0)
                 return
@@ -1652,6 +1720,7 @@ class Engine(QThread):
             self._step_deadline = 0.0
             self._stage = ""
             self._cur_vid = None
+            self._cur_page = None
             if self._skip_req == v.id:
                 self._skip_req = None
             if nav0 is not None and self.browser is not None and self.browser._last_nav == nav0:
@@ -1774,19 +1843,33 @@ class Engine(QThread):
         return self._prefetch
 
     _STAGE_WHY = {
-        "브라우저 준비": "브라우저가 늦게 반응했어요",
+        "브라우저 준비": "브라우저가 늦게 반응했어요(컴퓨터가 바쁘거나 브라우저가 멈칫함)",
         "글 목록 받기": "네이버가 글 목록을 늦게 보내 줬어요",
-        "댓글 창 열기": "게시글/댓글 창이 늦게 열렸어요(사진·영상이 많거나 네이버가 느림)",
+        "댓글 창 열기": "네이버가 게시글 주소에 늦게 답했어요",
         "댓글 읽기": "댓글 목록이 늦게 떴어요(댓글이 아주 많거나 네이버가 느림)",
+        "게시글 화면 받기": "게시글 화면이 늦게 왔어요(글이 아주 길거나 영상·지도·외부 위젯이 많거나 네이버가 느림)",
+        "댓글 영역 기다리기": "게시글은 왔는데 댓글 영역이 늦게 떴어요(네이버 댓글 서버가 느림)",
+        "댓글 입력창 기다리기": "댓글 입력창이 늦게 떴어요",
+        "댓글 목록 받기": "댓글 목록을 받는 데 오래 걸렸어요",
+        "댓글·본문 읽기": "화면이 무거워서 댓글·본문을 읽는 데 오래 걸렸어요",
         "본문 읽기": "게시글 본문이 늦게 떴어요",
     }
 
+    def _stage_why(self, stage: str) -> str:
+        why = self._STAGE_WHY.get(stage, "네이버가 늦게 답했어요")
+        n = self._stage_comments
+        if stage == "댓글 목록 받기" and n and n >= 300:
+            why = f"댓글이 {n:,}개나 돼서 받는 데 오래 걸렸어요"
+        return why
+
     def _slow_skip(self, v, step_t0: float):
-        """이웃 한 명 분석이 20초 안에 안 끝나면: 어느 단계에서 막혔는지 적고 건너뛴다(다시 시도 안 함).
+        """이웃 한 명 분석이 13초 안에 안 끝나면: 어느 단계에서 막혔는지 적고 건너뛴다(다시 시도 안 함).
 
         멈췄을 수 있는 분석용 탭은 새로 바꿔서 다음 이웃은 깨끗한 탭으로 시작한다.
         """
         self._drop_ahead()
+        self._stop_cur_page()
+        self._step_deadline = 0.0  # 이 이웃은 끝났음(탭 정리하는 시간을 '멈춤'으로 세지 않게)
         if self.browser is not None and self.browser.alive:
             try:
                 self.browser.settle_work_tabs()
@@ -1803,7 +1886,7 @@ class Engine(QThread):
             self._log(f"{v.nickname}님 건너뜀: 사용자가 건너뜀 ({took:.1f}초)")
             return
         stage = self._stage or "분석"
-        why = self._STAGE_WHY.get(stage, "네이버가 늦게 답했어요")
+        why = self._stage_why(stage)
         reason = (f"{int(self._STEP_LIMIT)}초 안에 분석이 안 끝나서 건너뛰었어요 — '{stage}' 단계에서 {why}"
                   " (나중에 [다시 분석] 가능)")
         self.db.update_visit(v.id, status="skipped", error_reason=reason, target_body=None)
@@ -1811,8 +1894,30 @@ class Engine(QThread):
         self._slow_streak = self._slow_streak + 1
         if self._slow_streak >= 5:
             self._slow_streak = 0
-            self._pause_with_alert("네이버 응답 지연", "5명 연속으로 20초 안에 분석이 안 끝나서 잠깐 멈췄어요.\n"
+            self._pause_with_alert("네이버 응답 지연", f"5명 연속으로 {int(self._STEP_LIMIT)}초 안에 분석이 안 끝나서 잠깐 멈췄어요.\n"
                                    "인터넷 연결을 확인하고 [재개] 또는 [🔄 새로고침]을 눌러 주세요.")
+
+    def _notify_finished(self, head: str):
+        rid = self.run_id
+        try:
+            # 아직 AI 댓글을 만드는 중인 이웃도 곧 '검토 대기'가 되므로 함께 센다
+            st = self.db.stats(rid) if rid is not None else {}
+        except Exception:
+            st = {}
+        n = int(st.get("review", 0) or 0) + len(self._gen_inflight)
+        tail = f" 검토 대기 댓글 {n}개가 기다리고 있어요 ✍" if n else " 새로 쓸 댓글은 없어요."
+        self.sig.finished.emit("깨비: 분석 끝! 🎉", head + tail)
+
+    def _stop_cur_page(self):
+        """지금 이웃을 읽던 분석용 탭 화면을 기다리지 않고 바로 비운다(다음 이웃 미리 띄운 탭은 그대로)."""
+        p, self._cur_page = self._cur_page, None
+        if p is not None and self.browser is not None and self.browser.alive:
+            self.browser.stop_tab_loading(p)
+
+    def _hurry(self):
+        """사용자가 [건너뛰기]를 눌렀을 때: 쉬는 시간·뒤에서 하는 확인 없이 곧장 다음 이웃 분석으로."""
+        self._next_step_at = time.time() + 0.05
+        self._hurry_until = time.time() + 4.0
 
     def request_skip(self, visit_id: int):
         """화면에서 [건너뛰기]: 지금 분석 중인 이웃이면 다음 확인 지점(보통 1초 안)에서 끊고 다음으로."""
@@ -1843,11 +1948,24 @@ class Engine(QThread):
             return pr.latest_ref(v.blog_id, mine)
 
     def stuck_for(self) -> float:
-        """분석 한 단계가 제한 시간을 넘기고도 끝나지 않은 시간(초). 0 이면 괜찮음(화면 쪽 감시용)."""
+        """분석 한 단계가 제한 시간을 넘기고도 '아무 진척 없이' 멈춰 있는 시간(초). 0 이면 괜찮음(화면 쪽 감시용).
+
+        전엔 제한 시간만 넘으면 멈춘 걸로 셌다. 그래서 느린 블로그를 끊고 탭을 정리하거나 사용자 작업(댓글 창 열기 등)을
+        하느라 조금 늦어진 것까지 '멈춤'으로 보고 브라우저를 껐다 켜서, 브라우저가 저절로 닫히고 진행이 막혔다.
+        이제는 엔진이 계속 움직이는 신호(확인 지점·브라우저 대기)가 끊긴 시간만 센다.
+        """
         d = self._step_deadline
-        return max(0.0, time.time() - d) if d else 0.0
+        if not d or self._in_user_job:
+            return 0.0
+        t = time.time()
+        over = t - d
+        if over <= 0:
+            return 0.0
+        beat = max(self._beat, getattr(self.browser, "last_beat", 0.0) or 0.0)
+        return max(0.0, min(over, t - beat))
 
     def _check_deadline(self):
+        self._beat = time.time()  # 엔진이 살아 움직이는 신호(멈춤 감시용)
         # 사용자 작업(댓글 창 열기 등) 도중엔 끊지 않는다(그 작업이 망가지지 않게, 끝나고 나서 끊음)
         if self._in_user_job:
             return

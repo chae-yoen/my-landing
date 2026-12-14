@@ -405,14 +405,18 @@ def _press_next_in_browser(eng, page, vid):
     page.evaluate("() => { const b = document.getElementById('kkaebi-next'); b.disabled = false; }")  # 남은 이웃 수와 무관하게
     got = []
     eng.sig.next_requested.connect(lambda: got.append(1))
+    t0 = time.time()
     page.click("#kkaebi-next")
-    for _ in range(10):
-        eng._done_tab["last"] = 0
-        eng._poll_done_tab()
+    # 0.5초마다 묻지 않아도(분석 중이어도) 화면 신호로 바로 알아챔: 아무 브라우저 일이나 하는 사이에 도착
+    for _ in range(20):
         if got:
             break
-        time.sleep(0.1)
-    assert got
+        page.wait_for_timeout(50)
+    assert got and time.time() - t0 < 1.5, (got, time.time() - t0)
+    for _ in range(2):  # 예전 방식(0.5초마다 확인)이 같은 클릭을 또 보내지 않음
+        eng._done_tab["last"] = 0
+        eng._poll_done_tab()
+    assert len(got) == 1, got
     eng._job_done_note("다음 이웃이 아직 없어요")  # 바로 못 열면 탭에 이유를 보여 줌
     assert "아직 없어요" in page.inner_text("#kkaebi-done-note")
     eng._job_close_draft(vid)
@@ -1026,6 +1030,45 @@ def test_user_skip_cuts_a_slow_page_right_away(env, monkeypatch):
     eng.stop(silent=True)
 
 
+def test_skip_pressed_mid_wait_on_frozen_page_cuts_fast_and_clears_tab(env, monkeypatch):
+    """화면이 꽉 막힌(멈춘) 블로그를 기다리는 '도중에' [건너뛰기]를 눌러도 1초 안팎에 끊고,
+    그 화면은 바로 비워서 다음 이웃 분석이 막힌 탭 때문에 버벅이지 않는다."""
+    import threading
+
+    from kkaebi.naver import comments as cm
+
+    eng, db, store = env
+    v = _one_pending(eng, db)
+    seen = {}
+
+    def collect(self, h, *a, hook=None, **k):
+        b = eng.browser
+        p = h["page"]
+        threading.Timer(0.8, lambda: eng.request_skip(v.id)).start()  # 기다리는 도중에 누름
+        seen["t"] = time.time()
+        # 화면 스크립트가 6초 동안 브라우저를 꽉 붙잡는 무거운 블로그 흉내
+        b.ev(p, "() => { const e = Date.now() + 6000; while (Date.now() < e) {} return 1; }")
+        raise AssertionError("기다림이 끊기지 않았어요")
+
+    monkeypatch.setattr(cm.CommentReader, "collect", collect)
+    eng._next_step_at = 0
+    eng._pipeline_step()
+    took = time.time() - seen["t"]
+    got = db.get_visit(v.id)
+    assert got.status == "skipped" and got.error_reason == "사용자가 건너뜀", (got.status, got.error_reason)
+    assert took < 2.0, took  # 0.8초에 누름 → 곧바로 끊김(전엔 6초 넘게 기다렸음)
+    assert eng._next_step_at - time.time() < 0.5
+    b = eng.browser
+    deadline = time.time() + 5
+    while time.time() < deadline and "work.html" not in (b._work_page.url or ""):
+        time.sleep(0.1)
+    assert "work.html" in b._work_page.url, b._work_page.url  # 건너뛴 화면은 비워 둠
+    t0 = time.time()
+    assert b.ensure_work_tabs_ok() in ("", "woke")  # 다음 이웃 전에 탭 점검도 바로 통과
+    assert time.time() - t0 < 2.5
+    eng.stop(silent=True)
+
+
 
 def test_waits_are_cut_short_while_user_waits_for_comment_tab(env):
     """뒤에서 하는 등록 확인 등(분석 중이 아닐 때)도, 사용자가 승인하면 분석용 탭 기다림을 바로 끊는다."""
@@ -1079,3 +1122,35 @@ def test_collect_does_not_wait_behind_slow_analysis(env, monkeypatch):
     eng._run_job(*job)
     assert eng._urgent_at == 0.0 and time.time() - t0 < 6
     db.update_visit(v.id, status="skipped", error_reason="테스트")
+
+
+def test_slow_but_moving_step_is_not_treated_as_frozen(env):
+    """제한 시간을 넘겨도 엔진이 계속 움직이고 있으면(탭 정리·사용자 작업 등) '멈춤'으로 보지 않는다
+    → 화면 쪽 감시가 브라우저를 껐다 켜서 브라우저가 저절로 닫히던 문제."""
+    eng, db, store = env
+    b = eng._ensure_browser()
+    old = (eng._step_deadline, eng._beat, b.last_beat, eng._in_user_job)
+    try:
+        eng._step_deadline = time.time() - 30  # 제한 시간을 30초 넘김
+        eng._beat = time.time()  # 그런데 방금도 확인 지점을 지남
+        b.last_beat = 0.0
+        assert eng.stuck_for() < 0.5
+        eng._beat = 0.0
+        b.last_beat = time.time() - 1  # 브라우저를 기다리는 중(0.3초마다 살아 있음 신호)
+        assert eng.stuck_for() < 2
+        b.last_beat = time.time() - 25  # 25초 동안 아무 신호 없음 → 진짜 멈춤
+        assert 24 < eng.stuck_for() < 31
+        eng._in_user_job = True  # 사용자 작업(댓글 창 열기) 중엔 멈춤으로 세지 않음
+        assert eng.stuck_for() == 0.0
+    finally:
+        eng._step_deadline, eng._beat, b.last_beat, eng._in_user_job = old
+
+
+def test_refresh_restarts_program_and_resumes_the_run():
+    """[🔄 새로고침]은 프로그램을 다시 켜는 명령을 만들고, 그 명령에 하던 작업·이어서 분석 여부를 담는다."""
+    from kkaebi.gui.main_window import restart_command
+
+    prog, args = restart_command(7, True)
+    assert prog and "--restarted" in args and "--resume=7" in args and "--autostart" in args
+    prog, args = restart_command(None, False)
+    assert "--restarted" in args and not any(a.startswith("--resume") for a in args) and "--autostart" not in args

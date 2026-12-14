@@ -368,11 +368,16 @@ async (urls) => {
                 pass
 
     def collect(self, h: dict, max_pages: int, owner_is_me: bool = False,
-                extract_post: bool = False, hook=None) -> CommentPage:
-        """open() 으로 연 댓글 창이 다 뜨기를 기다렸다가 댓글(과 본문)을 읽는다."""
+                extract_post: bool = False, hook=None, stage=None) -> CommentPage:
+        """open() 으로 연 댓글 창이 다 뜨기를 기다렸다가 댓글(과 본문)을 읽는다.
+
+        stage: 지금 무엇을 기다리는지 알려 주는 함수(제한 시간에 걸리면 어디서 막혔는지 이유를 적으려고).
+        """
         page, captured, on_response = h["page"], h["captured"], h["listener"]
         blog_id, log_no = h["blog_id"], h["log_no"]
+        stage = stage or (lambda _s: None)
         try:
+            stage("게시글 화면 받기")
             # 화면이 뜰 때까지 짧게 끊어 기다리며 그 틈틈이 사용자 작업([승인하고 등록하러 가기] 등)을 먼저 처리
             # (한 번에 오래 기다리면 그동안 승인한 블로그가 늦게 열렸음)
             end = time.time() + self.b.wait_ms(page, 15000) / 1000
@@ -401,6 +406,7 @@ async (urls) => {
             ready_args = [ready_sel, list(self.b.sel["comment_disabled_texts"]),
                           list(self.b.sel["unavailable_texts"]), post_sel]
             settled = "ready"
+            stage("댓글 영역 기다리기")
             deadline = time.time() + 10
             while time.time() < deadline:
                 try:
@@ -415,6 +421,7 @@ async (urls) => {
                 # 댓글 목록이 입력창보다 먼저 뜨는 경우가 있어서, 입력창도 잠깐(최대 2.5초) 기다린다
                 # (v22 에선 이 틈에 읽어서 멀쩡한 글을 '댓글 입력창이 없음'으로 건너뛰기도 했음)
                 wsel = ",".join(self.b.sel["comment_write_area"])
+                stage("댓글 입력창 기다리기")
                 deadline = time.time() + 2.5
                 while time.time() < deadline:
                     try:
@@ -425,6 +432,7 @@ async (urls) => {
                             raise
                     tick()
             # 댓글 목록 응답이 도착할 때까지만 잠깐 기다린다(최대 3초, 댓글을 막아 둔 글은 기다리지 않음)
+            stage("댓글 목록 받기")
             deadline = time.time() + (3 if settled == "ready" else 0)
             while not captured and time.time() < deadline:
                 tick()
@@ -451,6 +459,7 @@ async (urls) => {
                 while len(captured) == before and time.time() < deadline:
                     page.wait_for_timeout(150)
                 page.wait_for_timeout(200)
+            stage("댓글·본문 읽기")
             dom = self.b.ev(page, _DOM_JS, self.b.sel)
             post_data = None
             if extract_post:
