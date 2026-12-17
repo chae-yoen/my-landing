@@ -78,6 +78,10 @@ class Worker:
         self._blog_nos: dict[str, str] = {}
         self._verify_now: deque = deque()
         self._verify_next: dict[int, float] = {}
+        self._vwake = threading.Event()  # 승인 직후 등 바로 확인할 게 생기면 확인 루프를 깨움
+        self._checking: set[int] = set()  # 같은 댓글을 두 곳에서 동시에 확인하지 않게
+        self._check_lock = threading.Lock()
+        self._v_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="verify")
         self._off_until = 0.0  # 네이버가 쉬어 달라고 하면 잠깐 멈춤
         self._ai_errors = 0
         self._threads: dict[str, threading.Thread] = {}
@@ -165,6 +169,7 @@ class Worker:
     def stop_all(self):
         self._stop.set()
         self._wake.set()
+        self._vwake.set()
 
     def log(self, msg: str):
         t = datetime.now().strftime("%m/%d %H:%M:%S")
@@ -267,6 +272,24 @@ class Worker:
 
     def verify_soon(self, vid: int):
         self._verify_now.append(vid)
+        self._vwake.set()
+
+    def verify_all_now(self, limit: int = 8, timeout: float = 6.0) -> int:
+        """휴대폰에서 깨비로 돌아왔을 때: 등록 확인 대기 중인 댓글(최근 것부터)을 한꺼번에 바로 확인.
+        확인된 개수를 돌려줌."""
+        if time.time() < self._off_until:
+            return 0
+        ids = [vid for vid, _ in self.db.approved_unconfirmed()][-limit:]
+        if not ids:
+            return 0
+        futs = [self._v_pool.submit(self.check_registered, vid) for vid in ids]
+        done, end = 0, time.time() + timeout
+        for f in futs:
+            try:
+                done += 1 if f.result(max(0.1, end - time.time())) else 0
+            except Exception:  # noqa: BLE001 - 시간 초과 등은 다음 확인 때 다시
+                pass
+        return done
 
     # ------------------------------------------------------------ 메인 루프
     def _loop(self):
@@ -507,7 +530,8 @@ class Worker:
                 self._verify_round()
             except Exception:  # noqa: BLE001
                 log.error("verify error: %s", traceback.format_exc())
-            self._stop.wait(1.0)
+            self._vwake.wait(1.0)
+            self._vwake.clear()
 
     def _verify_round(self):
         if time.time() < self._off_until:
@@ -522,11 +546,32 @@ class Worker:
             nxt = self._verify_next.get(vid, 0.0)
             if t >= nxt:
                 due.append(vid)
-        for vid in due[:3]:
-            self.check_registered(vid)
+        # 여러 개를 한꺼번에(병렬로) 확인해서 하나가 느려도 다른 댓글 확인이 밀리지 않게
+        futs = [self._v_pool.submit(self.check_registered, vid) for vid in due[:6]]
+        for f in futs:
+            try:
+                f.result(10)
+            except Exception:  # noqa: BLE001
+                pass
 
     def check_registered(self, vid: int) -> bool:
         """승인한 댓글이 실제로 올라왔는지 공개 댓글 목록에서 확인. 확인되면 '답방 완료'."""
+        end = time.time() + 8
+        while True:
+            with self._check_lock:
+                if vid not in self._checking:
+                    self._checking.add(vid)
+                    break
+            if time.time() > end:
+                return False
+            time.sleep(0.1)  # 다른 곳에서 확인 중이면 그 결과를 기다렸다가 다시 확인
+        try:
+            return self._check_registered(vid)
+        finally:
+            with self._check_lock:
+                self._checking.discard(vid)
+
+    def _check_registered(self, vid: int) -> bool:
         v = self.db.get_visit(vid)
         if v is None or v.status != "approved" or not v.target_log_no:
             return False
@@ -536,13 +581,14 @@ class Worker:
             age = (datetime.now() - datetime.fromisoformat(v.approved_at)).total_seconds() if v.approved_at else 0.0
         except ValueError:
             pass
-        # 방금 승인한 건 자주, 오래된 건 드물게(네이버에 부담 주지 않게)
-        self._verify_next[vid] = time.time() + (15 if age < 1800 else 120 if age < 86400 else 1800)
+        # 방금 승인한 건 아주 자주(등록하자마자 대기열에서 빠지게), 오래된 건 드물게(네이버에 부담 주지 않게)
+        self._verify_next[vid] = time.time() + (3 if age < 600 else 10 if age < 1800 else 120 if age < 86400 else 1800)
         no = self._blog_no(v.blog_id)
         if not no:
             return False
         try:
-            page = read_comments_direct(self.http, v.blog_id, no, v.target_log_no, 3)
+            # 댓글 목록은 최신 댓글부터 와서, 방금 단 댓글은 첫 쪽(100개)에 있어요 → 요청 1번으로 끝
+            page = read_comments_direct(self.http, v.blog_id, no, v.target_log_no, 1 if age < 3600 else 3)
         except Throttled:
             self._off_until = time.time() + 120
             return False

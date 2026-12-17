@@ -255,6 +255,9 @@ class Api:
         return {"ok": True, "done": False,
                 "msg": "아직 네이버 댓글 목록에 안 보여요. 등록을 눌렀다면 잠시 뒤 자동으로 확인돼요."}
 
+    def _a_verify_all(self, p):
+        return {"ok": True, "done": self.w.verify_all_now()}
+
     def _a_regen(self, p):
         v, err = self._visit(p, "review", "error")
         if err:

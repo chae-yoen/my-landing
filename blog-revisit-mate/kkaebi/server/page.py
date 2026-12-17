@@ -159,7 +159,16 @@ if (document.body.classList.contains('app')) {
   document.querySelectorAll('#tabs button').forEach(b => b.addEventListener('click', () => setTab(b.dataset.t)));
   refresh();
   setInterval(() => { if (!document.hidden) refresh(); }, 3000);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+  // 네이버에서 등록하고 깨비로 돌아오면 바로 등록 확인 → 확인된 블로그는 곧장 대기열에서 빠져요
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { refresh(); checkNow(); } });
+  window.addEventListener('focus', () => checkNow());
+}
+
+let checking = false;
+async function checkNow() {
+  if (checking || !S || !S.items.some(i => i.status === 'approved')) return;
+  checking = true;
+  try { const j = await act('verify_all'); if (j.ok && j.done) refresh(); } catch (e) {} finally { checking = false; }
 }
 
 async function refresh() {
@@ -351,7 +360,7 @@ function approvedCard(i) {
     h('div', {cls: 'who'}, i.nick, h('span', {cls: 'pill approved'}, '등록 확인 대기')),
     nLink(i.mobile_url, {cls: 'title'}, '「' + i.title + '」'),
     h('div', {cls: 'final'}, i.comment_text),
-    h('div', {cls: 'msg o'}, '네이버 댓글 칸에 붙여넣고 [등록]을 누르면 자동으로 확인돼요. (몇 초~1분)'),
+    h('div', {cls: 'msg o'}, '네이버 댓글 칸에 붙여넣고 [등록]을 누르면 몇 초 안에 자동으로 확인돼요. 깨비로 돌아오면 바로 확인해요.'),
     h('div', {cls: 'btns'},
       h('button', {onclick: async () => { try { await navigator.clipboard.writeText(i.comment_text); } catch (e) {} openNaver(i.comment_url); }}, '📋 다시 복사·열기'),
       h('button', {onclick: async () => { const j = await act('verify', {id: i.id}); if (j.done) { showDone(i); } else toast(j.msg || j.error, 4000); refresh(); }}, '✔ 등록했어요')),

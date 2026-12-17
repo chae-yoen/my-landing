@@ -145,6 +145,14 @@ def test_server_full_flow_skips_by_rules_and_confirms_only_real_registration(tmp
         assert _wait(lambda: db.get_visit(v1.id).status == "done", 20)
         assert db.get_visit(v1.id).verify_method == "auto" and db.get_visit(v1.id).target_body is None
         assert any(d["id"] == v1.id for d in api.state()["done_recent"])
+        # 깨비로 돌아왔을 때(verify_all): 등록된 댓글은 기다리지 않고 바로 '답방 완료'
+        g2 = by["good2"]
+        db.update_visit(g2.id, status="approved", comment_text="빵지순례 부러워요ㅎㅎ 😊", approved_at=now())
+        http.lists[g2.target_log_no] = [_c("깨비", ME, "빵지순례 부러워요ㅎㅎ 😊")]
+        assert api.act({"action": "verify_all"})["ok"]
+        assert db.get_visit(g2.id).status == "done"
+        db.update_visit(g2.id, status="review", comment_text=None, approved_at=None, completed_at=None, verify_method=None)
+        http.lists.pop(g2.target_log_no)
         # 같은 글 다시 승인 불가(중복 방지)
         db.update_visit(by["good2"].id, target_url=v1.target_url)
         db.update_visit(v1.id, approved_at=(datetime.now() - timedelta(minutes=5)).isoformat(timespec="seconds"))
