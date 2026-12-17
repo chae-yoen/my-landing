@@ -98,7 +98,7 @@ def _setup(tmp_path, test_mode=False):
     http.lists["223000001"] = [_c("굿원", "good1"), _c("굿투", "good2"), _c("퓨", "few"), _c("올드", "old"), _c("슬로", "slow"),
                        _c("이웃", "neighbor"), _c("나", ME), _c("굿원", "good1", "또 왔어요")]
     gen = FakeGen()
-    w = Worker(db, store, fetchers=f, http=http, generator_factory=lambda mode: gen)
+    w = Worker(db, store, fetchers=f, http=http, generator_factory=lambda mode: gen, state_dir=tmp_path)
     w.start()
     return db, store, w, http, gen
 
@@ -278,6 +278,7 @@ def test_web_requires_password_cookie_and_header(tmp_path):
         assert call("/api/act", {"action": "pause"})[0] == 200
         code, page = call("/")
         assert 'id="tabs"' in page.decode()
+        assert any(c.name == "kk_session" for c in jar)
         # 비밀번호가 바뀌면 예전 로그인은 풀린다
         web.auth = Auth("another-pass-1", tmp_path)
         assert call("/api/state")[0] == 401
@@ -315,3 +316,40 @@ def test_upload_refuses_plain_http_to_other_hosts():
     assert normalize_url("http://example.com") is None
     assert normalize_url("http://127.0.0.1:8099/") == "http://127.0.0.1:8099"
 
+
+
+def test_server_restart_resumes_and_start_always_answers(tmp_path):
+    """서버가 다시 시작돼도 고른 작업과 '분석 중'을 이어 가고, [분석 시작]은 언제나 바로 반응한다."""
+    db, store, w, http, gen = _setup(tmp_path)
+    api = Api(db, store, w)
+    try:
+        api.act({"action": "collect", "url": f"https://blog.naver.com/{ME}/223000001"})
+        assert _wait(lambda: w.run_id is not None and not w.busy)
+        rid = w.run_id
+        # 네이버가 쉬어 달라고 한 뒤 멈췄다가 다시 눌러도: 남은 시간만 알려 주고 바로 '분석 중'
+        w._off_until = time.time() + 30
+        w._next_at = time.time() + 120
+        r = api.act({"action": "start"})
+        assert r["ok"] and "초 뒤" in r["msg"] and w.running and w._next_at == 0.0
+        st = api.state()
+        assert st["server"]["running"] and "쉬어 달라고" in st["server"]["busy"]
+        w._off_until = 0.0
+        assert _wait(lambda: not w.running and not w._gen_inflight, 60)
+        # 남은 이웃이 없으면 이유를 알려 줌(아무 반응 없이 끝나지 않게)
+        r = api.act({"action": "start"})
+        assert not r["ok"] and "남아 있지 않아요" in r["error"]
+        db.update_visit(next(v.id for v in db.list_visits(rid) if v.status == "skipped"), status="pending")
+        w._running = True
+        w._save_state()
+    finally:
+        w.stop_all()
+    # 서버가 다시 시작됨(같은 디스크) → 작업·분석 중·기록이 그대로
+    w2 = Worker(db, store, fetchers=w.f, http=http, generator_factory=lambda mode: gen, state_dir=tmp_path)
+    assert w2.run_id == rid and w2.running
+    assert any("다시 시작" in m for _, m in w2.logs) and any("댓글" in m and "확인" in m for _, m in w2.logs)
+    w2.start()
+    try:
+        assert _wait(lambda: not w2.running and not w2._gen_inflight, 60)
+        assert db.next_pending(rid) is None
+    finally:
+        w2.stop_all()

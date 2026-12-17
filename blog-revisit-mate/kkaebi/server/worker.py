@@ -10,8 +10,10 @@
 """
 from __future__ import annotations
 
+import json
 import logging
 import random
+import urllib.error
 import threading
 import time
 import traceback
@@ -19,9 +21,11 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutTimeout
 from datetime import datetime
+from pathlib import Path
 
 from .. import secrets_store
 from ..ai.generator import MODEL_SHORT, AIError, CommentGenerator, MockGenerator
+from ..config import data_dir
 from ..db import now
 from ..naver import urls
 from ..naver.comments import find_my_comment, read_comments_direct, unique_commenters
@@ -50,21 +54,25 @@ class Fetchers:
 
 class Worker:
     def __init__(self, db, store, fetchers: Fetchers | None = None, http: NaverHttp | None = None,
-                 generator_factory=None):
+                 generator_factory=None, state_dir: Path | None = None):
         self.db = db
         self.store = store
         self.f = fetchers or Fetchers()
         self.http = http or NaverHttp(store.get)
         self._gen_factory = generator_factory
-        self.run_id: int | None = None
-        self.running = False  # 이웃 분석을 진행 중인지
+        self._state_dir = Path(state_dir) if state_dir else data_dir()
+        self._run_id: int | None = None
+        self._running = False  # 이웃 분석을 진행 중인지
+        self._next_at = 0.0
         self.busy = ""  # 지금 하는 일(화면 표시용)
         self.logs: deque = deque(maxlen=300)
         self._jobs: deque = deque()
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._processed = 0
-        self._an_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="analyze")
+        # 10초 제한으로 버린 분석이 뒤에서 조금 더 돌아도 다음 이웃이 줄 서서 기다리지 않게 넉넉히
+        self._an_pool = ThreadPoolExecutor(max_workers=6, thread_name_prefix="analyze")
+        self._mine_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="mine")
         self._gen_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="generate")
         self._gen_inflight: set[int] = set()
         self._blog_nos: dict[str, str] = {}
@@ -72,23 +80,105 @@ class Worker:
         self._verify_next: dict[int, float] = {}
         self._off_until = 0.0  # 네이버가 쉬어 달라고 하면 잠깐 멈춤
         self._ai_errors = 0
-        self._threads: list[threading.Thread] = []
+        self._threads: dict[str, threading.Thread] = {}
         self.db.reset_interrupted()
+        self._load_state()
+
+    # ------------------------------------------------------------ 상태 저장(서버가 다시 시작돼도 이어서)
+    @property
+    def run_id(self):
+        return self._run_id
+
+    @run_id.setter
+    def run_id(self, v):
+        self._run_id = v
+        self._save_state()
+
+    @property
+    def running(self):
+        return self._running
+
+    @running.setter
+    def running(self, v):
+        self._running = bool(v)
+        self._save_state()
+
+    def _state_file(self) -> Path:
+        return self._state_dir / "server_state.json"
+
+    def _log_file(self) -> Path:
+        return self._state_dir / "server_log.txt"
+
+    def _save_state(self):
+        try:
+            tmp = self._state_file().with_suffix(".tmp")
+            tmp.write_text(json.dumps({"run_id": self._run_id, "running": self._running}), encoding="utf-8")
+            tmp.replace(self._state_file())
+        except OSError:
+            pass
+
+    def _load_state(self):
+        try:
+            for line in self._log_file().read_text(encoding="utf-8").splitlines()[-300:]:
+                t, _, m = line.partition("\t")
+                if m:
+                    self.logs.append((t, m))
+        except OSError:
+            pass
+        try:
+            st = json.loads(self._state_file().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            st = {}
+        rid = st.get("run_id")
+        if isinstance(rid, int) and self.db.get_run(rid) is not None:
+            self._run_id = rid
+            if st.get("running"):
+                self._running = True
+                self.log("🔄 서버가 다시 시작돼서, 하던 이웃 분석을 이어서 할게요.")
+                return
+        self.log("🔄 서버가 시작됐어요.")
 
     # ------------------------------------------------------------ 시작/종료
     def start(self):
-        for name, fn in (("worker", self._loop), ("verify", self._verify_loop)):
-            t = threading.Thread(target=fn, name=name, daemon=True)
-            t.start()
-            self._threads.append(t)
+        for name in ("worker", "verify"):
+            self._ensure_thread(name)
+
+    def _ensure_thread(self, name: str):
+        t = self._threads.get(name)
+        if t is not None and t.is_alive():
+            return
+        if t is not None:
+            log.error("%s thread had stopped; starting it again", name)
+        fn = self._loop if name == "worker" else self._verify_loop
+        t = threading.Thread(target=fn, name=name, daemon=True)
+        t.start()
+        self._threads[name] = t
+
+    def health(self):
+        """화면이 상태를 읽을 때마다: 일꾼이 멈춰 있으면 다시 깨운다(혹시 모를 사고 대비)."""
+        if not self._stop.is_set():
+            self.start()
+
+    def resume_in(self) -> int:
+        return max(0, int(self._off_until - time.time() + 0.99))
 
     def stop_all(self):
         self._stop.set()
         self._wake.set()
 
     def log(self, msg: str):
-        self.logs.append((datetime.now().strftime("%H:%M:%S"), msg))
+        t = datetime.now().strftime("%m/%d %H:%M:%S")
+        self.logs.append((t, msg))
         log.info(msg)
+        try:
+            f = self._log_file()
+            with open(f, "a", encoding="utf-8") as fh:
+                fh.write(f"{t}\t{msg.replace(chr(10), ' ')}\n")
+            if f.stat().st_size > 400_000:  # 너무 길어지면 최근 것만 남김
+                lines = f.read_text(encoding="utf-8").splitlines()[-500:]
+                f.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        except OSError:
+            pass
 
     # ------------------------------------------------------------ 바깥(웹)에서 부르는 것
     def mode(self) -> int:
@@ -127,9 +217,19 @@ class Worker:
         if not urls.is_valid_blog_id(s.my_blog_id or ""):
             return "먼저 [설정]에서 '내 블로그 아이디'를 적어 주세요."
         self.db.reset_stuck(keep=set(self._gen_inflight))
+        if self.db.next_pending(self.run_id) is None:
+            return ("분석할 이웃이 남아 있지 않아요(모두 분석했거나 건너뛰었어요). "
+                    "[✍️ 답방]에서 검토 대기 댓글을 확인하거나, [📒 기록]에서 건너뛴 이웃을 [다시 분석]할 수 있어요.")
+        if self.running:
+            self._next_at = 0.0
+            self._wake.set()
+            return None
         self.running = True
         self._processed = 0
-        self.log("▶ 이웃 분석을 시작했어요.")
+        self._next_at = 0.0  # 예전에 쉬던 시간이 남아 있어도 바로 시작
+        wait = self.resume_in()
+        self.log("▶ 이웃 분석을 시작했어요." + (f" (네이버가 쉬어 달라고 해서 {wait}초 뒤부터 읽어요)" if wait else ""))
+        self._ensure_thread("worker")
         self._wake.set()
         return None
 
@@ -170,7 +270,6 @@ class Worker:
 
     # ------------------------------------------------------------ 메인 루프
     def _loop(self):
-        next_at = 0.0
         while not self._stop.is_set():
             self._wake.wait(0.3)
             self._wake.clear()
@@ -180,13 +279,13 @@ class Worker:
                     if kind == "collect":
                         self._job_collect(*arg)
                     continue
-                if not self.running or time.time() < next_at:
+                if not self.running or time.time() < self._next_at:
                     continue
                 if time.time() < self._off_until:
                     continue
                 gap = self._pipeline_step()
                 if gap is not None:
-                    next_at = time.time() + gap
+                    self._next_at = time.time() + gap
             except Exception:  # noqa: BLE001  일꾼이 죽지 않게
                 log.error("worker error: %s", traceback.format_exc())
                 self.busy = ""
@@ -280,12 +379,16 @@ class Worker:
                 self.skip(v.id, msg)
                 self.log(f"{v.nickname}님 건너뜀: {msg}")
             return random.uniform(s.min_delay_sec, max(s.min_delay_sec, s.max_delay_sec)) / 2
-        except (Throttled, TooManyRequests):
+        except (Throttled, TooManyRequests, urllib.error.HTTPError) as e:
+            if isinstance(e, urllib.error.HTTPError) and e.code != 429:
+                if self._still(v.id, "analyzing"):
+                    self.db.update_visit(v.id, status="error", error_reason=f"네이버 응답 오류({e.code})", target_body=None)
+                return 1.0
             self.db.update_visit(v.id, status="pending")
             self._processed -= 1
             self._off_until = time.time() + 120
-            self.log("⚠ 네이버가 잠깐 쉬어 달라고 해서 2분 쉬었다가 이어서 할게요.")
-            return 120
+            self.log("⚠ 네이버가 잠깐 쉬어 달라고 해서 2분 쉬었다가 이어서 할게요. (화면을 닫아도 서버가 알아서 이어서 해요)")
+            return 0.5  # 쉬는 동안은 _off_until 이 막아 줌(멈췄다 다시 시작해도 남은 시간만 기다림)
         except Exception as e:  # noqa: BLE001
             log.info("analyze error: %s", traceback.format_exc())
             if self._still(v.id, "analyzing"):
@@ -309,7 +412,7 @@ class Worker:
     def _analyze(self, vid: int, blog_id: str):
         """공개 정보만으로 이웃 최신 글을 고르고 본문을 읽는다(분석 스레드). SkipVisit 이면 건너뜀."""
         s = self.store.get()
-        refs = self.f.post_list(blog_id, timeout=6.0)
+        refs = self.f.post_list(blog_id, timeout=4.0)
         if refs is None:
             raise SkipVisit("글 목록을 읽을 수 없어요(비공개·이웃 공개 블로그일 수 있어요. 서버는 공개 글만 읽어요)")
         ref = PostReader(self.http, offline=True).latest_ref(blog_id, refs)
@@ -318,11 +421,11 @@ class Worker:
         url = urls.canonical_post_url(ref.blog_id, ref.log_no)
         if self.db.target_already_done(url, exclude_visit=vid):
             raise SkipVisit("이미 답방한 게시글이에요")
-        mine_fut = self._an_pool.submit(self.f.has_my_comment, ref.blog_id, ref.blog_no or "", ref.log_no,
+        mine_fut = self._mine_pool.submit(self.f.has_my_comment, ref.blog_id, ref.blog_no or "", ref.log_no,
                                         s.my_blog_id or "")
-        html_text = self.f.post_html(ref.blog_id, ref.log_no, timeout=6.0)
+        html_text = self.f.post_html(ref.blog_id, ref.log_no, timeout=4.0)
         try:
-            mine = mine_fut.result(timeout=6.0)
+            mine = mine_fut.result(timeout=4.0)
         except (TooManyRequests, Throttled):
             raise
         except Exception:

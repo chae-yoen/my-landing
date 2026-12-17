@@ -71,10 +71,13 @@ class Api:
     def state(self) -> dict:
         s = self.store.get()
         w = self.w
+        w.health()
         run = self.db.get_run(w.run_id) if w.run_id is not None else None
+        wait = w.resume_in()
+        busy = w.busy or (f"네이버가 잠깐 쉬어 달라고 해서 {wait}초 뒤에 이어서 해요" if wait and w.running else "")
         out = {
             "ok": True, "version": __version__,
-            "server": {"running": w.running, "busy": w.busy, "mode": "테스트" if s.test_mode else "실제",
+            "server": {"running": w.running, "busy": busy, "resume_in": wait, "mode": "테스트" if s.test_mode else "실제",
                        "my_blog_id": s.my_blog_id or "", "has_key": bool(secrets_store.get_api_key()),
                        "collecting": any(j[0] == "collect" for j in w._jobs)},
             "today": {"approved": self.db.approvals_today(), "limit": s.daily_comment_limit},
@@ -185,7 +188,10 @@ class Api:
 
     def _a_start(self, p):
         e = self.w.start_pipeline()
-        return {"ok": e is None, "error": e or ""}
+        wait = self.w.resume_in()
+        msg = (f"분석을 시작했어요. 네이버가 잠깐 쉬어 달라고 해서 {wait}초 뒤부터 읽어요." if wait
+               else "분석을 시작했어요! 화면을 꺼도 서버가 계속해요.")
+        return {"ok": e is None, "error": e or "", "msg": "" if e else msg}
 
     def _a_pause(self, p):
         self.w.pause()

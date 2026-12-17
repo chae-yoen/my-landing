@@ -211,7 +211,7 @@ function renderHome(m) {
     S.run ? h('div', {cls: 'stats'}, h('div', {}, h('b', {}, st.total || 0), '전체'), h('div', {}, h('b', {}, (st.waiting || 0)), '남음'),
       h('div', {}, h('b', {}, st.review || 0), '검토'), h('div', {}, h('b', {}, st.done || 0), '완료')) : null,
     S.run ? (sv.running ? h('button', {cls: 'primary gray', onclick: async () => { await act('pause'); refresh(); }}, '⏸ 분석 멈추기')
-      : h('button', {cls: 'primary', onclick: async () => { const j = await act('start'); if (!j.ok) toast(j.error); refresh(); }}, '▶ 이웃 분석 시작')) : null,
+      : h('button', {cls: 'primary', onclick: async () => { const j = await act('start'); toast(j.ok ? j.msg : j.error, 5000); refresh(); }}, '▶ 이웃 분석 시작')) : null,
     S.run && (st.review || 0) > 0 ? h('button', {cls: 'ghost full', onclick: () => setTab('review')}, '✍️ 검토할 댓글 ' + st.review + '개 보러 가기') : null);
   kids.push(runCard);
   const url = h('input', {type: 'url', placeholder: 'https://blog.naver.com/내아이디/글번호', id: 'newurl', value: localStorage.getItem('kk_url') || ''});

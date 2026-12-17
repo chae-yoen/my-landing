@@ -35,7 +35,11 @@ def main() -> int:
     auth = Auth(pw)
     port = int(os.environ.get("PORT", "8080"))
     web = WebServer(Api(db, store, worker), auth, port=port, trust_proxy=os.environ.get("KKAEBI_TRUST_PROXY") == "1")
-    signal.signal(signal.SIGTERM, lambda *_: (worker.stop_all(), web.stop(), sys.exit(0)))
+    def _term(*_):
+        # 호스팅이 새 버전으로 바꿀 때 보내는 종료 신호: 기록은 이미 저장돼 있고, 다시 켜지면 이어서 한다
+        worker.stop_all()
+        raise SystemExit(0)
+    signal.signal(signal.SIGTERM, _term)
     log.info("kkaebi server on port %d, data in %s", port, d)
     web.start(block=True)
     return 0

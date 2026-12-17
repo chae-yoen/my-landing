@@ -1,7 +1,7 @@
 """서버판 웹 서버: 비밀번호로 들어오는 휴대폰 화면 + 기능 API.
 
 - 비밀번호는 서버 설정(환경 변수 KKAEBI_PASSWORD)에만 있다. 코드나 기록 파일에는 없다.
-- 로그인하면 30일 동안 유지되는 쿠키(HttpOnly, Secure, SameSite=Strict)를 준다. 비밀번호를 바꾸면 모두 다시 로그인.
+- 로그인하면 30일 동안 유지되는 쿠키(HttpOnly, Secure, SameSite=Lax)를 준다. 비밀번호를 바꾸면 모두 다시 로그인.
 - 비밀번호를 여러 번 틀리면 잠깐 막는다. 다른 사이트가 몰래 요청을 보내지 못하게 전용 헤더도 확인한다.
 """
 from __future__ import annotations
@@ -173,7 +173,8 @@ class WebServer:
 
             def _cookie(self, value: str, max_age: int) -> str:
                 sec = "; Secure" if self._https() else ""
-                return f"{COOKIE}={value}; Path=/; Max-Age={max_age}; HttpOnly; SameSite=Strict{sec}"
+                # Lax: 네이버 앱에서 돌아오거나 링크로 열어도 로그인이 유지되게(다른 사이트의 몰래 요청은 X-Kkaebi 헤더로 막음)
+                return f"{COOKIE}={value}; Path=/; Max-Age={max_age}; HttpOnly; SameSite=Lax{sec}"
 
             def _redirect_https(self) -> bool:
                 if srv.trust_proxy and self.headers.get("X-Forwarded-Proto", "") == "http":
