@@ -101,7 +101,7 @@ nav em:empty{display:none}
 #toast.show{opacity:.95}
 .gray{background:#6b7280!important;border-color:#6b7280!important}.full{width:100%;margin-top:8px}.sp{height:8px}.tc{text-align:center}
 .msg,.muted{white-space:pre-line}
-.seg{display:flex;gap:6px;margin-top:6px}.seg button{flex:1;padding:9px 4px;font-size:14px}.seg button.on{border-color:var(--g);color:var(--gd);font-weight:700;background:var(--gl)}
+.seg{display:flex;gap:6px;margin-top:6px}.seg.wrap{flex-wrap:wrap}.seg.wrap button{flex:1 1 40%}.seg button{flex:1;padding:9px 4px;font-size:14px}.seg button.on{border-color:var(--g);color:var(--gd);font-weight:700;background:var(--gl)}
 """
 
 APP_JS = r"""
@@ -142,7 +142,11 @@ if (document.body.classList.contains('login')) {
 }
 
 // ------------------------------------------------------------------ 앱
-let TAB = 'home', S = null, drafts = {}, openPref = localStorage.getItem('kk_open') || 'browser';
+let TAB = 'home', S = null, drafts = {};
+const isAndroid = /Android/i.test(navigator.userAgent), isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent);
+// 네이버 글·댓글 창을 어디서 열지: app(네이버 앱) / chrome / samsung / browser(휴대폰에 맡기기)
+let openPref = localStorage.getItem('kk_open2') || (localStorage.getItem('kk_open') === 'browser' && !isAndroid ? 'browser' : 'app');
+if (openPref === 'samsung' && !isAndroid) openPref = 'browser';
 let lastApproved = JSON.parse(sessionStorage.getItem('kk_last') || 'null');
 
 function setTab(t) {
@@ -206,7 +210,7 @@ function renderHome(m) {
   }
   const runCard = h('div', {cls: 'card'},
     h('div', {cls: 'who'}, S.run ? '지금 작업' : '작업 없음', S.run ? h('small', {}, S.run.mode) : null),
-    S.run ? h('a', {cls: 'title', href: S.run.source, target: '_blank', rel: 'noopener'}, S.run.source.replace('https://', '')) :
+    S.run ? nLink(S.run.source, {cls: 'title'}, S.run.source.replace('https://', '')) :
       h('p', {cls: 'muted'}, '아래에 내 글 주소를 넣고 [댓글 작성자 불러오기]를 눌러 주세요.'),
     S.run ? h('div', {cls: 'stats'}, h('div', {}, h('b', {}, st.total || 0), '전체'), h('div', {}, h('b', {}, (st.waiting || 0)), '남음'),
       h('div', {}, h('b', {}, st.review || 0), '검토'), h('div', {}, h('b', {}, st.done || 0), '완료')) : null,
@@ -244,9 +248,25 @@ async function showRuns() {
 }
 
 // ---------------- 답방(검토)
-function commentOpenUrl(u) {
-  if (openPref === 'app') return 'naversearchapp://inappbrowser?url=' + encodeURIComponent(u) + '&target=new&version=6';
+// 고른 앱을 직접 지정해서 열어요. (안드로이드는 intent 주소에 앱 패키지를 적으면 '열기: Chrome / NAVER' 선택 창이 뜨지 않아요.
+// 그 앱이 없으면 browser_fallback_url 로 보통 주소를 열어요.)
+function naverUrl(u) {
+  if (!u || !/^https?:\/\//.test(u)) return u;
+  const enc = encodeURIComponent(u), rest = u.replace(/^https?:\/\//, '');
+  const intent = (path, scheme, pkg) => 'intent://' + path + '#Intent;scheme=' + scheme + ';package=' + pkg + ';S.browser_fallback_url=' + enc + ';end';
+  if (openPref === 'app') {
+    const inner = 'inappbrowser?url=' + enc + '&target=new&version=6';
+    return isAndroid ? intent(inner, 'naversearchapp', 'com.nhn.android.search') : 'naversearchapp://' + inner;
+  }
+  if (openPref === 'chrome') return isAndroid ? intent(rest, 'https', 'com.android.chrome') : (isIOS ? 'googlechromes://' + rest : u);
+  if (openPref === 'samsung') return isAndroid ? intent(rest, 'https', 'com.sec.android.app.sbrowser') : u;
   return u;
+}
+function openNaver(u) {
+  if (openPref === 'browser') window.open(u, '_blank', 'noopener'); else location.href = naverUrl(u);
+}
+function nLink(u, attrs, ...kids) {
+  return h('a', Object.assign({href: naverUrl(u)}, openPref === 'browser' ? {target: '_blank', rel: 'noopener'} : {}, attrs || {}), ...kids);
 }
 function renderReview(m, force, prev) {
   if (!S) return;
@@ -259,7 +279,7 @@ function renderReview(m, force, prev) {
     const d = window._justDone;
     kids.push(h('div', {cls: 'card'}, h('div', {cls: 'who'}, '✅ ', d.nick, '님 답방 완료!'),
       h('p', {cls: 'muted'}, '네이버 댓글 목록에서 내 댓글을 확인했어요. 공감 ♡ 은 글 화면 아래에서 직접 눌러 주세요.'),
-      h('div', {cls: 'btns'}, h('a', {cls: 'btn', href: commentOpenUrl(d.mobile_url), target: '_blank', rel: 'noopener'}, '♡ 공감하러 가기'),
+      h('div', {cls: 'btns'}, nLink(d.mobile_url, {cls: 'btn'}, '♡ 공감하러 가기'),
         h('button', {onclick: () => { window._justDone = null; render(true); }}, '닫기'))));
   }
   const approved = S.items.filter(i => i.status === 'approved');
@@ -297,7 +317,7 @@ function reviewCard(i) {
     const text = ta.value.trim();
     if (!text) { toast('댓글 내용이 비어 있어요'); return; }
     try { await navigator.clipboard.writeText(text); } catch (e) {}
-    const win = (S.run.mode === '테스트' || openPref === 'app') ? null : window.open('about:blank', '_blank');
+    const win = (S.run.mode === '테스트' || openPref !== 'browser') ? null : window.open('about:blank', '_blank');
     const j = await act('approve', {id: i.id, text, force: !!force});
     if (j.ok && j.test) { if (win) win.close(); toast('테스트 모드: 기록만 저장했어요(실제 등록 안 함)'); delete drafts[i.id]; refresh(); return; }
     if (!j.ok) {
@@ -308,14 +328,13 @@ function reviewCard(i) {
     }
     delete drafts[i.id];
     lastApproved = Object.assign({}, i, {comment_text: text}); sessionStorage.setItem('kk_last', JSON.stringify(lastApproved));
-    const u = commentOpenUrl(j.url);
-    if (win) win.location.href = u; else location.href = u;
+    if (win) win.location.href = j.url; else location.href = naverUrl(j.url);
     toast('📋 댓글을 복사했어요! 네이버 댓글 칸을 길게 눌러 붙여넣고 [등록]을 눌러 주세요', 6000);
     refresh();
   };
   return h('div', {cls: 'card'},
     h('div', {cls: 'who'}, i.nick, h('small', {}, i.blog_id), h('span', {cls: 'pill review'}, '검토 대기')),
-    h('a', {cls: 'title', href: i.mobile_url, target: '_blank', rel: 'noopener'}, '「' + i.title + '」'),
+    nLink(i.mobile_url, {cls: 'title'}, '「' + i.title + '」'),
     i.preview ? h('details', {}, h('summary', {}, '글 내용 미리 보기'), h('p', {}, i.preview)) : null,
     h('label', {}, 'AI 댓글 (고쳐도 돼요)'), ta,
     ...(c.warnings || []).map(w => h('div', {cls: 'warn'}, '⚠ ' + w)),
@@ -330,11 +349,11 @@ function reviewCard(i) {
 function approvedCard(i) {
   return h('div', {cls: 'card'},
     h('div', {cls: 'who'}, i.nick, h('span', {cls: 'pill approved'}, '등록 확인 대기')),
-    h('a', {cls: 'title', href: i.mobile_url, target: '_blank', rel: 'noopener'}, '「' + i.title + '」'),
+    nLink(i.mobile_url, {cls: 'title'}, '「' + i.title + '」'),
     h('div', {cls: 'final'}, i.comment_text),
     h('div', {cls: 'msg o'}, '네이버 댓글 칸에 붙여넣고 [등록]을 누르면 자동으로 확인돼요. (몇 초~1분)'),
     h('div', {cls: 'btns'},
-      h('button', {onclick: async () => { try { await navigator.clipboard.writeText(i.comment_text); } catch (e) {} location.href = commentOpenUrl(i.comment_url); }}, '📋 다시 복사·열기'),
+      h('button', {onclick: async () => { try { await navigator.clipboard.writeText(i.comment_text); } catch (e) {} openNaver(i.comment_url); }}, '📋 다시 복사·열기'),
       h('button', {onclick: async () => { const j = await act('verify', {id: i.id}); if (j.done) { showDone(i); } else toast(j.msg || j.error, 4000); refresh(); }}, '✔ 등록했어요')),
     h('div', {cls: 'btns'},
       h('button', {cls: 'ghost', onclick: async () => { await act('unapprove', {id: i.id}); refresh(); }}, '승인 취소'),
@@ -357,7 +376,7 @@ async function renderRecords(m) {
     list.replaceChildren(h('h2', {}, '모두 ' + j.total + '개' + (j.total > j.rows.length ? ' (앞쪽 ' + j.rows.length + '개만 보여요)' : '')),
       ...(j.rows.length ? j.rows.map(r => h('div', {cls: 'rec'},
         h('b', {}, r.nick), ' ', h('small', {}, r.blog_id), h('span', {cls: 'pill ' + r.status}, r.label), r.test ? h('span', {cls: 'pill'}, '테스트') : null,
-        r.title ? h('div', {}, r.post_url ? h('a', {href: r.post_url, target: '_blank', rel: 'noopener'}, '「' + r.title + '」') : r.title) : null,
+        r.title ? h('div', {}, r.post_url ? nLink(r.post_url, {}, '「' + r.title + '」') : r.title) : null,
         r.comment_text ? h('div', {cls: 'c'}, r.comment_text) : null,
         r.reason && r.status !== 'done' ? h('small', {}, r.reason) : null,
         h('div', {}, h('small', {}, (r.when || '').replace('T', ' ').slice(0, 16))),
@@ -390,15 +409,16 @@ async function renderSettings(m) {
   const key = h('input', {type: 'password', placeholder: 'sk-ant-로 시작하는 키', autocomplete: 'off'});
   const won = x => Math.round((x || 0) * u.usd_krw).toLocaleString() + '원';
   const sm = u.summary;
-  const openSeg = h('div', {cls: 'seg'}, ...[['browser', '브라우저 새 탭'], ['app', '네이버 앱']].map(([k, t]) =>
-    h('button', {cls: openPref === k ? 'on' : '', onclick: e => { openPref = k; localStorage.setItem('kk_open', k); e.target.parentNode.querySelectorAll('button').forEach(b => b.classList.toggle('on', b === e.target)); }}, t)));
+  const openOpts = [['app', '네이버 앱'], ['chrome', '크롬']].concat(isAndroid ? [['samsung', '삼성 인터넷']] : []).concat([['browser', '휴대폰에 맡기기']]);
+  const openSeg = h('div', {cls: 'seg wrap'}, ...openOpts.map(([k, t]) =>
+    h('button', {cls: openPref === k ? 'on' : '', onclick: e => { openPref = k; localStorage.setItem('kk_open2', k); e.target.parentNode.querySelectorAll('button').forEach(b => b.classList.toggle('on', b === e.target)); toast('이제 「' + t + '」' + (k === 'browser' ? '(휴대폰 기본 설정)으로 열어요' : '으로 바로 열어요'), 3000); }}, t)));
   m.replaceChildren(
     h('div', {cls: 'card'}, h('div', {cls: 'who'}, '👤 내 블로그'),
       h('label', {}, '내 블로그 아이디'), F.my_blog_id,
       h('div', {cls: 'hint'}, '내 댓글을 목록에서 빼고, 이웃 글에 내 댓글이 올라왔는지 확인할 때 써요. 네이버 비밀번호는 필요 없어요(받지도 저장하지도 않아요).'),
       h('label', {cls: 'ck'}, F.test_mode, '테스트 모드 (실제 등록 없이 기록만 남기기)'),
       h('label', {}, '댓글 창 여는 방법'), openSeg,
-      h('div', {cls: 'hint'}, '내 네이버 계정으로 로그인된 곳에서 열어야 바로 등록할 수 있어요. 네이버 앱에 로그인해 두었다면 [네이버 앱]을, 휴대폰 브라우저에 로그인해 두었다면 [브라우저 새 탭]을 골라 주세요.'),
+      h('div', {cls: 'hint'}, '고른 앱으로 \'어느 앱으로 열까요?\' 묻지 않고 바로 열어요. 내 네이버 계정이 로그인된 앱을 골라 주세요(그래야 바로 [등록]할 수 있어요). 고른 앱이 휴대폰에 없으면 기본 브라우저로 열려요. [휴대폰에 맡기기]는 예전처럼 휴대폰이 정해요(고르는 창이 뜰 수 있어요). 이 설정은 이 휴대폰에만 저장돼요.'),
       h('button', {cls: 'primary', onclick: save}, '저장')),
     h('div', {cls: 'card'}, h('div', {cls: 'who'}, '🤖 AI 댓글'),
       h('label', {}, 'AI API 키 ' + (j.key.set ? '(등록됨: ' + j.key.masked + ')' : '(없음)')), key,
