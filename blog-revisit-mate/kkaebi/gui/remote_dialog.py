@@ -8,11 +8,12 @@ import time
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import (
-    QCheckBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QMessageBox, QPushButton, QScrollArea,
-    QVBoxLayout, QWidget,
+    QCheckBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
+    QScrollArea, QVBoxLayout, QWidget,
 )
 
-from .. import cloud_copy
+from .. import cloud_copy, secrets_store, server_upload
+from ..config import db_path, settings_path
 from ..remote import firewall
 from ..remote.server import local_addresses
 from . import style
@@ -65,6 +66,39 @@ class RemoteDialog(QDialog):
         self.cb.setChecked(bool(window.remote and window.remote.running))
         self.cb.toggled.connect(self._toggle)
         v.addWidget(self.cb)
+
+        # ---- 노트북 없이 휴대폰으로(서버판) ----
+        sv = QFrame()
+        sv.setObjectName("card")
+        svv = QVBoxLayout(sv)
+        svv.setContentsMargins(12, 10, 12, 10)
+        svt = QLabel("<b>🌐 노트북이 꺼져 있어도 휴대폰으로 답방하기 (서버판)</b>")
+        svt.setTextFormat(Qt.RichText)
+        svv.addWidget(svt)
+        svd = QLabel("내 서버(사용설명서의 '서버판 만들기')를 만든 뒤, 여기서 지금까지의 기록과 설정을 서버로 옮겨요. "
+                     "네이버 로그인 정보는 보내지 않아요.")
+        svd.setWordWrap(True)
+        svv.addWidget(svd)
+        r1 = QHBoxLayout()
+        self.sv_url = QLineEdit(self.store.get().server_url)
+        self.sv_url.setPlaceholderText("서버 주소  예) https://kkaebi-blog-mate.onrender.com")
+        self.sv_pw = QLineEdit()
+        self.sv_pw.setEchoMode(QLineEdit.Password)
+        self.sv_pw.setPlaceholderText("서버 비밀번호")
+        r1.addWidget(self.sv_url, 3)
+        r1.addWidget(self.sv_pw, 2)
+        svv.addLayout(r1)
+        r2 = QHBoxLayout()
+        self.sv_key = QCheckBox("AI API 키도 함께 보내기")
+        self.sv_key.setChecked(bool(secrets_store.get_api_key()))
+        self.sv_key.setEnabled(bool(secrets_store.get_api_key()))
+        r2.addWidget(self.sv_key)
+        r2.addStretch()
+        self.btn_sv = QPushButton("서버로 기록·설정 보내기")
+        self.btn_sv.clicked.connect(self._server_upload)
+        r2.addWidget(self.btn_sv)
+        svv.addLayout(r2)
+        v.addWidget(sv)
 
         # ---- 노트북이 꺼져 있어도 기록 보기 ----
         cc = QFrame()
@@ -148,6 +182,34 @@ class RemoteDialog(QDialog):
         self._refresh_seen()
         if firewall.supported():
             QTimer.singleShot(200, self._check_firewall)
+
+    # ---------- 서버판으로 옮기기 ----------
+    def _server_upload(self):
+        url = server_upload.normalize_url(self.sv_url.text())
+        if not url:
+            QMessageBox.warning(self, "서버 주소", "서버 주소를 https:// 로 시작하게 적어 주세요.\n예) https://kkaebi-blog-mate.onrender.com")
+            return
+        if not self.sv_pw.text():
+            QMessageBox.warning(self, "서버 비밀번호", "서버를 만들 때 정한 비밀번호(KKAEBI_PASSWORD)를 넣어 주세요.")
+            return
+        self.store.update(server_url=url)
+        key = secrets_store.get_api_key() if self.sv_key.isChecked() else ""
+        self.btn_sv.setEnabled(False)
+        self.btn_sv.setText("보내는 중…")
+        QGuiApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            QGuiApplication.processEvents()
+            res = server_upload.upload(url, self.sv_pw.text(), db_path(), settings_path(), key)
+        finally:
+            QGuiApplication.restoreOverrideCursor()
+            self.btn_sv.setEnabled(True)
+            self.btn_sv.setText("서버로 기록·설정 보내기")
+        if res.get("ok"):
+            QMessageBox.information(self, "옮기기 완료", (
+                f"서버로 옮겼어요! 작업 {res.get('runs', 0)}개, 이웃 {res.get('visits', 0)}명 추가, {res.get('updated', 0)}명 갱신"
+                + (", AI API 키 저장" if res.get("key") else "") + ".\n\n이제 휴대폰에서 서버 주소로 들어가면 돼요."))
+        else:
+            QMessageBox.warning(self, "옮기지 못했어요", res.get("error") or "알 수 없는 오류예요.")
 
     # ---------- 노트북이 꺼져 있어도 기록 보기 ----------
     def _cloud_refresh(self):

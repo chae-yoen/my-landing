@@ -114,6 +114,8 @@ class Settings:
     remote_token: str = ""  # 휴대폰 접속 비밀 코드(처음 켤 때 자동으로 만들어짐)
     # 노트북이 꺼져 있어도 휴대폰으로 기록 보기: 이 폴더(보통 내 구글 드라이브·OneDrive)에 보기 전용 PDF 를 저장(빈칸 = 끔)
     cloud_copy_dir: str = ""
+    # 서버판(노트북 없이 휴대폰으로) 주소 — 기록을 옮길 때 씀. 비밀번호는 저장하지 않는다
+    server_url: str = ""
 
     # --- 모드 ---
     test_mode: bool = False  # 실제 등록 없이 기록만 남김

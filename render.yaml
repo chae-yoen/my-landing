@@ -1,0 +1,27 @@
+# 깨비 답방 메이트 서버판 — Render 블루프린트(한 번에 만들기)
+# 노트북이 꺼져 있어도 휴대폰으로 답방할 수 있게 인터넷 서버에서 돌린다.
+# 기록이 사라지지 않게 고정 디스크(/data)가 필요해서 유료 Starter 요금제를 쓴다(무료 요금제는 디스크를 못 붙임).
+services:
+  - type: web
+    name: kkaebi-blog-mate
+    runtime: docker
+    plan: starter
+    region: singapore
+    dockerfilePath: ./blog-revisit-mate/Dockerfile.server
+    dockerContext: ./blog-revisit-mate
+    healthCheckPath: /healthz
+    disk:
+      name: kkaebi-data
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      - key: KKAEBI_PASSWORD
+        sync: false
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: KKAEBI_DATA_DIR
+        value: /data
+      - key: KKAEBI_TRUST_PROXY
+        value: "1"
+      - key: TZ
+        value: Asia/Seoul

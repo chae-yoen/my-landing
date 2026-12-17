@@ -1,0 +1,469 @@
+"""서버판 일꾼: 댓글 작성자 불러오기 → 이웃 최신 글 읽기 → AI 댓글 만들기 → 등록 확인.
+
+노트북 프로그램(engine.py)과 같은 규칙을 지킨다.
+- 최신 글 댓글이 기준보다 적거나, 오래 새 글이 없거나, 글이 없거나, 댓글을 쓸 수 없는 글은 건너뛴다.
+- 본문 글자만 읽는다(사진·이웃 댓글 내용은 AI 에 보내지 않는다). AI 댓글은 1개.
+- 블로그 하나 분석은 10초 안에 끝내고, 넘으면 건너뛴다. [건너뛰기]는 바로 반영된다.
+- 댓글 등록·공감은 하지 않는다. 공개 댓글 목록에서 내 댓글을 확인했을 때만 '답방 완료'.
+
+서버는 네이버에 로그인하지 않으므로 '이웃 공개'처럼 로그인해야 보이는 글은 읽지 못하고 건너뛴다.
+"""
+from __future__ import annotations
+
+import logging
+import random
+import threading
+import time
+import traceback
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutTimeout
+from datetime import datetime
+
+from .. import secrets_store
+from ..ai.generator import MODEL_SHORT, AIError, CommentGenerator, MockGenerator
+from ..db import now
+from ..naver import urls
+from ..naver.comments import find_my_comment, read_comments_direct, unique_commenters
+from ..naver.errors import SkipVisit
+from ..naver.postfetch import TooManyRequests, fetch_has_my_comment, fetch_post_html, parse_post_html
+from ..naver.posts import PostReader
+from ..naver.prefetch import fetch_post_list
+from .naverhttp import NaverHttp, Throttled
+
+log = logging.getLogger("kkaebi.server")
+
+MODE_REAL, MODE_TEST = 0, 1
+ANALYZE_LIMIT_SEC = 10.0
+NOT_PUBLIC = "로그인해야 보이는 글(이웃 공개·비공개)이라 서버에서는 읽을 수 없어요"
+_LATE = "10초 안에 블로그 분석이 끝나지 않아 건너뛰었어요(네이버 응답이 느림)"
+
+
+class Fetchers:
+    """네이버에서 공개 정보를 받는 함수 묶음(테스트에서 가짜로 바꿔 끼울 수 있게)."""
+
+    def __init__(self):
+        self.post_list = fetch_post_list
+        self.post_html = fetch_post_html
+        self.has_my_comment = fetch_has_my_comment
+
+
+class Worker:
+    def __init__(self, db, store, fetchers: Fetchers | None = None, http: NaverHttp | None = None,
+                 generator_factory=None):
+        self.db = db
+        self.store = store
+        self.f = fetchers or Fetchers()
+        self.http = http or NaverHttp(store.get)
+        self._gen_factory = generator_factory
+        self.run_id: int | None = None
+        self.running = False  # 이웃 분석을 진행 중인지
+        self.busy = ""  # 지금 하는 일(화면 표시용)
+        self.logs: deque = deque(maxlen=300)
+        self._jobs: deque = deque()
+        self._wake = threading.Event()
+        self._stop = threading.Event()
+        self._processed = 0
+        self._an_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="analyze")
+        self._gen_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="generate")
+        self._gen_inflight: set[int] = set()
+        self._blog_nos: dict[str, str] = {}
+        self._verify_now: deque = deque()
+        self._verify_next: dict[int, float] = {}
+        self._off_until = 0.0  # 네이버가 쉬어 달라고 하면 잠깐 멈춤
+        self._ai_errors = 0
+        self._threads: list[threading.Thread] = []
+        self.db.reset_interrupted()
+
+    # ------------------------------------------------------------ 시작/종료
+    def start(self):
+        for name, fn in (("worker", self._loop), ("verify", self._verify_loop)):
+            t = threading.Thread(target=fn, name=name, daemon=True)
+            t.start()
+            self._threads.append(t)
+
+    def stop_all(self):
+        self._stop.set()
+        self._wake.set()
+
+    def log(self, msg: str):
+        self.logs.append((datetime.now().strftime("%H:%M:%S"), msg))
+        log.info(msg)
+
+    # ------------------------------------------------------------ 바깥(웹)에서 부르는 것
+    def mode(self) -> int:
+        return MODE_TEST if self.store.get().test_mode else MODE_REAL
+
+    def collect(self, post_url: str) -> str | None:
+        """내 글 주소로 댓글 작성자 불러오기(뒤에서). 문제가 있으면 오류 문장."""
+        s = self.store.get()
+        parsed = urls.parse_post_url(post_url or "")
+        if not parsed:
+            return "네이버 블로그 게시글 주소가 아닌 것 같아요. 예) https://blog.naver.com/내아이디/223123456789"
+        if not urls.is_valid_blog_id(s.my_blog_id or ""):
+            return "먼저 [설정]에서 '내 블로그 아이디'를 적어 주세요(내 댓글을 구분하고 등록을 확인할 때 써요)."
+        if any(j[0] == "collect" for j in self._jobs):
+            return "이미 댓글 작성자를 불러오는 중이에요."
+        self._jobs.append(("collect", parsed))
+        self._wake.set()
+        return None
+
+    def select_run(self, run_id: int) -> str | None:
+        if self.db.get_run(run_id) is None:
+            return "작업을 찾을 수 없어요."
+        if self.run_id != run_id:
+            self.running = False
+            self._processed = 0
+        self.run_id = run_id
+        return None
+
+    def start_pipeline(self) -> str | None:
+        if self.run_id is None:
+            return "작업을 먼저 골라 주세요(내 글 주소로 새 작업을 만들거나 목록에서 골라요)."
+        s = self.store.get()
+        run = self.db.get_run(self.run_id)
+        if run["is_test"] == MODE_REAL and self._gen_factory is None and not self._have_key():
+            return "AI API 키가 없어요. [설정 > AI API 키]에서 등록하거나, 테스트 모드로 바꿔 주세요."
+        if not urls.is_valid_blog_id(s.my_blog_id or ""):
+            return "먼저 [설정]에서 '내 블로그 아이디'를 적어 주세요."
+        self.db.reset_stuck(keep=set(self._gen_inflight))
+        self.running = True
+        self._processed = 0
+        self.log("▶ 이웃 분석을 시작했어요.")
+        self._wake.set()
+        return None
+
+    def pause(self):
+        if self.running:
+            self.running = False
+            self.log("⏸ 이웃 분석을 멈췄어요. (이미 만든 댓글은 그대로 검토할 수 있어요)")
+
+    def skip(self, vid: int, reason: str = "사용자가 건너뜀"):
+        self.db.update_visit(vid, status="skipped", error_reason=reason, target_body=None)
+
+    def regenerate(self, vid: int) -> str | None:
+        v = self.db.get_visit(vid)
+        if v is None:
+            return "항목을 찾을 수 없어요."
+        if not v.target_body:
+            return "게시글 본문 정보가 없어 다시 만들 수 없어요. ([다시 분석]을 눌러 주세요)"
+        if v.status in ("done", "approved"):
+            return "이미 승인한 댓글이에요."
+        if vid in self._gen_inflight:
+            return None
+        self._gen_pool.submit(self._generate, vid)
+        return None
+
+    def reanalyze(self, vid: int) -> str | None:
+        v = self.db.get_visit(vid)
+        if v is None or v.blog_id.startswith("?"):
+            return "다시 분석할 수 없는 항목이에요."
+        if v.status in ("done", "approved", "analyzing", "generating"):
+            return "지금은 다시 분석할 수 없는 상태예요."
+        self.db.update_visit(vid, status="pending", error_reason=None, candidates=[], target_body=None)
+        if self.run_id == v.run_id and not self.running:
+            self.log(f"{v.nickname}님을 대기로 돌렸어요. [분석 시작]을 누르면 다시 분석해요.")
+        return None
+
+    def verify_soon(self, vid: int):
+        self._verify_now.append(vid)
+
+    # ------------------------------------------------------------ 메인 루프
+    def _loop(self):
+        next_at = 0.0
+        while not self._stop.is_set():
+            self._wake.wait(0.3)
+            self._wake.clear()
+            try:
+                if self._jobs:
+                    kind, arg = self._jobs.popleft()
+                    if kind == "collect":
+                        self._job_collect(*arg)
+                    continue
+                if not self.running or time.time() < next_at:
+                    continue
+                if time.time() < self._off_until:
+                    continue
+                gap = self._pipeline_step()
+                if gap is not None:
+                    next_at = time.time() + gap
+            except Exception:  # noqa: BLE001  일꾼이 죽지 않게
+                log.error("worker error: %s", traceback.format_exc())
+                self.busy = ""
+                time.sleep(1)
+
+    def _job_collect(self, owner: str, log_no: str):
+        s = self.store.get()
+        my_id = s.my_blog_id
+        self.busy = "댓글 작성자를 불러오는 중…"
+        try:
+            self.log(f"댓글 목록을 읽는 중: {owner}/{log_no}")
+            refs = None
+            try:
+                refs = self.f.post_list(owner, timeout=8.0)
+            except Exception:
+                refs = None
+            no, total = "", None
+            for r in refs or []:
+                if r.blog_no and not no:
+                    no = r.blog_no
+                if r.log_no == log_no:
+                    total = r.comments
+            if not no:
+                self.log("⚠ 이 글의 블로그 정보를 읽지 못했어요(비공개 블로그거나 주소가 잘못됐을 수 있어요).")
+                return
+            page = read_comments_direct(self.http, owner, no, log_no, s.max_comment_pages, strict=True,
+                                        known_total=total)
+            if page is None:
+                self.log("⚠ 댓글 목록을 읽지 못했어요. 잠시 뒤 다시 해 주세요.")
+                return
+            commenters, st = unique_commenters(page.comments, my_id)
+            commenters = [c for c in commenters if c.blog_id not in (owner, my_id)]
+            mode = self.mode()
+            run_id = self.db.get_or_create_run(urls.canonical_post_url(owner, log_no), my_id, mode)
+            rows = [(c.nickname, c.blog_id, c.blog_url, "pending", None) if c.blog_id else
+                    (c.nickname, f"?{c.nickname}", "", "skipped", "블로그 주소를 확인할 수 없는 계정(비공개·탈퇴·익명 등)")
+                    for c in commenters]
+            added, skipped = self.db.add_visits(run_id, rows)
+            self.db.touch_run(run_id)
+            self.select_run(run_id)
+            self.log(
+                f"댓글 {st['comments']}개 확인 → 새 이웃 {added}명 추가, 내 댓글 {st['mine']}개 제외"
+                + (f", 비밀댓글 {st['secret']}개 제외" if st.get("secret") else "")
+                + (f", 삭제 댓글 {st['deleted']}개 제외" if st.get("deleted") else "")
+                + f", 접근 불가 {skipped}명 건너뜀" + (" (테스트 모드)" if mode == MODE_TEST else "")
+            )
+        except Throttled:
+            self._off_until = time.time() + 120
+            self.log("⚠ 네이버가 잠깐 쉬어 달라고 해서 2분 뒤에 다시 해 주세요.")
+        finally:
+            self.busy = ""
+
+    def _pipeline_step(self) -> float | None:
+        """이웃 1명 분석. 반환: 다음 이웃까지 쉴 시간(초)."""
+        s = self.store.get()
+        if self.run_id is None:
+            self.running = False
+            return None
+        if self._processed >= s.max_blogs_per_run:
+            self.log(f"이번 작업 한도({s.max_blogs_per_run}개)까지 분석해서 멈췄어요. 필요하면 다시 [분석 시작]을 눌러 주세요.")
+            self.running = False
+            return None
+        v = self.db.next_pending(self.run_id)
+        if v is None:
+            self.running = False
+            self.log("🎉 모든 이웃을 분석했어요. 검토 대기 댓글을 확인해 주세요.")
+            return None
+        self.db.update_visit(v.id, status="analyzing", error_reason=None)
+        self._processed += 1
+        self.busy = f"{v.nickname}님 블로그 읽는 중…"
+        t0 = time.time()
+        fut = self._an_pool.submit(self._analyze, v.id, v.blog_id)
+        try:
+            while True:
+                try:
+                    post_ref = fut.result(timeout=0.1)
+                    break
+                except FutTimeout:
+                    cur = self.db.get_visit(v.id)
+                    if cur is None or cur.status != "analyzing":
+                        return 0.2  # 사용자가 [건너뛰기] → 기다리던 건 버리고 바로 다음
+                    if time.time() - t0 > ANALYZE_LIMIT_SEC:
+                        self.skip(v.id, _LATE)
+                        self.log(f"{v.nickname}님: {_LATE}")
+                        return 0.5
+        except SkipVisit as e:
+            if self._still(v.id, "analyzing"):
+                msg = str(e)
+                if getattr(e, "kind", "") == "no_posts":
+                    msg += " · 서버는 공개 글만 볼 수 있어요"
+                self.skip(v.id, msg)
+                self.log(f"{v.nickname}님 건너뜀: {msg}")
+            return random.uniform(s.min_delay_sec, max(s.min_delay_sec, s.max_delay_sec)) / 2
+        except (Throttled, TooManyRequests):
+            self.db.update_visit(v.id, status="pending")
+            self._processed -= 1
+            self._off_until = time.time() + 120
+            self.log("⚠ 네이버가 잠깐 쉬어 달라고 해서 2분 쉬었다가 이어서 할게요.")
+            return 120
+        except Exception as e:  # noqa: BLE001
+            log.info("analyze error: %s", traceback.format_exc())
+            if self._still(v.id, "analyzing"):
+                self.db.update_visit(v.id, status="error", error_reason=f"분석 오류: {e}", target_body=None)
+            return 1.0
+        finally:
+            self.busy = ""
+        post, ref_url = post_ref
+        if not self._still(v.id, "analyzing"):
+            return 0.2
+        self.db.update_visit(v.id, status="generating", target_title=post.title, target_url=post.url,
+                             target_log_no=post.log_no, target_body=post.body)
+        self.log(f"{v.nickname}님 최신 글: 「{post.title}」 → AI 댓글 만드는 중 (읽기 {time.time() - t0:.1f}초)")
+        self._gen_pool.submit(self._generate, v.id)
+        return random.uniform(s.min_delay_sec, max(s.min_delay_sec, s.max_delay_sec))
+
+    def _still(self, vid: int, status: str) -> bool:
+        cur = self.db.get_visit(vid)
+        return cur is not None and cur.status == status
+
+    def _analyze(self, vid: int, blog_id: str):
+        """공개 정보만으로 이웃 최신 글을 고르고 본문을 읽는다(분석 스레드). SkipVisit 이면 건너뜀."""
+        s = self.store.get()
+        refs = self.f.post_list(blog_id, timeout=6.0)
+        if refs is None:
+            raise SkipVisit("글 목록을 읽을 수 없어요(비공개·이웃 공개 블로그일 수 있어요. 서버는 공개 글만 읽어요)")
+        ref = PostReader(self.http, offline=True).latest_ref(blog_id, refs)
+        if ref.blog_no:
+            self._blog_nos[blog_id] = ref.blog_no
+        url = urls.canonical_post_url(ref.blog_id, ref.log_no)
+        if self.db.target_already_done(url, exclude_visit=vid):
+            raise SkipVisit("이미 답방한 게시글이에요")
+        mine_fut = self._an_pool.submit(self.f.has_my_comment, ref.blog_id, ref.blog_no or "", ref.log_no,
+                                        s.my_blog_id or "")
+        html_text = self.f.post_html(ref.blog_id, ref.log_no, timeout=6.0)
+        try:
+            mine = mine_fut.result(timeout=6.0)
+        except (TooManyRequests, Throttled):
+            raise
+        except Exception:
+            mine = None
+        if mine:
+            raise SkipVisit("이미 내가 댓글을 단 게시글이에요")
+        if not html_text:
+            raise SkipVisit("게시글을 읽을 수 없어요(삭제·비공개 글일 수 있어요)")
+        data = parse_post_html(html_text, self.http.sel)
+        if data.get("body") is None:
+            raise SkipVisit(NOT_PUBLIC)
+        if data.get("comment_enable") is False:
+            raise SkipVisit("댓글을 쓸 수 없는 게시글이에요(댓글 사용 안 함)")
+        need = int(s.min_post_comments or 0)
+        n = data.get("comment_count")
+        if need > 0 and n is not None and n < need:
+            raise SkipVisit(f"최신 글 댓글이 {n}개뿐이라(기준 {need}개 이상) 건너뛰었어요")
+        post = PostReader.post_from_data(ref, data)
+        return post, url
+
+    # ------------------------------------------------------------ AI 댓글
+    def _have_key(self) -> bool:
+        return bool(secrets_store.get_api_key())
+
+    def _make_generator(self, mode: int):
+        if self._gen_factory is not None:
+            return self._gen_factory(mode)
+        s = self.store.get()
+        key = secrets_store.get_api_key()
+        if key:
+            return CommentGenerator(key, s)
+        if mode == MODE_TEST:
+            return MockGenerator(s)
+        raise AIError("AI API 키가 없어요. [설정 > AI API 키]에서 등록해 주세요.")
+
+    def _generate(self, vid: int):
+        v = self.db.get_visit(vid)
+        if v is None or not v.target_body:
+            return
+        run = self.db.get_run(v.run_id)
+        s = self.store.get()
+        self._gen_inflight.add(vid)
+        self.db.update_visit(vid, status="generating")
+        try:
+            gen = self._make_generator(run["is_test"])
+            res = gen.generate(v.target_title or "", v.target_body, self.db.recent_comments(s.recent_compare_count))
+            for u in res.usage:
+                self.db.add_usage(u, vid)
+            if not self._still(vid, "generating"):
+                return  # 만드는 동안 [건너뛰기]
+            cands = [{"text": c.text, "warnings": c.warnings} for c in res.candidates]
+            self.db.update_visit(vid, status="review", candidates=cands, error_reason=res.note or None)
+            self._ai_errors = 0
+            if res.usage:
+                cost = sum(u.cost_usd for u in res.usage)
+                who = MODEL_SHORT.get(res.model, res.model)
+                self.log(f"{v.nickname}님 AI 댓글 준비 완료 ({who} · {res.seconds:.1f}초 · 약 ${cost:.4f})")
+            else:
+                self.log(f"{v.nickname}님 AI 댓글 준비 완료 (모의 생성)")
+        except AIError as e:
+            if self._still(vid, "generating"):
+                self.db.update_visit(vid, status="error", error_reason=str(e))
+            self.log(f"{v.nickname}님 AI 생성 실패: {e}")
+            self._ai_errors += 1
+            if self._ai_errors >= max(2, s.max_consecutive_errors) and self.running:
+                self.running = False
+                self.log("⏸ AI 생성이 연속으로 실패해서 분석을 멈췄어요. API 키·잔액을 확인해 주세요.")
+        except Exception as e:  # noqa: BLE001
+            log.error("generate error: %s", traceback.format_exc())
+            if self._still(vid, "generating"):
+                self.db.update_visit(vid, status="error", error_reason=f"AI 생성 오류: {e}")
+        finally:
+            self._gen_inflight.discard(vid)
+
+    # ------------------------------------------------------------ 등록 확인
+    def _verify_loop(self):
+        while not self._stop.is_set():
+            try:
+                self._verify_round()
+            except Exception:  # noqa: BLE001
+                log.error("verify error: %s", traceback.format_exc())
+            self._stop.wait(1.0)
+
+    def _verify_round(self):
+        if time.time() < self._off_until:
+            return
+        due: list[int] = []
+        while self._verify_now:
+            due.append(self._verify_now.popleft())
+        t = time.time()
+        for vid, approved_at in self.db.approved_unconfirmed():
+            if vid in due:
+                continue
+            nxt = self._verify_next.get(vid, 0.0)
+            if t >= nxt:
+                due.append(vid)
+        for vid in due[:3]:
+            self.check_registered(vid)
+
+    def check_registered(self, vid: int) -> bool:
+        """승인한 댓글이 실제로 올라왔는지 공개 댓글 목록에서 확인. 확인되면 '답방 완료'."""
+        v = self.db.get_visit(vid)
+        if v is None or v.status != "approved" or not v.target_log_no:
+            return False
+        s = self.store.get()
+        age = 0.0
+        try:
+            age = (datetime.now() - datetime.fromisoformat(v.approved_at)).total_seconds() if v.approved_at else 0.0
+        except ValueError:
+            pass
+        # 방금 승인한 건 자주, 오래된 건 드물게(네이버에 부담 주지 않게)
+        self._verify_next[vid] = time.time() + (15 if age < 1800 else 120 if age < 86400 else 1800)
+        no = self._blog_no(v.blog_id)
+        if not no:
+            return False
+        try:
+            page = read_comments_direct(self.http, v.blog_id, no, v.target_log_no, 3)
+        except Throttled:
+            self._off_until = time.time() + 120
+            return False
+        if page is None:
+            return False
+        mine = find_my_comment(page, s.my_blog_id, v.comment_text)
+        if not mine or not self._still(vid, "approved"):
+            return False
+        self.db.update_visit(vid, status="done", completed_at=now(), verify_method="auto",
+                             comment_text=mine.text or v.comment_text, target_body=None, error_reason=None)
+        self._verify_next.pop(vid, None)
+        self.log(f"✅ {v.nickname}님 글에 댓글이 등록된 걸 확인했어요. 답방 완료!")
+        return True
+
+    def _blog_no(self, blog_id: str) -> str:
+        no = self._blog_nos.get(blog_id)
+        if no:
+            return no
+        try:
+            refs = self.f.post_list(blog_id, timeout=6.0)
+        except Exception:
+            refs = None
+        for r in refs or []:
+            if r.blog_no:
+                self._blog_nos[blog_id] = r.blog_no
+                return r.blog_no
+        return ""
