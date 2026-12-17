@@ -3,7 +3,7 @@ import { api, upload } from '../api.js';
 import { useApp, go } from '../App.jsx';
 import MediaGrid, { ACCEPT_MEDIA, uploadMedia, uploadText, uploadProgress } from '../components/MediaGrid.jsx';
 import { pendingBackgroundUploads, watchBackgroundUploads } from '../upload.js';
-import { pushSupported, enablePush, watchProjectPush, isIos, isStandalone } from '../push.js';
+import { pushSupported, enablePush, watchProjectPush, isIos, isStandalone, canAskPush, getNotifyPref, setNotifyPref as saveNotifyPref } from '../push.js';
 import { Dropzone, JobProgress, useJob, Badge } from '../components/common.jsx';
 import VoicePicker from '../components/VoicePicker.jsx';
 
@@ -291,7 +291,6 @@ const draft = {
   set: (id) => { try { localStorage.setItem(DRAFT, id); } catch { /* */ } },
   clear: () => { try { localStorage.removeItem(DRAFT); } catch { /* */ } },
 };
-const NOTIFY = 'gg_notify';
 
 export default function NewVideo() {
   const { catalog, status, toast, reloadStatus } = useApp();
@@ -302,9 +301,9 @@ export default function NewVideo() {
   const [estimate, setEstimate] = useState(null);
   const [uploading, setUploading] = useState(null);
   const { job, run, cancel } = useJob();
-  const canPush = pushSupported() && Notification.permission !== 'denied';
-  const [notify, setNotify] = useState(() => { try { return localStorage.getItem(NOTIFY) !== '0'; } catch { return true; } });
-  const setNotifyPref = (v) => { setNotify(v); try { localStorage.setItem(NOTIFY, v ? '1' : '0'); } catch { /* */ } };
+  const canPush = canAskPush();
+  const [notify, setNotify] = useState(getNotifyPref);
+  const setNotifyPref = (v) => { setNotify(v); saveNotifyPref(v); };
 
   useEffect(() => {
     if (status && !settings) {

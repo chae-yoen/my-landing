@@ -3,6 +3,8 @@ import { api, fileUrl, fmtBytes, fmtDate, fmtTime, useAsync } from '../api.js';
 import { JobProgress, useJob, Badge } from './common.jsx';
 import { go } from '../App.jsx';
 import ShareRender from './ShareRender.jsx';
+import BackgroundNotice from './BackgroundNotice.jsx';
+import { notifyWhenDone } from '../push.js';
 
 export function CapcutButtons({ project, onPackage, latest }) {
   const support = useAsync(() => api.get('/api/capcut/support'), []);
@@ -26,16 +28,33 @@ export default function RenderPanel({ project, tl, catalog, toast, reload, resul
   useEffect(() => setRenders(project.renders || []), [project.renders]);
   const latest = renders.find((r) => r.variant === 'full' || r.variant === 'hq') || renders[0];
 
-  const render = async () => {
+  const finish = async (startPromise) => {
     try {
-      await api.put(`/api/projects/${project.id}/timeline`, { timeline: tl });
-      await run(api.post(`/api/projects/${project.id}/render`, { variant, quality: variant === 'hq' ? 'high' : quality }));
+      await run(startPromise);
       const p = await api.get(`/api/projects/${project.id}`);
       setRenders(p.renders);
       reload();
       toast('렌더링이 끝났어요 🎉');
     } catch (e) { if (!e.cancelled) toast(e.message, 'err'); }
   };
+  const render = async () => {
+    // 알림 허용 창은 버튼을 누른 바로 그 순간에 띄워야 해요 (아이폰)
+    const pushP = notifyWhenDone(project.id);
+    try {
+      await api.put(`/api/projects/${project.id}/timeline`, { timeline: tl });
+    } catch (e) { toast(e.message, 'err'); return; }
+    pushP.then((ok) => ok && toast('🔔 다 되면 알림 보내 드릴게요. 다른 앱 써도 돼요!'));
+    await finish(api.post(`/api/projects/${project.id}/render`, { variant, quality: variant === 'hq' ? 'high' : quality }));
+  };
+  // 앱을 다시 열었을 때 렌더링이 아직 진행 중이면 진행 상황을 이어서 보여줌
+  useEffect(() => {
+    let off = false;
+    api.get(`/api/projects/${project.id}/jobs`).then((jobs) => {
+      const j = jobs.filter((x) => x.type === 'render' && x.status === 'running').sort((a, b) => b.startedAt - a.startedAt)[0];
+      if (j && !off) finish(Promise.resolve(j));
+    }).catch(() => {});
+    return () => { off = true; };
+  }, [project.id]); // eslint-disable-line
   const del = async (r) => {
     if (!confirm('이 렌더링 파일을 삭제할까요?')) return;
     const p = await api.del(`/api/projects/${project.id}/renders/${r.id}`);
@@ -61,6 +80,7 @@ export default function RenderPanel({ project, tl, catalog, toast, reload, resul
         <p className="small muted">1080×1920 · 30fps · H.264 + AAC · MP4 · 워터마크 없음. 바뀌지 않은 장면은 이전 결과를 재사용해서 더 빨라요.</p>
         <button className="btn primary big" disabled={job?.status === 'running'} onClick={render}>🎬 MP4 렌더링</button>
         <JobProgress job={job} onCancel={cancel} />
+        <BackgroundNotice />
         <h3>렌더링 결과</h3>
         {!renders.length && <p className="muted small">아직 렌더링한 영상이 없어요.</p>}
         {renders.map((r) => (

@@ -7,6 +7,8 @@ import Player from '../player/Player.jsx';
 import { wrapLines } from './CaptionList.jsx';
 import { go } from '../App.jsx';
 import VoicePicker from './VoicePicker.jsx';
+import BackgroundNotice from './BackgroundNotice.jsx';
+import { notifyWhenDone } from '../push.js';
 
 /** 렌더링 전에 후킹 문구(= 썸네일 커버 문구)와 썸네일 사진을 직접 고르는 화면 */
 export default function HookCoverPicker({ project, tl, updateTl, catalog, tracks, sfxList, toast, reload }) {
@@ -57,15 +59,32 @@ export default function HookCoverPicker({ project, tl, updateTl, catalog, tracks
       toast('AI가 내레이션 대본을 썼어요');
     } catch (e) { toast(e.message, 'err'); }
   };
-  const render = async () => {
+  const finish = async (startPromise) => {
     try {
-      await api.put(`/api/projects/${project.id}/timeline`, { timeline: tl });
-      await run(api.post(`/api/projects/${project.id}/render`, { variant: 'full' }));
+      await run(startPromise);
       await reload();
       toast('영상이 완성됐어요! 🎉');
       go(`p/${project.id}/result`);
     } catch (e) { if (!e.cancelled) toast(e.message, 'err'); }
   };
+  const render = async () => {
+    // 알림 허용 창은 버튼을 누른 바로 그 순간에 띄워야 해요 (아이폰)
+    const pushP = notifyWhenDone(project.id);
+    try {
+      await api.put(`/api/projects/${project.id}/timeline`, { timeline: tl });
+    } catch (e) { toast(e.message, 'err'); return; }
+    pushP.then((ok) => ok && toast('🔔 다 되면 알림 보내 드릴게요. 다른 앱 써도 돼요!'));
+    await finish(api.post(`/api/projects/${project.id}/render`, { variant: 'full' }));
+  };
+  // 앱을 다시 열었을 때 렌더링이 아직 진행 중이면 진행 상황을 이어서 보여줌
+  useEffect(() => {
+    let off = false;
+    api.get(`/api/projects/${project.id}/jobs`).then((jobs) => {
+      const j = jobs.filter((x) => x.type === 'render' && x.status === 'running').sort((a, b) => b.startedAt - a.startedAt)[0];
+      if (j && !off) finish(Promise.resolve(j));
+    }).catch(() => {});
+    return () => { off = true; };
+  }, [project.id]); // eslint-disable-line
 
   const selected = project.media.find((m) => m.id === c.mediaId);
   return (
@@ -148,6 +167,7 @@ export default function HookCoverPicker({ project, tl, updateTl, catalog, tracks
           <button className="btn primary huge" disabled={job?.status === 'running'} onClick={render}>✅ 이대로 영상 만들기</button>
           <p className="hint">장면·자막을 더 고치고 싶으면 <a href={`#/p/${project.id}/captions`}>자막</a> · <a href={`#/p/${project.id}/edit`}>영상 편집</a> 탭에서 바꾼 뒤 렌더링해도 돼요.</p>
           <JobProgress job={job} onCancel={cancel} />
+          <BackgroundNotice what="영상 만들기" />
         </section>
       </div>
     </div>

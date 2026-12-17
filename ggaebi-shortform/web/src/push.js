@@ -36,3 +36,18 @@ export async function watchProjectPush(subPromise, projectId) {
   if (sub) await api.post('/api/push/subscribe', { subscription: sub, projectId });
   return !!sub;
 }
+
+// '다 되면 알림 받기' 선택은 기기마다 기억 (새 영상 만들기·렌더링 버튼이 같이 씀)
+const NOTIFY = 'gg_notify';
+export const canAskPush = () => pushSupported() && Notification.permission !== 'denied';
+export function getNotifyPref() { try { return localStorage.getItem(NOTIFY) !== '0'; } catch { return true; } }
+export function setNotifyPref(v) { try { localStorage.setItem(NOTIFY, v ? '1' : '0'); } catch { /* */ } }
+
+/**
+ * 버튼을 누른 바로 그 순간에 부르세요(아이폰은 그래야 알림 허용 창이 떠요).
+ * 알림을 켜 두었으면 이 프로젝트 작업이 끝날 때 이 기기로 알림이 오도록 등록. 등록되면 true
+ */
+export function notifyWhenDone(projectId) {
+  if (!canAskPush() || !getNotifyPref()) return Promise.resolve(false);
+  return watchProjectPush(enablePush().catch(() => null), projectId).catch(() => false);
+}

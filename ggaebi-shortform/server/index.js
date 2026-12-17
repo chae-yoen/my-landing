@@ -944,6 +944,9 @@ app.get('/api/projects/:id/canvas/:mid', wrap(async (req, res) => {
 app.post('/api/projects/:id/render', wrap(async (req, res) => {
   const variant = req.body.variant || 'full';
   if (!VARIANTS[variant]) throw new Error('알 수 없는 버전');
+  // 이미 렌더링 중이면 새로 시작하지 않고 진행 중인 작업을 돌려줌 (버튼을 다시 눌렀거나 앱을 다시 열었을 때)
+  const running = jobsForProject(req.params.id).find((j) => j.type === 'render' && j.status === 'running');
+  if (running) return res.json(running);
   const job = runJob('render', req.params.id, `렌더링: ${VARIANTS[variant].label}`, async (job, signal) => {
     let p = loadProject(req.params.id);
     const prevStatus = p.status;
@@ -1129,8 +1132,10 @@ onJobEnd((j) => {
   try { title = loadProject(j.projectId).title || title; } catch { /* 삭제된 프로젝트 */ }
   const p = `#/p/${j.projectId}`;
   const msg = j.status === 'done'
-    ? (j.result?.needsReview ? { body: '기획 끝! 후킹 문구랑 썸네일을 골라 주세요 ⭐', url: `/${p}/pick` } : { body: '영상이 완성됐어요! 🎉 눌러서 확인해 보세요', url: `/${p}/result` })
-    : j.status === 'cancelled' ? null : { body: `영상 만들기가 멈췄어요: ${String(j.error || '').slice(0, 80)}`, url: `/${p}` };
+    ? (j.result?.needsReview ? { body: '기획 끝! 후킹 문구랑 썸네일을 골라 주세요 ⭐', url: `/${p}/pick` }
+      : j.type === 'render' ? { body: `MP4 렌더링 끝! 🎉 ${j.result?.label ? `(${j.result.label}) ` : ''}눌러서 확인하고 다운로드하세요`, url: `/${p}/result` }
+      : { body: '영상이 완성됐어요! 🎉 눌러서 확인해 보세요', url: `/${p}/result` })
+    : j.status === 'cancelled' ? null : { body: `${j.type === 'render' ? '렌더링이' : '영상 만들기가'} 멈췄어요: ${String(j.error || '').slice(0, 80)}`, url: `/${p}` };
   if (msg) notifyProject(j.projectId, { title: `🎬 ${title}`, ...msg, tag: `gg-${j.projectId}` }).catch(() => {});
 });
 
