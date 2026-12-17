@@ -112,6 +112,8 @@ class Settings:
     remote_enabled: bool = False  # 휴대폰에서 검토·승인할 수 있게 PC에서 작은 화면을 열어 둘지
     remote_port: int = 8765
     remote_token: str = ""  # 휴대폰 접속 비밀 코드(처음 켤 때 자동으로 만들어짐)
+    # 노트북이 꺼져 있어도 휴대폰으로 기록 보기: 이 폴더(보통 내 구글 드라이브·OneDrive)에 보기 전용 PDF 를 저장(빈칸 = 끔)
+    cloud_copy_dir: str = ""
 
     # --- 모드 ---
     test_mode: bool = False  # 실제 등록 없이 기록만 남김

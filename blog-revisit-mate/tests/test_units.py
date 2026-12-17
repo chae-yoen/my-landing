@@ -385,3 +385,39 @@ def test_post_html_parser_reads_text_only_like_the_browser():
     assert d["comment_enable"] is False and d["comment_count"] == 12
     none = parse_post_html("<html><body><p>비공개 글입니다.</p></body></html>", load_selectors())
     assert none["body"] is None and "비공개" in none["pageText"] and none["comment_enable"] is None
+
+
+def test_view_only_copy_for_phone_has_records_but_no_private_bits(tmp_path):
+    """노트북이 꺼져 있어도 휴대폰으로 볼 기록 사본: 답방 기록은 담고, 상대 글 본문·데모 기록은 넣지 않는다."""
+    import subprocess
+
+    from kkaebi import cloud_copy
+    from kkaebi.db import now
+
+    db = Database(tmp_path / "t.sqlite3")
+    rid = db.get_or_create_run("https://blog.naver.com/me/1", "me", 0)
+    demo = db.get_or_create_run("https://blog.naver.com/kkaebi_demo/1", "kkaebi_demo", 2)
+    db.add_visit(rid, "맛집탐방러", "food", "https://blog.naver.com/food")
+    db.add_visit(rid, "카페투어중", "cafe", "https://blog.naver.com/cafe")
+    db.add_visit(demo, "데모이웃", "demo1", "https://blog.naver.com/demo1")
+    vs = {v.blog_id: v for v in db.list_visits(rid)}
+    db.update_visit(vs["food"].id, status="done", target_title="감자전 맛집", comment_text="바삭해 보여요 😋",
+                    completed_at=now(), target_body="상대 글 본문 비밀")
+    db.update_visit(vs["cafe"].id, status="review", target_title="베이커리",
+                    candidates=[{"text": "빵 결이 살아 있어요 🥐", "warnings": []}])
+    h = cloud_copy.build_html(db)
+    assert "맛집탐방러" in h and "바삭해 보여요" in h and "감자전 맛집" in h
+    assert "카페투어중" in h and "빵 결이 살아 있어요" in h  # 검토 대기 AI 댓글도 보임
+    assert "상대 글 본문 비밀" not in h and "데모이웃" not in h
+    # PDF 만들기는 Qt 화면 앱이 필요해서 따로 띄운 파이썬에서(앞 테스트가 만든 Qt 앱과 섞이지 않게)
+    code = ("import sys; from pathlib import Path; from PySide6.QtWidgets import QApplication; a = QApplication([]); "
+            "from kkaebi.db import Database; from kkaebi import cloud_copy; db = Database(Path(sys.argv[1])); "
+            "cloud_copy.save_copy(db, sys.argv[2]); cloud_copy.save_copy(db, sys.argv[2])")
+    env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
+    r = subprocess.run([sys.executable, "-c", code, str(tmp_path / "t.sqlite3"), str(tmp_path / "drive")],
+                       cwd=str(Path(__file__).resolve().parents[1]), env=env, capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr[-800:]
+    p = tmp_path / "drive" / cloud_copy.SUBDIR / cloud_copy.FILE_NAME
+    assert p.read_bytes()[:5] == b"%PDF-" and p.stat().st_size > 2000
+    assert not list(p.parent.glob(".*.tmp"))  # 임시 파일은 남지 않음(두 번 저장 = 덮어쓰기도 괜찮음)
+    assert isinstance(cloud_copy.detect_cloud_folders(), list)

@@ -8,10 +8,11 @@ import time
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import (
-    QCheckBox, QDialog, QFrame, QHBoxLayout, QLabel, QMessageBox, QPushButton, QScrollArea,
+    QCheckBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QMessageBox, QPushButton, QScrollArea,
     QVBoxLayout, QWidget,
 )
 
+from .. import cloud_copy
 from ..remote import firewall
 from ..remote.server import local_addresses
 from . import style
@@ -65,6 +66,40 @@ class RemoteDialog(QDialog):
         self.cb.toggled.connect(self._toggle)
         v.addWidget(self.cb)
 
+        # ---- 노트북이 꺼져 있어도 기록 보기 ----
+        cc = QFrame()
+        cc.setObjectName("card")
+        ccv = QVBoxLayout(cc)
+        ccv.setContentsMargins(12, 10, 12, 10)
+        cct = QLabel("<b>📄 노트북이 꺼져 있어도 휴대폰으로 기록 보기 (보기 전용)</b>")
+        cct.setTextFormat(Qt.RichText)
+        ccv.addWidget(cct)
+        self.cc_label = QLabel("")
+        self.cc_label.setWordWrap(True)
+        self.cc_label.setTextFormat(Qt.RichText)
+        ccv.addWidget(self.cc_label)
+        cc_row = QHBoxLayout()
+        self.cc_btns = []
+        for label, path in cloud_copy.detect_cloud_folders()[:2]:
+            b = QPushButton(f"{label}에 저장하기")
+            b.setToolTip(path)
+            b.clicked.connect(lambda _=False, p=path, lb=label: self._cloud_on(p, lb))
+            cc_row.addWidget(b)
+            self.cc_btns.append(b)
+        self.btn_cc_pick = QPushButton("폴더 직접 고르기…")
+        self.btn_cc_pick.clicked.connect(self._cloud_pick)
+        cc_row.addWidget(self.btn_cc_pick)
+        self.btn_cc_now = QPushButton("지금 저장")
+        self.btn_cc_now.clicked.connect(self._cloud_now)
+        cc_row.addWidget(self.btn_cc_now)
+        self.btn_cc_off = QPushButton("끄기")
+        self.btn_cc_off.clicked.connect(self._cloud_off)
+        cc_row.addWidget(self.btn_cc_off)
+        cc_row.addStretch()
+        ccv.addLayout(cc_row)
+        v.addWidget(cc)
+        self._cloud_refresh()
+
         # ---- 연결 점검 ----
         chk = QFrame()
         chk.setObjectName("card")
@@ -113,6 +148,61 @@ class RemoteDialog(QDialog):
         self._refresh_seen()
         if firewall.supported():
             QTimer.singleShot(200, self._check_firewall)
+
+    # ---------- 노트북이 꺼져 있어도 기록 보기 ----------
+    def _cloud_refresh(self):
+        d = self.store.get().cloud_copy_dir
+        on = bool(d)
+        self.btn_cc_now.setVisible(on)
+        self.btn_cc_off.setVisible(on)
+        if not on:
+            found = cloud_copy.detect_cloud_folders()
+            self.cc_label.setText(
+                "켜 두면 기록이 바뀔 때마다(1분에 한 번까지) 답방 기록을 <b>보기 전용 PDF</b> 로 내 구글 드라이브·OneDrive 폴더에 "
+                "저장해요. 휴대폰의 <b>구글 드라이브/OneDrive 앱</b>에서 '깨비 답방 기록' 폴더를 열면 노트북이 꺼져 있어도 볼 수 있어요. "
+                "(답방·댓글 등록은 노트북 깨비에서만 돼요)"
+                + ("" if found else "<br><span style='color:#B45309'>이 PC 에서 구글 드라이브·OneDrive 폴더를 못 찾았어요. "
+                   "PC 용 'Google Drive' 프로그램을 설치·로그인한 뒤 이 창을 다시 열거나, [폴더 직접 고르기]를 눌러 주세요.</span>"))
+            return
+        p = cloud_copy.target_path(d)
+        at = getattr(self.w, "cloud_saved_at", 0.0)
+        when = time.strftime("%H:%M", time.localtime(at)) if at else "아직 안 함"
+        self.cc_label.setText(f"✅ 켜져 있어요 · 마지막 저장 {when}<br><span style='color:#6B7280'>{p}</span><br>"
+                              "휴대폰 구글 드라이브/OneDrive 앱 → '깨비 답방 기록' 폴더 → <b>깨비_답방기록.pdf</b>")
+
+    def _cloud_on(self, folder: str, label: str = ""):
+        r = QMessageBox.question(
+            self, "휴대폰으로 기록 보기",
+            f"이 폴더에 답방 기록 사본(PDF)을 저장할게요.\n{folder}\\{cloud_copy.SUBDIR}\n\n"
+            "• 들어가는 것: 이웃 닉네임, 상태, 답방한 글 제목, 내가 단 댓글, 날짜, 검토 대기 AI 댓글, 건너뛴 이유\n"
+            "• 안 들어가는 것: 네이버 로그인 정보, API 키, 상대 글 본문\n\n"
+            + ("이 폴더는 내 구글 드라이브/OneDrive 계정으로 올라가요(그 계정에 로그인한 기기에서만 보여요). " if label else "")
+            + "언제든 [끄기]로 멈출 수 있어요. 저장할까요?")
+        if r != QMessageBox.Yes:
+            return
+        self.store.update(cloud_copy_dir=folder)
+        self._cloud_now()
+
+    def _cloud_pick(self):
+        d = QFileDialog.getExistingDirectory(self, "기록 사본을 저장할 폴더(구글 드라이브·OneDrive 안 추천)")
+        if d:
+            self._cloud_on(d)
+
+    def _cloud_now(self):
+        try:
+            p = self.w._cloud_tick(force=True)
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.warning(self, "저장 실패", f"이 폴더에 저장하지 못했어요: {e}\n다른 폴더를 골라 주세요.")
+            self._cloud_refresh()
+            return
+        self._cloud_refresh()
+        if p:
+            self.w._append_log(f"📄 휴대폰용 기록 사본을 저장했어요: {p}")
+
+    def _cloud_off(self):
+        self.store.update(cloud_copy_dir="")
+        self.w._append_log("휴대폰용 기록 사본 저장을 껐어요. (이미 저장된 파일은 그 폴더에 남아 있어요. 필요 없으면 지워 주세요)")
+        self._cloud_refresh()
 
     # ---------- 연결 점검 ----------
     def _check_firewall(self) -> bool | None:

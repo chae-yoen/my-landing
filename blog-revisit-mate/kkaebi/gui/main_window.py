@@ -219,6 +219,15 @@ class MainWindow(QMainWindow):
         self._awake_timer.timeout.connect(self._keep_awake_tick)
         self._awake_timer.start()
         self._stuck_timer.start()
+        # 노트북이 꺼져 있어도 휴대폰으로 볼 수 있게: 기록이 바뀌면 (1분에 한 번까지) 보기 전용 PDF 를 고른 폴더에 저장
+        self._cloud_dirty = True
+        self._cloud_last = 0.0
+        self.cloud_saved_at = 0.0
+        self._cloud_err_at = 0.0
+        self._cloud_timer = QTimer(self)
+        self._cloud_timer.setInterval(15000)
+        self._cloud_timer.timeout.connect(self._cloud_tick)
+        self._cloud_timer.start()
         # 휴대폰 리모컨
         self.remote = None
         self.remote_api = None
@@ -498,6 +507,7 @@ class MainWindow(QMainWindow):
         sig.log.connect(self._append_log)
         sig.visit_changed.connect(self._on_visit_changed)
         sig.run_changed.connect(lambda rid: rid == self.run_id and self._on_visit_changed(-1))
+        sig.run_changed.connect(lambda rid: setattr(self, "_cloud_dirty", True))
         sig.login_changed.connect(self._on_login_changed)
         sig.alert.connect(self._on_alert)
         sig.finished.connect(self._notify)
@@ -774,6 +784,7 @@ class MainWindow(QMainWindow):
 
     def _on_visit_changed(self, vid: int):
         """분석 중엔 변경 신호가 아주 자주 와서, 잠깐(0.15초) 모았다가 한 번에 화면을 고친다(버벅임 방지)."""
+        self._cloud_dirty = True
         if self.run_id is None:
             return
         self._changed_vids.add(vid)
@@ -1276,6 +1287,31 @@ class MainWindow(QMainWindow):
         if msg:
             self.engine.submit("done_note", msg)
 
+    def _cloud_tick(self, force: bool = False) -> str | None:
+        """기록 사본(보기 전용 PDF) 저장. 저장한 파일 경로를 돌려준다(끔·저장 안 함이면 None)."""
+        d = self.store.get().cloud_copy_dir
+        if not d:
+            return None
+        if not force and (not self._cloud_dirty or time.time() - self._cloud_last < 60):
+            return None
+        from .. import cloud_copy
+
+        self._cloud_last = time.time()
+        try:
+            p = cloud_copy.save_copy(self.db, d)
+        except Exception as e:  # noqa: BLE001
+            log.warning("cloud copy failed: %s", e)
+            if force or time.time() - self._cloud_err_at > 1800:
+                self._cloud_err_at = time.time()
+                self._append_log(f"⚠ 휴대폰용 기록 사본을 저장하지 못했어요({type(e).__name__}). "
+                                 "[📱 휴대폰으로 하기]에서 저장할 폴더를 다시 골라 주세요.")
+            if force:
+                raise
+            return None
+        self._cloud_dirty = False
+        self.cloud_saved_at = time.time()
+        return str(p)
+
     def _keep_awake_tick(self):
         """분석·AI 생성이 돌아가는 동안만 윈도우가 PC를 잠자기로 보내지 않게 한다(화면은 꺼져도 됨).
         작업이 끝나거나 멈추면 원래대로 돌려놓는다."""
@@ -1427,6 +1463,11 @@ class MainWindow(QMainWindow):
                 e.ignore()
                 return
         _set_keep_awake(False)
+        if self._cloud_dirty:
+            try:
+                self._cloud_tick(force=True)  # 끄기 전에 마지막 기록까지 휴대폰용 사본에 남김
+            except Exception:
+                pass
         if self.remote:
             self.remote.stop()
         self.engine.stop()
