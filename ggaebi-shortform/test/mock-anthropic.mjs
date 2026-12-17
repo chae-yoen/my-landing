@@ -34,9 +34,11 @@ function respondFor(body) {
     const blocks = text.split('장면 ID: ').slice(1);
     return { results: blocks.map((blk, i) => {
       const id = blk.match(/^((?:sc|cap)_[a-z0-9]+)/)[1];
-      if (/사진 3장/.test(blk)) return { sceneId: id, verdict: 'partial', seen: '인테리어 2장, 음식 1장', reason: '3번째 사진은 음식이라 자막과 안 맞아요', fixedLines: [], fixedHighlight: [], offPhotos: [3] };
-      if (i === 1) return { sceneId: id, verdict: 'mismatch', seen: '원목 테이블과 조명이 있는 실내', reason: '사진은 인테리어인데 자막은 메뉴 이야기예요', fixedLines: ['조명이 따뜻해서', '아늑하더라고요'], fixedHighlight: ['아늑'], offPhotos: [] };
-      return { sceneId: id, verdict: 'match', seen: '사진 내용', reason: '자막과 맞아요', fixedLines: [], fixedHighlight: [], offPhotos: [] };
+      if (/사진 3장/.test(blk)) return { sceneId: id, verdict: 'partial', tone: 'natural', seen: '인테리어 2장, 음식 1장', reason: '3번째 사진은 음식이라 자막과 안 맞아요', fixedLines: [], fixedHighlight: [], offPhotos: [3] };
+      if (i === 1) return { sceneId: id, verdict: 'mismatch', seen: '원목 테이블과 조명이 있는 실내', tone: 'natural', reason: '사진은 인테리어인데 자막은 메뉴 이야기예요', fixedLines: ['조명이 따뜻해서', '아늑하더라고요'], fixedHighlight: ['아늑'], offPhotos: [] };
+      // 말투 점검: 규칙이 '딱딱함'으로 찍은 자막은 사진과 맞아도 자연스럽게 고침
+      if (!/\(후킹\)/.test(blk.split('이 자막 동안')[0]) && /말투 점검 필요/.test(blk.split('이 자막 동안')[0])) return { sceneId: id, verdict: 'match', tone: 'stiff', seen: '사진 내용', reason: '광고 문구처럼 딱딱해요', fixedLines: ['이 분위기', '좀 보세요'], fixedHighlight: [], offPhotos: [] };
+      return { sceneId: id, verdict: 'match', tone: 'natural', seen: '사진 내용', reason: '자막과 맞아요', fixedLines: [], fixedHighlight: [], offPhotos: [] };
     }) };
   }
   if (props.includes('results')) {

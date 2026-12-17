@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import { getSecret, getSettings } from './config.js';
 import { analysisJpeg } from './media.js';
 import { containsBanned } from './ruleAnalysis.js';
+import { captionToneIssues, repeatedEndings } from './captionTone.js';
 import { recordUsage } from './usage.js';
 import { VIDEO_STYLES } from './styles.js';
 import { COVER_DESIGNS } from '../../shared/cover.js';
@@ -92,13 +93,27 @@ function systemFor(blog) {
 
 // 자막·후킹·내레이션 말투 규칙 — 사람이 말하듯 자연스럽게
 export const CAPTION_VOICE = `[자막 말투 — 아주 중요]
-- 블로거 본인이 팔로워에게 직접 말하듯 쓴 구어체로 쓰세요. 아래 '블로거 말투 참고 문장'의 존댓말/반말, 어미 습관, 감탄 표현을 따라 하세요.
-- 좋은 예: "여기 분위기 진짜 좋더라고요", "소스가 꾸덕해서 계속 손이 가요", "창가 자리 꼭 앉아보세요", "기념일에 왔는데 대만족이에요", "이 육즙 보이세요?"
-- 피할 예: "차분하고 고급스러운 인테리어", "다양하게 구성된 코스 메뉴", "따뜻한 조명의 아늑한 공간"처럼 명사로 끝나는 광고 카피·설명문, 번역투, '~를 제공합니다', '~를 경험할 수 있는'.
-- 어미를 다양하게 섞으세요(~요, ~더라고요, ~네요, ~죠?, 짧은 감탄, 질문). 같은 어미를 3장면 연속 쓰지 마세요.
-- 메뉴·가격 장면도 말하듯: "트러플 크림 파스타는 24,000원이에요", "이게 대표 메뉴예요".
-- '진짜·완전·너무' 같은 강조어는 영상 전체에서 2번 이하. 이모지·해시태그 금지(영상에 안 보여요).
-- 말투만 자연스럽게 바꾸고, 내용은 블로그에 있는 사실·감상만 쓰세요.`;
+목표: 보는 사람이 'AI가 쓴 자막'이라고 전혀 못 느끼게. 직접 다녀온(써 본) 사람이 폰으로 찍고 편집하면서 센스 있게 툭툭 던지는 자막이에요.
+- 말투는 아래 '블로거 말투 참고 문장'을 따르세요(존댓말/반말, 어미 습관, 감탄 표현). 참고 문장이 없으면 친근한 해요체.
+- 설명하지 말고 반응하세요. 화면에 보이는 걸 이름 붙이는 게 아니라, 그걸 보고 나오는 말이에요.
+  ✗ '크림 파스타' → ○ '소스 농도 보이세요?'
+  ✗ '넓은 창가 좌석' → ○ '창가 자리 노리세요'
+  ✗ '깔끔한 패키지' → ○ '포장부터 기분 좋아요'
+- 구체적인 디테일 하나만 콕 집어요. 숫자, 감각어(바삭·꾸덕·쫀득·사르르·묵직·폭신), 비교('생각보다', '사진보다 실물이')가 있으면 사람 같아요.
+- 자막끼리 이야기처럼 이어지게 하세요. 가끔 앞 자막을 받는 말('근데', '심지어', '그리고 이거'), 반전('근데 반전은'), 혼잣말('이거 뭐야..'), 말 걸기('이거 보이세요?')를 섞어요. 매 장면 X, 영상 전체에 몇 번만.
+- 두 줄이면 첫 줄은 궁금증, 둘째 줄은 답으로 써 보세요. 예: '가격 보고 놀랐어요 / 이게 13,000원'
+- 끝맺음을 다양하게: ~요, ~더라고요, ~거든요, ~잖아요, ~네요, ~죠?, 질문, 말줄임('한 입 먹고..'), 짧게 끊는 감탄('겉바속촉 그 자체'). 같은 어미를 3장면 연속 쓰지 마세요.
+- 한 자막 = 한 호흡. 줄당 8~16자. 읽자마자 이해되게 짧게.
+- 장면별 예시 (블로그·메모에 그런 내용이 있을 때만 그런 말을 써요):
+  · 후킹: '여기 아는 사람만 와요' ✗(근거 없음) / '성수에서 조용히 밥 먹고 싶다면' ○ / '사기 전에 이것만 보세요' ○
+  · 메뉴·제품 디테일: '두께 실화예요?' ○ / '버튼 누르는 손맛이 있어요' ○ / '풍미 가득한 스테이크' ✗
+  · 분위기: '조명 때문에 사진이 그냥 잘 나와요' ○ / '따뜻한 조명의 아늑한 공간' ✗
+  · 가격: '이게 24,000원이에요' ○ / '합리적인 가격대' ✗
+  · 마무리: '기념일엔 여기 다시 올래요' ○ / '특별한 하루를 원한다면 추천' ✗
+- 절대 쓰지 마세요(AI·광고 티가 나요): 명사로 끝나는 카피('~한 공간', '~한 인테리어', '~의 조화', '~의 정석'), '~를 제공해요', '~를 경험할 수 있는', '~를 느낄 수 있는', '선사하는', '돋보이는', '어우러진', '완벽한', '특별한 경험', '만끽', '다채로운', '매력적인', '인상적인', '오감', 번역투('~를 통해', '~에 대한'), 안내 방송 같은 '~습니다'.
+- '진짜·완전·너무' 같은 강조어는 영상 전체에서 2번 이하. 유행어·밈은 블로거 말투에 있을 때만, 과하지 않게. 이모지·해시태그 금지(영상에 안 보여요).
+- 반응·감상은 블로그(메모)에 있는 감상이나 사진에 실제로 보이는 것에서만 꺼내요. 없는 맛·효과·서비스 평가를 지어내지 마세요. 감상이 없으면 보이는 걸 짚는 말('치즈 늘어나는 거 보세요')로.
+- 다 쓴 뒤 자막만 처음부터 끝까지 이어서 읽어 보세요. 광고 문구·설명문 같거나, 비슷한 구조·어미가 반복되면 고쳐서 최종본만 내 주세요.`;
 
 // 내레이션(목소리로 읽는 대본) 말투 — AI가 쓴 티 나는 설명문 말고, 사람이 폰 들고 찍으면서 말하는 느낌
 export const NARRATION_VOICE = `[내레이션 대본 말투 — 가장 중요]
@@ -575,7 +590,7 @@ export async function aiAnalyzeImages(items, blog, categories) {
 - visibleItems: 사진에 실제로 보이는 대상 3~6개 (예: '파스타 접시', '원목 테이블', '간판', '창가 좌석')
 - menuMatch: 블로그 메뉴 목록 중 이 사진에 '확실히' 보이는 메뉴 이름 (애매하면 null, 음식 사진이 아니면 null)
 - action: 동영상 구간이면 이 구간에서 실제로 일어나는 움직임·동작 한 문장 (예: '치즈를 길게 늘리는 장면', '카메라가 매장 안을 천천히 둘러봄', '소스를 붓는 장면'). 프레임에서 확실히 알 수 있는 것만, 사진이면 null
-- captionIdeas: 이 사진 위에 올리기 좋은 자막 후보 2개 (각 8~16자). 블로거가 말하듯 자연스러운 구어체(예: '소스가 꾸덕해요', '창가 자리 분위기 좋더라고요'), 명사로 끝나는 광고 카피 금지. 사진에 보이는 것 + 블로그에 있는 사실만 사용. 사진에 없는 메뉴·장소·맛 이야기 금지${domainBlock(blog) ? `
+- captionIdeas: 이 사진 위에 올리기 좋은 자막 후보 2개 (각 8~16자). 설명이 아니라 그 사진을 보고 툭 던지는 반응처럼(예: '소스 농도 보이세요?', '창가 자리 노리세요', '겉바속촉 그 자체'). 두 후보는 서로 다른 느낌(감탄·질문·정보)으로. '~한 공간' 같은 명사로 끝나는 광고 카피, '선사·돋보이는·조화' 같은 광고 단어 금지. 사진에 보이는 것 + 블로그에 있는 사실만 사용. 사진에 없는 메뉴·장소·맛 이야기 금지${domainBlock(blog) ? `
 ${PRODUCT_RULES}
 [제품 사진 분석 추가 규칙]
 - menuMatch: 제품·옵션 목록 중 이 사진에 '확실히' 보이는 것 (같은 제품이라도 색상·모델이 확실치 않으면 제품 이름만, 제품이 안 보이면 null)
@@ -674,7 +689,7 @@ ${toneBlock(toneSamples, blog)}
 ${CAPTION_VOICE}
 
 [작성 규칙]
-1. hooks: 첫 1~3초용 후킹 문구 후보 5개 (각 8~18자). 블로그의 실제 특징·경험 기반, 말 걸듯 자연스럽게 (예: '기념일 장소 고민이죠?', '성수에서 조용히 밥 먹고 싶다면'). 5개는 서로 다른 느낌(질문형·공감형·정보형·감탄형 등)으로. basis에 근거. chosenHook은 가장 적합한 후보의 인덱스(0~4).
+1. hooks: 첫 1~3초용 후킹 문구 후보 5개 (각 8~18자). 블로그의 실제 특징·경험 기반, 친구한테 말 걸듯, 스크롤을 멈추게 하는 한마디 (예: '기념일 장소 고민이죠?', '성수에서 조용히 밥 먹고 싶다면', '이 가격 맞아요?', '사기 전에 이것만 보세요'). 5개는 서로 다른 느낌(질문형·공감형·정보형·감탄형·반전형)으로. '~를 소개합니다', '~한 곳', '특별한 ~' 같은 광고 문구 금지. basis에 근거. chosenHook은 가장 적합한 후보의 인덱스(0~4).
 2. scenes: '자막 하나 + 그 자막에 맞는 사진 묶음'의 목록이에요. 시청자의 관심을 끄는 순서로 재구성 (블로그 순서를 그대로 따르지 말 것). 첫 장면은 hookScore가 높은 가장 매력적인 사진 + 선택된 후킹 문구를 captionLines로.
    ★ mediaIds: 이 자막이 나오는 동안 차례로 보여줄 사진 ID 1~3개(순서대로). mediaId는 그중 첫 번째.
    - 같은 대상·상황을 보여주는 사진이 여러 장이면 묶어서 한 자막 동안 자연스럽게 넘어가게 하세요. 예: 같은 요리의 전체샷 → 클로즈업, 인테리어 여러 각도, 외관 → 입구, 같은 디저트의 다른 각도.
@@ -694,7 +709,7 @@ ${CAPTION_VOICE}
 9. sfx: 꼭 필요한 장면에만 (전체 장면의 1/3 이하), 나머지는 none.
 10. label: 파일명에 쓸 2~6자 한글 장면 이름 (예: 후킹장면, 매장외관, 대표메뉴, 마무리).
 11. infoCard: 마지막에 보여줄 매장 정보 1~3줄 (매장명·지역·대표 메뉴/가격 등 블로그에 있는 정보만, 없으면 빈 배열).
-12. endingLines: 마무리 자막 1~2줄 (추천 대상 또는 총평 기반).
+12. endingLines: 마무리 자막 1~2줄 (추천 대상 또는 총평 기반). 광고 문구 말고 마지막에 한마디 덧붙이듯 (예: '기념일엔 여기 또 올래요', '저장해 두고 꼭 가 보세요').
 13. musicCategories: 다음 중 어울리는 순서로 2~4개 → 감성적인 피아노, 잔잔한 재즈, 세련된 라운지 음악, 트렌디한 팝 스타일, 경쾌한 어쿠스틱, 귀엽고 발랄한 음악, 시네마틱 음악, 여행 브이로그 음악, 고급스러운 클래식 스타일, 리듬감 있는 숏폼 음악, 로파이 음악
 14. unusedReason: 사용하지 않은 사진들을 뺀 이유 요약.
 15. cover: 영상 맨 앞 약 1초에 들어갈 커버(플랫폼 썸네일) 추천.
@@ -752,7 +767,8 @@ ${toneBlock(toneSamples, blog)}
 ${CAPTION_VOICE}
 ${NARRATION_VOICE}` }],
   });
-  return data.options.filter((o) => !o.captionLines.some(containsBanned));
+  // 딱딱한 말투(광고 카피·설명문)가 적은 대안부터 보여줌
+  return data.options.filter((o) => !o.captionLines.some(containsBanned)).map((o, i) => ({ o, i, n: captionToneIssues(o.captionLines).length })).sort((a, b) => a.n - b.n || a.i - b.i).map((x) => x.o);
 }
 
 // ---------------- 내레이션 대본 ----------------
@@ -782,17 +798,25 @@ ${NARRATION_VOICE}`,
 
 // ---------------- 자막·사진 일치 검사 ----------------
 const VERIFY_SCHEMA = obj({
-  results: arr(obj({ sceneId: S, verdict: en(['match', 'partial', 'mismatch']), seen: S, reason: S, fixedLines: arr(S), fixedHighlight: arr(S), offPhotos: arr(I) })),
+  results: arr(obj({ sceneId: S, verdict: en(['match', 'partial', 'mismatch']), tone: en(['natural', 'stiff']), seen: S, reason: S, fixedLines: arr(S), fixedHighlight: arr(S), offPhotos: arr(I) })),
 });
 
 /** 각 장면의 사진과 자막이 맞는지 Claude가 사진을 보며 검사하고, 안 맞으면 고친 자막을 제안 */
 export async function aiVerifyCaptions({ blog, items, toneSamples }) {
+  // 규칙으로 먼저 찾은 '딱딱한 말투' 의심 지점 (같은 어미 3연속 포함) → AI에게 힌트로 전달
+  const repeats = new Set(repeatedEndings(items.map((it) => it.lines)).map((i) => items[i].sceneId));
+  const hint = (it) => {
+    const issues = captionToneIssues(it.lines);
+    if (repeats.has(it.sceneId)) issues.push('앞 두 자막과 같은 어미 반복');
+    return issues.length ? ` / 말투 점검 필요: ${issues.join(', ')}` : '';
+  };
+  const order = items.map((it) => `"${it.lines.join(' ')}"`).join(' → ');
   // 8장면씩 묶어서 최대 3묶음을 동시에
   const perBatch = await mapLimit(chunk(items, 8), 3, async (batch) => {
     const content = [];
     for (const it of batch) {
       const files = it.files || [it.file];
-      content.push({ type: 'text', text: `장면 ID: ${it.sceneId} / 현재 자막: "${it.lines.join(' / ')}" / 장면 목적: ${it.purpose || '-'} / 이 자막 동안 나오는 사진 ${files.length}장:` });
+      content.push({ type: 'text', text: `장면 ID: ${it.sceneId} / 현재 자막: "${it.lines.join(' / ')}" / 장면 목적: ${it.purpose || '-'}${it.isHook ? ' (후킹)' : ''}${hint(it)} / 이 자막 동안 나오는 사진 ${files.length}장:` });
       for (let k = 0; k < files.length; k++) {
         const buf = await analysisJpeg(files[k], files.length > 1 ? 512 : 640);
         if (files.length > 1) content.push({ type: 'text', text: `사진 ${k + 1}` });
@@ -804,10 +828,14 @@ export async function aiVerifyCaptions({ blog, items, toneSamples }) {
 각 장면마다 사진과 자막이 맞는지 판단해 주세요.
 - seen: 사진에 실제로 보이는 것 (짧게)
 - verdict: match(자막이 사진 내용과 맞음) / partial(대체로 맞지만 어긋난 부분 있음) / mismatch(사진과 다른 대상을 말함 — 예: 인테리어 사진인데 파스타 맛 이야기)
-- 사진이 여러 장이면 모든 사진을 각각 확인하세요. offPhotos: 자막과 안 맞는 사진 번호(1부터). 모두 맞으면 빈 배열. 일부만 안 맞으면 verdict는 partial로 하고 자막은 고치지 않아도 돼요(맞는 사진 기준으로 판단).
+- 사진이 여러 장이면 모든 사진을 각각 확인하세요. offPhotos: 자막과 안 맞는 사진 번호(1부터). 모두 맞으면 빈 배열. 일부만 안 맞으면 verdict는 partial로 하고 자막은 고치지 않아도 돼요(맞는 사진 기준으로 판단). 단 tone이 stiff면 맞는 사진 기준으로 말투만 고쳐 fixedLines에 주세요.
+- tone: 자막 말투 점검. 사람이 직접 쓴 숏폼 자막처럼 자연스러우면 natural, 아래 [자막 말투] 기준으로 AI·광고 문구 같거나(명사로 끝나는 카피, 설명문, 광고 단어, 번역투, 격식체) 앞뒤 자막과 어미·구조가 똑같이 반복되면 stiff. '말투 점검 필요'가 붙은 장면은 특히 꼼꼼히 보세요(규칙이 찾은 의심 지점이라 틀릴 수도 있어요).
 - reason: 판단 이유 한 문장
-- fixedLines: match면 빈 배열. partial·mismatch면 이 사진에 맞게 고친 자막 1~2줄(줄당 8~16자). 사진에 보이는 것 + 블로그에 있는 사실만 사용, 과장 금지
+- fixedLines: verdict가 match이고 tone이 natural이면 빈 배열. partial·mismatch면 이 사진에 맞게 고친 자막, tone이 stiff면 같은 내용을 사람이 말하듯 자연스럽게 고친 자막. 1~2줄(줄당 8~16자). 사진에 보이는 것 + 블로그에 있는 사실만 사용, 과장 금지, 앞뒤 자막과 다른 어미로
 - fixedHighlight: 고친 자막 속 강조 단어 0~1개
+
+[영상 전체 자막 순서] (흐름·어미 반복 확인용)
+${order.slice(0, 3000)}
 ${toneBlock(toneSamples, blog)}
 ${CAPTION_VOICE}` });
     const { data } = await callJson({ purpose: 'caption-check', system: systemFor(blog), schema: VERIFY_SCHEMA, content, effort: 'low' });

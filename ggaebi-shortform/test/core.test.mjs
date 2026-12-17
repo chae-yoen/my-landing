@@ -422,3 +422,23 @@ test('스타일: 새 영상 스타일마다 음악·커버·엔딩·자막·색�
   assert.equal(ruleRecommendStyle({ category: 'product', placeName: '촉촉 선크림' }, []).styleId, 'beauty');
   assert.equal(ruleRecommendStyle({ category: 'product', placeName: '캠핑 의자' }, []).styleId, 'unboxing');
 });
+
+test('자막 말투 점검: AI·광고 같은 자막은 찾아내고, 사람 말투 자막은 그대로 둠', async () => {
+  const { captionToneIssues, repeatedEndings, naturalizeCaption } = await import('../server/lib/captionTone.js');
+  for (const stiff of [['따뜻한 조명의', '아늑한 공간'], ['차분하고 고급스러운', '인테리어'], ['특별한 경험을', '선사하는 곳'], ['다양하게 구성된', '코스 메뉴'], ['트러플 향을', '느낄 수 있는 파스타'], ['신선한 재료를', '제공합니다']]) {
+    assert.ok(captionToneIssues(stiff).length > 0, `딱딱한 자막을 못 찾음: ${stiff.join(' ')}`);
+  }
+  for (const ok of [['소스가 꾸덕해서', '계속 손이 가요'], ['이 육즙 보이세요?'], ['트러플 크림 파스타', '24,000원이에요'], ['창가 자리 노리세요'], ['겉바속촉 그 자체'], ['한 입 먹고..'], ['생각보다 엄청 가벼워요'], ['기념일 장소 고민이죠?'], ['성수에서 조용히', '밥 먹고 싶다면']]) {
+    assert.deepEqual(captionToneIssues(ok), [], `자연스러운 자막을 딱딱하다고 함: ${ok.join(' ')}`);
+  }
+  assert.deepEqual(repeatedEndings([['좋아요'], ['맛있어요'], ['많아요'], ['보세요?']]), [2]);
+  assert.deepEqual(repeatedEndings([['좋아요'], ['맛있더라고요'], ['보세요?']]), []);
+  assert.equal(naturalizeCaption('따뜻한 조명의 아늑한 공간'), '따뜻한 조명의 아늑한 공간이에요');
+  assert.equal(naturalizeCaption('고급스러운 인테리어'), '고급스러운 인테리어예요');
+  assert.equal(naturalizeCaption('소스가 꾸덕해요'), '소스가 꾸덕해요');
+  assert.equal(naturalizeCaption('트러플 크림 파스타\n24,000원이에요'), '트러플 크림 파스타\n24,000원이에요');
+  // 규칙 기반 후킹도 광고 문구('~한 곳') 대신 말 걸듯
+  for (const h of ruleHooks({ category: 'restaurant', region: '서울 성수동', menus: [{ name: '파스타' }], recommendedFor: ['기념일'], interior: '원목' })) {
+    assert.ok(!/곳$/.test(h.text), `후킹이 광고 문구로 끝남: ${h.text}`);
+  }
+});

@@ -148,12 +148,13 @@ export function ruleHooks(b) {
   const menu = b.menus?.[0]?.name;
   const rec = b.recommendedFor?.[0];
   const cands = [];
-  if (region) cands.push(`${region}에서 ${noun} 찾는다면`);
-  if (rec) cands.push(`${rec}에 가기 좋은 ${noun}`);
-  if (menu) cands.push(`${menu} 좋아한다면 눈여겨볼 곳`);
-  if (b.interior) cands.push('음식만큼 공간도 인상적이었던 곳');
+  // 광고 문구('~한 곳') 말고 말 걸듯 자연스럽게
+  if (region) cands.push(`${region}에서 ${noun} 찾고 있다면`);
+  if (rec) cands.push(`${rec}엔 여기 어때요?`);
+  if (menu) cands.push(`${menu} 좋아하면 저장해요`);
+  if (b.interior) cands.push('여기 분위기 좀 보세요');
   if (region) cands.push(`${region} ${noun} 다녀왔어요`);
-  cands.push(`${rec || '데이트'} 장소 고민 중이라면 저장해두세요`);
+  cands.push(`${rec || '데이트'} 장소 고민 중이죠?`);
   cands.push(`분위기 좋은 ${noun} 찾았어요`);
   const out = [];
   for (const c of cands) if (!out.includes(c) && !containsBanned(c) && c.length <= 20) out.push(c);

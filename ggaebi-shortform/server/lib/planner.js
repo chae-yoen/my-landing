@@ -11,6 +11,7 @@ import { getTrack, recommendTracks } from './music/library.js';
 import { recentMusicIds } from './store.js';
 import { expandVideoShots, trimForShot, parseShotRef, shotLimit, fitSpeedToShot } from './videoShots.js';
 import { ruleHooks, shortenForCaption, wrapCaption, containsBanned } from './ruleAnalysis.js';
+import { naturalizeCaption } from './captionTone.js';
 import { qualityScore, categorySetFor } from './media.js';
 
 const uid = (p) => `${p}_${crypto.randomBytes(4).toString('hex')}`;
@@ -147,7 +148,7 @@ export function rulePlan(project, styleId, totalSec) {
       mediaIds: g.map((x) => x.id),
       purpose: i === groups.length - 1 ? '마무리' : purpose,
       label: i === groups.length - 1 ? '마무리' : (LABEL_BY_CATEGORY[cat] || cat.replace(/[^가-힣A-Za-z0-9]/g, '').slice(0, 8) || '장면'),
-      captionLines: caption ? wrapCaption(caption) : [],
+      captionLines: caption ? wrapCaption(naturalizeCaption(caption)) : [],
       highlight,
       motion: null,
       weight: isMenu ? 1.25 : 1,

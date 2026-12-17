@@ -4,6 +4,7 @@ import path from 'node:path';
 import { aiAvailable, aiAnalyzeBlog, withWebSource, aiAnalyzeImages, mapLimit, aiPlanVideo, aiGeneratePosts, aiVerifyCaptions, aiNarrationScript } from './ai.js';
 import { ttsAvailable, generateNarration } from './tts.js';
 import { ruleAnalyzeBlog, ruleHooks } from './ruleAnalysis.js';
+import { captionToneIssues } from './captionTone.js';
 import { computeQualityFlags, ruleClassify, categorySetFor } from './media.js';
 import { rulePlan, buildTimeline, resolveDuration, fitTimelineToNarration } from './planner.js';
 import { ruleRecommendStyle, VIDEO_STYLES, PLATFORMS, activeLearnedStyle } from './styles.js';
@@ -178,7 +179,8 @@ export async function planStep(p, opts = {}) {
       if (plan.generatedBy !== 'claude' || !getSettings().allowPhotoUpload) return;
       try {
         const r = await verifyCaptionsStep(p, p.timeline, { apply: true });
-        addLog(p, `자막·사진 일치 검사: ${r.results.length}장면 중 ${r.applied}개 자막을 사진에 맞게 고침`);
+        const tone = r.results.filter((x) => x.toneFixed).length;
+        addLog(p, `자막 점검: ${r.results.length}장면 중 ${r.applied - tone}개는 사진에 맞게, ${tone}개는 말투를 자연스럽게 고침`);
       } catch (e) {
         addLog(p, `자막·사진 일치 검사 실패: ${e.message}`, 'warn');
       }
@@ -298,7 +300,16 @@ export async function verifyCaptionsStep(p, tl, { apply = false, sceneIds = null
         applied++;
       }
       // 후킹 문구는 사용자가 고른 문구일 수 있어 자동으로 바꾸지 않음 (결과만 보고)
-      if (it.isHook || r.verdict === 'match' || !r.fixedLines?.length || (r.verdict === 'partial' && r.offSceneIds.length)) continue;
+      if (it.isHook || !r.fixedLines?.length) continue;
+      // 일부 사진만 어긋난 경우는 사진만 떼어내고 자막은 그대로 — 단, 말투가 딱딱하면 말투만 고침
+      const offOnly = r.verdict === 'partial' && r.offSceneIds.length;
+      if (offOnly && r.tone !== 'stiff') continue;
+      const toneFix = r.verdict === 'match' || offOnly;
+      if (toneFix) {
+        // 사진과는 맞는데 말투만 딱딱한 경우: 고친 자막이 원래보다 덜 딱딱할 때만 바꿈
+        if (r.tone !== 'stiff' || captionToneIssues(r.fixedLines).length > captionToneIssues(cap.lines).length) continue;
+        r.toneFixed = true;
+      }
       cap.lines = r.fixedLines;
       cap.highlight = (r.fixedHighlight || []).filter((w) => r.fixedLines.join(' ').includes(w));
       r.applied = true;

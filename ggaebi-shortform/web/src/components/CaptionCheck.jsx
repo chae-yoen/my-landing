@@ -16,6 +16,8 @@ function detach(x, cap, offIds) {
 }
 
 const VERDICT = { match: ['ok', '잘 맞아요'], partial: ['warn', '조금 어긋나요'], mismatch: ['bad', '사진과 안 맞아요'] };
+// 고칠 거리가 있는 결과: 사진과 어긋나거나, 사진과는 맞지만 말투가 AI 같은 자막
+const needsFix = (r) => (r.verdict !== 'match' || r.tone === 'stiff') && r.fixedLines?.length > 0;
 
 /** 장면 사진과 자막이 맞는지 AI가 사진을 직접 보고 점검 → 고친 자막 제안 */
 export default function CaptionCheck({ project, tl, updateTl, toast }) {
@@ -40,7 +42,8 @@ export default function CaptionCheck({ project, tl, updateTl, toast }) {
       const r = await api.post(`/api/projects/${project.id}/captions/verify`, { timeline: tl });
       setRes(r);
       const bad = r.results.filter((x) => x.verdict !== 'match').length;
-      toast(bad ? `${bad}개 장면의 자막이 사진과 어긋나요. 아래에서 고쳐 보세요.` : '모든 자막이 사진과 잘 맞아요 👍');
+      const stiff = r.results.filter((x) => x.verdict === 'match' && x.tone === 'stiff').length;
+      toast(bad || stiff ? [bad && `${bad}개는 사진과 어긋나고`, stiff && `${stiff}개는 말투가 딱딱해요`].filter(Boolean).join(', ') + '. 아래에서 고쳐 보세요.' : '모든 자막이 사진과 잘 맞고 말투도 자연스러워요 👍');
     } catch (e) { toast(e.message, 'err'); } finally { setBusy(false); }
   };
   const applyOne = (r) => updateTl((x) => {
@@ -50,15 +53,15 @@ export default function CaptionCheck({ project, tl, updateTl, toast }) {
     cap.highlight = (r.fixedHighlight || []).filter((w) => r.fixedLines.join(' ').includes(w));
   });
   const applyAll = () => {
-    const list = (res?.results || []).filter((r) => r.verdict !== 'match' && (r.fixedLines?.length || r.offSceneIds?.length));
+    const list = (res?.results || []).filter((r) => needsFix(r) || (r.verdict !== 'match' && r.offSceneIds?.length));
     updateTl((x) => {
       for (const r of list) {
         const cap = x.captions.find((c) => c.id === (r.captionId || r.sceneId));
         if (r.offSceneIds?.length && cap) detach(x, cap, r.offSceneIds);
-        if (cap && !(r.verdict === 'partial' && r.offSceneIds?.length)) { cap.lines = r.fixedLines; cap.highlight = (r.fixedHighlight || []).filter((w) => r.fixedLines.join(' ').includes(w)); }
+        if (cap && r.fixedLines?.length && !(r.verdict === 'partial' && r.offSceneIds?.length && r.tone !== 'stiff')) { cap.lines = r.fixedLines; cap.highlight = (r.fixedHighlight || []).filter((w) => r.fixedLines.join(' ').includes(w)); }
       }
     });
-    toast(`${list.length}개 자막을 사진에 맞게 바꿨어요`);
+    toast(`${list.length}개 자막을 고쳤어요`);
   };
 
   return (
@@ -67,7 +70,7 @@ export default function CaptionCheck({ project, tl, updateTl, toast }) {
         <h2>🔍 자막·사진 맞춤 점검</h2>
         <div className="row gap-xs">
           <button className="btn primary small" disabled={busy || !claude} onClick={check}>{busy ? 'AI가 사진 보는 중…' : 'AI로 점검하기'}</button>
-          {res?.results?.some((r) => r.verdict !== 'match' && r.fixedLines?.length) && <button className="btn small" onClick={applyAll}>안 맞는 자막 모두 고치기</button>}
+          {res?.results?.some((r) => needsFix(r) && tl.captions.find((c) => c.id === (r.captionId || r.sceneId))?.lines.join(' ') !== r.fixedLines.join(' ')) && <button className="btn small" onClick={applyAll}>고칠 자막 모두 고치기</button>}
         </div>
       </div>
       {!claude && <div className="alert small">Claude API 키가 없으면 AI가 사진을 볼 수 없어서, 자막이 사진과 안 맞을 수 있어요. [사진 분석] 탭에서 사진 분류를 직접 고치면 규칙 기반 자막도 더 잘 맞아요.</div>}
@@ -78,7 +81,7 @@ export default function CaptionCheck({ project, tl, updateTl, toast }) {
         </div>
       )}
       {blind && consent && <div className="alert small">이 기획은 동의 전에 만들어져서 AI가 사진을 보지 못했어요. [영상 콘셉트] 탭에서 다시 기획하거나, 위 점검으로 고쳐 주세요.</div>}
-      {res?.fromPlan && <p className="small muted">기획할 때 자동 점검 결과예요 — 어긋난 자막 {res.applied || 0}개는 이미 사진에 맞게 고쳤어요(후킹 문구는 그대로 둬요).</p>}
+      {res?.fromPlan && <p className="small muted">기획할 때 자동 점검 결과예요 — 어긋나거나 말투가 딱딱한 자막 {res.applied || 0}개는 이미 고쳤어요(후킹 문구는 그대로 둬요).</p>}
       {res?.results?.length > 0 && (
         <div className="check-list">
           {res.results.map((r) => {
@@ -97,15 +100,15 @@ export default function CaptionCheck({ project, tl, updateTl, toast }) {
                   })}
                 </div>
                 <div className="grow">
-                  <div className="row gap-xs wrap"><b>{s.label}{scenes.length > 1 ? ` 외 ${scenes.length - 1}장` : ''}</b><Badge kind={VERDICT[r.verdict][0]}>{VERDICT[r.verdict][1]}</Badge>{r.applied && <Badge kind="ai">자동으로 고침</Badge>}</div>
+                  <div className="row gap-xs wrap"><b>{s.label}{scenes.length > 1 ? ` 외 ${scenes.length - 1}장` : ''}</b><Badge kind={VERDICT[r.verdict][0]}>{VERDICT[r.verdict][1]}</Badge>{r.tone === 'stiff' && !r.applied && <Badge kind="warn">말투가 딱딱해요</Badge>}{r.applied && <Badge kind="ai">{r.toneFixed ? '말투 자동으로 다듬음' : '자동으로 고침'}</Badge>}</div>
                   <div className="small">📷 사진: {r.seen}</div>
                   <div className="small">💬 지금 자막: "{cap?.lines.join(' ')}"</div>
-                  {r.verdict !== 'match' && <div className="small muted">{r.reason}</div>}
+                  {(r.verdict !== 'match' || r.tone === 'stiff') && <div className="small muted">{r.reason}</div>}
                   {r.offSceneIds?.length > 0 && !r.detached && captionScenes(cap).some((id) => r.offSceneIds.includes(id)) && (
                     <button className="btn tiny" onClick={() => updateTl((x) => { const c = x.captions.find((k) => k.id === cap.id); detach(x, c, r.offSceneIds); })}>안 맞는 사진 {r.offSceneIds.length}장을 이 자막에서 빼기</button>
                   )}
                   {r.detached && <Badge kind="ai">안 맞는 사진 자동으로 뺌</Badge>}
-                  {r.verdict !== 'match' && r.fixedLines?.length > 0 && cap?.lines.join(' ') !== r.fixedLines.join(' ') && (
+                  {needsFix(r) && cap?.lines.join(' ') !== r.fixedLines.join(' ') && (
                     <button className="btn tiny" onClick={() => applyOne(r)}>→ "{r.fixedLines.join(' ')}"(으)로 바꾸기</button>
                   )}
                 </div>
