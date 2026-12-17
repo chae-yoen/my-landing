@@ -49,6 +49,8 @@ function send(method, url, data) {
   const id = newId();
   const init = { method, headers: { 'x-bg-id': id } };
   if (data !== undefined) { init.headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(data || {}); }
+  // 크기가 작은 요청은 keepalive: 누르자마자 다른 앱으로 가서 페이지가 멈춰도 브라우저가 끝까지 보내 줌 (브라우저 한도 64KB)
+  if (!init.body || new TextEncoder().encode(init.body).length < 60000) init.keepalive = true;
   return new Promise((resolve, reject) => {
     let settled = false, wasHidden = document.visibilityState === 'hidden', fetchFailed = null, checking = false, since = 0;
     const done = (fn, v) => { if (settled) return; settled = true; document.removeEventListener('visibilitychange', onVis); fn(v); };

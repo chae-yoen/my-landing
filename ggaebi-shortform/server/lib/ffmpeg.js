@@ -61,7 +61,10 @@ export function runFfmpeg(args, opts = {}) {
   if (!FFMPEG) return Promise.reject(new Error('FFmpeg를 찾을 수 없습니다. README의 설치 안내를 확인해 주세요.'));
   // 강제로 꺼진 경우는 한 번 더 자동으로 시도 (렌더링이 통째로 실패하지 않게)
   return runOnce(args, opts).catch((e) => {
-    if (e.forceClosed && !opts.signal?.aborted) return runOnce(args, opts);
+    if (opts.signal?.aborted) throw e;
+    if (e.forceClosed) return runOnce(args, opts);
+    // 서버 메모리가 모자라 강제 종료된 경우: 인코더 스레드를 줄여(메모리를 덜 쓰게) 한 번 더 시도
+    if (e.killed) return runOnce([...args.slice(0, -1), '-threads', '2', args[args.length - 1]], opts);
     throw e;
   });
 }
@@ -71,6 +74,7 @@ function runOnce(args, { cwd, onProgress, signal, input } = {}) {
     const full = ['-hide_banner', '-y', '-nostdin', ...(onProgress ? ['-progress', 'pipe:1', '-nostats'] : []), ...args];
     if (input) full.splice(full.indexOf('-nostdin'), 1);
     // windowsHide: 창 없이 실행 (안 하면 백그라운드 실행 중 FFmpeg마다 검은 창이 뜨고, 그 창이 닫히면 FFmpeg가 강제 종료됨)
+    if (process.env.GGAEBI_FF_LOG) { try { fs.appendFileSync(process.env.GGAEBI_FF_LOG, `${JSON.stringify({ cwd, args: full })}\n`); } catch { /* 디버그 기록 실패는 무시 */ } }
     const p = spawn(FFMPEG.path, full, { cwd, stdio: [input ? 'pipe' : 'ignore', 'pipe', 'pipe'], windowsHide: true });
     let stderr = '';
     let buf = '';
@@ -94,11 +98,15 @@ function runOnce(args, { cwd, onProgress, signal, input } = {}) {
       signal.addEventListener('abort', abort, { once: true });
     }
     p.on('error', reject);
-    p.on('close', (code) => {
+    p.on('close', (code, sig) => {
       if (signal) signal.removeEventListener('abort', abort);
       if (signal?.aborted) return reject(Object.assign(new Error('취소되었습니다'), { cancelled: true }));
       if (code === 0) return resolve({ stderr });
       const detail = stderr.split('\n').map((l) => l.trim()).filter((l) => l && !/^(frame=|size=|Stream #|Metadata:|encoder|Side data|cpb:)/.test(l)).slice(-4).join(' | ');
+      if (code === null && sig) {
+        // 리눅스 서버(Railway 등)에서 신호로 강제 종료 = 거의 항상 메모리 부족(OOM)
+        return reject(Object.assign(new Error(`서버 메모리가 부족해서 영상 변환이 강제로 멈췄어요 (${sig}). 다시 렌더링해 보고, 계속 그러면 서버 메모리를 늘리거나 영상 길이·장면 수를 줄여 주세요.`), { killed: true, detail }));
+      }
       if (WIN_FORCE_CLOSED.has(code)) {
         return reject(Object.assign(new Error('영상 변환 프로그램(FFmpeg)이 중간에 강제로 꺼졌어요. 자동으로 한 번 더 시도했는데도 안 되면, PC에서 깨비 숏폼 메이커를 다시 켠 뒤(바탕화면 아이콘) 다시 렌더링해 주세요.'), { forceClosed: true, detail }));
       }
@@ -145,7 +153,7 @@ export function decodeAudioMono(file, sampleRate = 22050, maxSeconds = 600) {
     p.stdout.on('data', (d) => chunks.push(d));
     p.stderr.on('data', (d) => { err += d; });
     p.on('error', reject);
-    p.on('close', (code) => {
+    p.on('close', (code, sig) => {
       if (code !== 0) return reject(new Error(`오디오 디코드 실패: ${err.slice(0, 300)}`));
       const b = Buffer.concat(chunks);
       const arr = new Float32Array(b.buffer, b.byteOffset, Math.floor(b.length / 4));

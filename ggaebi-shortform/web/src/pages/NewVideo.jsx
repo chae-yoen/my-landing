@@ -399,10 +399,11 @@ export default function NewVideo() {
     const subP = mode === 'oneclick' && canPush && notify ? enablePush().catch(() => null) : null;
     try {
       const p = await ensure();
-      await api.patch(`/api/projects/${p.id}`, { settings, mode });
-      if (mode === 'step') { go(`p/${p.id}/blog`); return; }
+      if (mode === 'step') { await api.patch(`/api/projects/${p.id}`, { settings, mode }); go(`p/${p.id}/blog`); return; }
+      // 설정 저장과 시작을 한 요청으로 (중간에 다른 앱으로 가도 서버에서 시작되도록)
+      const startP = api.post(`/api/projects/${p.id}/oneclick`, { reviewBeforeRender: review, waitUploads: uploading != null, settings, mode });
       if (subP) watchProjectPush(subP, p.id).then((ok) => ok && toast('🔔 다 되면 알림 보내 드릴게요. 다른 앱 써도 돼요!')).catch(() => {});
-      await finishOneclick(api.post(`/api/projects/${p.id}/oneclick`, { reviewBeforeRender: review, waitUploads: uploading != null }), p.id);
+      await finishOneclick(startP, p.id);
     } catch (e) {
       if (!e.cancelled) toast(e.message, 'err');
     }

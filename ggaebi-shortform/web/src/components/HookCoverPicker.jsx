@@ -69,12 +69,10 @@ export default function HookCoverPicker({ project, tl, updateTl, catalog, tracks
   };
   const render = async () => {
     // 알림 허용 창은 버튼을 누른 바로 그 순간에 띄워야 해요 (아이폰)
-    const pushP = notifyWhenDone(project.id);
-    try {
-      await api.put(`/api/projects/${project.id}/timeline`, { timeline: tl });
-    } catch (e) { toast(e.message, 'err'); return; }
-    pushP.then((ok) => ok && toast('🔔 다 되면 알림 보내 드릴게요. 다른 앱 써도 돼요!'));
-    await finish(api.post(`/api/projects/${project.id}/render`, { variant: 'full' }));
+    // 저장과 시작을 한 요청으로, 누르자마자 바로 보내요 (곧바로 다른 앱으로 가도 서버에서 시작되도록)
+    const start = api.post(`/api/projects/${project.id}/render`, { variant: 'full', timeline: tl });
+    notifyWhenDone(project.id).then((ok) => ok && toast('🔔 다 되면 알림 보내 드릴게요. 다른 앱 써도 돼요!'));
+    await finish(start);
   };
   // 앱을 다시 열었을 때 렌더링이 아직 진행 중이면 진행 상황을 이어서 보여줌
   useEffect(() => {

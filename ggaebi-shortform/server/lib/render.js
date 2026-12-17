@@ -38,7 +38,8 @@ async function detectCpus() {
 }
 export const RENDER_CPUS = CPUS;
 sharp.concurrency(Math.max(2, Math.min(8, CPUS)));
-sharp.cache({ memory: 512, items: 50 });
+// 이미지 캐시는 작게: 크게 잡으면 렌더링 뒤에도 그만큼 메모리를 계속 붙잡고 있어서 클라우드 서버에서 메모리가 모자라요
+sharp.cache({ memory: 96, items: 30 });
 
 // ---------- 캔버스 준비 (미리보기와 공유) ----------
 const canvasCache = new Map(); // key -> {raw, width, height}
@@ -364,6 +365,109 @@ function endFadeFilter(tl, total) {
   return d > 0 ? `,fade=t=out:st=${Math.max(0, total - d).toFixed(3)}:d=${d.toFixed(3)}` : '';
 }
 
+// 한 번에 여는 장면 클립 수 (메모리 사용량을 이 정도로 묶어 둠)
+const SEGMENT_SIZE = 4;
+// 입력 디코더 스레드 수 제한: 클립 디코딩은 가볍고, 스레드마다 프레임 버퍼가 따로 생겨 메모리만 늘어요
+const DEC_ARGS = ['-threads', '2'];
+
+/**
+ * 전환(xfade/이어붙이기) 체인을 필터에 추가하고 마지막 라벨을 돌려줌.
+ * units[k] = { first: 이 입력이 시작하는 장면 번호 }, base = 이 체인의 0초가 영상 전체에서 몇 초인지
+ */
+function transitionChain(fc, units, tl, layout, base, tag = '') {
+  let acc = `[${tag}in0]`;
+  for (let k = 1; k < units.length; k++) {
+    const first = units[k].first;
+    const prevScene = tl.scenes[first - 1];
+    const T = transitionDuration(prevScene);
+    const out = `[${tag}v${k}]`;
+    if (T > 0) {
+      const type = TRANSITIONS[prevScene.transitionOut.type]?.ffmpeg || 'fade';
+      const offset = layout.items[first].clipStart - base;
+      fc.push(`${acc}[${tag}in${k}]xfade=transition=${type}:duration=${T.toFixed(3)}:offset=${offset.toFixed(3)},fps=${FPS}${out}`);
+    } else {
+      fc.push(`${acc}[${tag}in${k}]concat=n=2:v=1:a=0,fps=${FPS}${out}`);
+    }
+    acc = out;
+  }
+  return acc;
+}
+
+/**
+ * 영상을 시간 구간(묶음)으로 나눠 하나씩 만들기. 나누는 지점은 전환이 없는 장면 한가운데라서
+ * 묶음들을 그대로 이어 붙이면(concat) 원래 영상과 똑같아요. 한 번에 장면 클립 몇 개만 열어서 메모리를 적게 써요.
+ * 반환: 이어 붙일 묶음 파일 목록 (바뀌지 않은 묶음은 이전 파일 재사용)
+ */
+async function renderSegments(project, tl, { clips, layout }, workDir, { signal, quality, onProgress }) {
+  const segDir = path.join(projectDir(project.id), 'cache', 'segments');
+  fs.mkdirSync(segDir, { recursive: true });
+  const items = layout.items;
+  const fr = (t) => Math.round(t * FPS) / FPS; // 프레임 경계로 맞춤 (이어 붙일 때 어긋나지 않게)
+  // 나누는 지점: SEGMENT_SIZE 장면마다, 그 장면의 전환 없는 구간 한가운데
+  const cuts = [0];
+  for (let k = SEGMENT_SIZE - 1; k < clips.length - 2; k += SEGMENT_SIZE - 1) {
+    const it = items[k];
+    const lo = it.start + it.leadIn + 1 / FPS, hi = it.end - it.tail - 1 / FPS;
+    if (hi - lo < 1 / FPS) continue; // 장면이 너무 짧아 안전하게 나눌 곳이 없으면 다음 묶음에 합침
+    const x = fr((lo + hi) / 2);
+    if (x - cuts[cuts.length - 1] > 1) cuts.push(x);
+  }
+  cuts.push(fr(layout.total));
+  const total = cuts[cuts.length - 1];
+  const sceneAt = (t) => { const i = items.findIndex((it) => t < it.end - 1e-6); return i < 0 ? items.length - 1 : i; };
+  const files = [];
+  for (let g = 0; g < cuts.length - 1; g++) {
+    const t0 = cuts[g], t1 = cuts[g + 1], len = +(t1 - t0).toFixed(6);
+    const k0 = g === 0 ? 0 : sceneAt(t0), k1 = g === cuts.length - 2 ? clips.length - 1 : sceneAt(t1 - 1e-6);
+    const parts = [];
+    for (let k = k0; k <= k1; k++) {
+      const st = fs.statSync(clips[k].file);
+      parts.push([path.basename(clips[k].file), st.size, +(items[k].clipStart - t0).toFixed(4), k > k0 ? tl.scenes[k - 1].transitionOut : null]);
+    }
+    const key = crypto.createHash('sha1').update(JSON.stringify({ parts, len, q: quality || 'standard', v: 4 })).digest('hex').slice(0, 16);
+    const out = path.join(segDir, `seg_${key}.mp4`);
+    if (!fs.existsSync(out)) {
+      const args = [];
+      const fc = [];
+      const sub = [];
+      for (let k = k0; k <= k1; k++) { args.push(...DEC_ARGS, '-i', clips[k].file); sub.push({ first: k }); }
+      // 첫 클립은 이 묶음 시작 시각부터 (장면 중간에서 시작할 수 있음).
+      // 한 번에 만들 때는 fps 필터가 가장 가까운 프레임을 고르므로, 같은 프레임부터 시작하도록 반 프레임 앞에서 자름
+      const skipFrames = Math.round(Math.max(0, t0 - items[k0].clipStart) * FPS);
+      const trimAt = skipFrames > 0 ? (skipFrames - 0.5) / FPS : 0;
+      sub.forEach((_, i) => fc.push(`[${i}:v]${i === 0 && trimAt > 0 ? `trim=start=${trimAt.toFixed(6)},` : ''}setpts=PTS-STARTPTS,fps=${FPS}[in${i}]`));
+      const acc = transitionChain(fc, sub, tl, layout, t0);
+      fc.push(`${acc}format=yuv420p[vout]`);
+      const fcFile = path.join(workDir, `seg_${key}.txt`);
+      fs.writeFileSync(fcFile, fc.join(';\n'));
+      const tmp = `${out}.tmp.mp4`;
+      await runFfmpeg([
+        ...args,
+        '-filter_complex_script', path.basename(fcFile),
+        '-map', '[vout]',
+        ...x264Args(quality === 'high' ? 'high' : 'standard', true),
+        '-r', String(FPS), '-an', '-frames:v', String(Math.round(len * FPS)),
+        tmp,
+      ], { cwd: workDir, signal, onProgress: (sec) => onProgress?.((t0 + Math.min(len, sec)) / total) });
+      fs.renameSync(tmp, out);
+    }
+    onProgress?.(t1 / total);
+    files.push(out);
+  }
+  // 지금 영상에 안 쓰는 예전 묶음 파일 정리 (편집할 때마다 쌓여서 저장공간을 차지하지 않게).
+  // 다른 작업(내보내기 등)이 막 만든 파일은 건드리지 않도록 10분 넘은 것만
+  const keep = new Set(files.map((f) => path.basename(f)));
+  for (const f of fs.readdirSync(segDir)) {
+    if (keep.has(f)) continue;
+    const fp = path.join(segDir, f);
+    try { if (Date.now() - fs.statSync(fp).mtimeMs > 10 * 60 * 1000) fs.rmSync(fp); } catch { /* 이미 지워졌으면 무시 */ }
+  }
+  // 묶음들을 순서대로 이어 붙이는 목록 (FFmpeg concat 입력: 한 번에 한 파일만 열어요)
+  const list = path.join(workDir, 'segments.txt');
+  fs.writeFileSync(list, files.map((f) => `file '${path.relative(workDir, f).split(path.sep).join('/').replace(/'/g, "'\\''")}'`).join('\n'));
+  return list;
+}
+
 export async function composeFinal(project, tl, clipsInfo, variantId, outFile, { signal, onProgress, quality } = {}) {
   const variant = VARIANTS[variantId] || VARIANTS.full;
   const dir = projectDir(project.id);
@@ -373,25 +477,26 @@ export async function composeFinal(project, tl, clipsInfo, variantId, outFile, {
   const total = layout.total;
   const args = [];
   const fc = [];
-  clips.forEach((c) => args.push('-i', c.file));
-  let nIn = clips.length;
-
-  // 비디오: 전환 체인
-  // 모든 입력의 시간 단위를 통일 (concat 뒤에 xfade가 오면 timebase 불일치로 실패하는 문제 방지)
-  clips.forEach((_, k) => fc.push(`[${k}:v]setpts=PTS-STARTPTS,fps=${FPS}[in${k}]`));
-  let acc = '[in0]';
-  for (let k = 1; k < clips.length; k++) {
-    const prevScene = tl.scenes[k - 1];
-    const T = transitionDuration(prevScene);
-    const out = `[v${k}]`;
-    if (T > 0) {
-      const type = TRANSITIONS[prevScene.transitionOut.type]?.ffmpeg || 'fade';
-      const offset = layout.items[k - 1].end - T / 2;
-      fc.push(`${acc}[in${k}]xfade=transition=${type}:duration=${T.toFixed(3)}:offset=${offset.toFixed(3)},fps=${FPS}${out}`);
-    } else {
-      fc.push(`${acc}[in${k}]concat=n=2:v=1:a=0,fps=${FPS}${out}`);
-    }
-    acc = out;
+  // 장면이 많으면 몇 장면씩 묶어 먼저 이어 붙인 뒤(묶음 영상) 마지막에 묶음끼리 이어 붙임.
+  // FFmpeg가 장면 클립을 한꺼번에 다 열면 아직 안 쓰는 장면의 프레임까지 메모리에 쌓여서
+  // 1분짜리 영상이 수 GB를 써요 → 클라우드 서버에서 메모리 부족으로 강제 종료(FFmpeg 코드 null)되던 문제.
+  const grouped = clips.length > SEGMENT_SIZE;
+  const segShare = grouped ? 0.45 : 0; // 진행률 중 묶음 만들기 비율
+  let nIn, acc;
+  if (grouped) {
+    const list = await renderSegments(project, tl, clipsInfo, workDir, { signal, quality, onProgress: (f) => onProgress?.(f * segShare) });
+    args.push('-f', 'concat', '-safe', '0', '-i', path.basename(list));
+    fc.push(`[0:v]setpts=PTS-STARTPTS,fps=${FPS}[vcat]`);
+    nIn = 1;
+    acc = '[vcat]';
+  } else {
+    const units = clips.map((c, k) => ({ file: c.file, first: k }));
+    units.forEach((u) => args.push(...DEC_ARGS, '-i', u.file));
+    nIn = units.length;
+    // 비디오: 전환 체인 (장면 k의 클립은 영상 전체 시간 clipStart에 시작 — 앞 장면과의 전환 절반만큼 미리 시작)
+    // 모든 입력의 시간 단위를 통일 (concat 뒤에 xfade가 오면 timebase 불일치로 실패하는 문제 방지)
+    units.forEach((_, k) => fc.push(`[${k}:v]setpts=PTS-STARTPTS,fps=${FPS}[in${k}]`));
+    acc = transitionChain(fc, units, tl, layout, 0);
   }
   // 커버 장면 위 그래픽(어둡게·그라데이션·띠·프레임): 미리보기와 같은 SVG를 PNG로 만들어 그 장면 시간에만 겹침
   for (let k = 0; k < tl.scenes.length; k++) {
@@ -496,7 +601,7 @@ export async function composeFinal(project, tl, clipsInfo, variantId, outFile, {
     '-movflags', '+faststart',
     '-metadata', 'comment=깨비의 AI 숏폼 메이커',
     tmp,
-  ], { cwd: workDir, signal, onProgress: (s) => onProgress?.(Math.min(1, s / total)) });
+  ], { cwd: workDir, signal, onProgress: (s) => onProgress?.(segShare + (1 - segShare) * Math.min(1, s / total)) });
   fs.renameSync(tmp, outFile);
   return { file: outFile, duration: total };
 }

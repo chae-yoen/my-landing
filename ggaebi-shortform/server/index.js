@@ -970,6 +970,15 @@ app.post('/api/projects/:id/render', wrap(async (req, res) => {
   // 이미 렌더링 중이면 새로 시작하지 않고 진행 중인 작업을 돌려줌 (버튼을 다시 눌렀거나 앱을 다시 열었을 때)
   const running = jobsForProject(req.params.id).find((j) => j.type === 'render' && j.status === 'running');
   if (running) return res.json(running);
+  // 편집한 타임라인을 같은 요청에 실어 보내면 저장과 렌더링 시작을 한 번에 처리
+  // (휴대폰에서 '저장 → 렌더링 시작' 두 번 요청하다가 그 사이에 다른 앱으로 가면 시작이 안 되던 문제)
+  if (req.body.timeline) {
+    await withProject(req.params.id, (p) => {
+      p.timeline = validateTimeline(req.body.timeline);
+      const used = new Set(p.timeline.scenes.map((s) => s.mediaId));
+      for (const m of p.media) m.used = used.has(m.id);
+    });
+  }
   const job = runJob('render', req.params.id, `렌더링: ${VARIANTS[variant].label}`, async (job, signal) => {
     let p = loadProject(req.params.id);
     const prevStatus = p.status;
@@ -1191,6 +1200,13 @@ app.post('/api/projects/:id/oneclick', wrap(async (req, res) => {
   if (!p0.media.length && !waitUploads) throw new Error('사진 또는 동영상을 1개 이상 올려 주세요.');
   const running = jobsForProject(id).find((j) => j.type === 'oneclick' && j.status === 'running');
   if (running) return res.json(running); // 이미 만드는 중 (다시 눌렀거나 앱을 다시 열었을 때)
+  // 설정을 같은 요청에 실어 보내면 저장과 시작을 한 번에 (두 번 나눠 보내다 다른 앱으로 가면 시작이 안 되던 문제)
+  if (req.body?.settings || req.body?.mode) {
+    await withProject(id, (p) => {
+      if (req.body.mode) p.mode = req.body.mode === 'step' ? 'step' : 'oneclick';
+      if (req.body.settings && typeof req.body.settings === 'object') p.settings = { ...p.settings, ...req.body.settings };
+    });
+  }
   const job = runJob('oneclick', id, '원클릭 자동 제작', async (job, signal) => {
     const check = () => { if (signal.aborted) throw Object.assign(new Error('취소'), { cancelled: true }); };
     // 휴대폰에서 사진이 아직 올라가는 중이면 다 올라올 때까지 기다렸다가 이어서 (그동안 다른 앱을 써도 돼요)
