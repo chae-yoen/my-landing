@@ -1215,7 +1215,7 @@ async ([urls, ms, conc]) => {
         except Exception:
             pass
         try:
-            p.evaluate(WATCH_JS)
+            self._quick_eval(p, "() => " + WATCH_JS)  # 화면이 바쁘면 기다리지 않음(새로 그려질 때 init script 가 다시 넣음)
         except Exception:
             pass
 
@@ -1227,7 +1227,9 @@ async ([urls, ms, conc]) => {
         show=False (뒤에서 미리 열기): 다 불러온 다음에 쓴다(빈 탭이 앞에 보이지 않게).
         끝내 못 열면 빈 탭을 남기지 않고 닫은 뒤 오류를 낸다.
         """
+        t0 = time.time()
         p = self._new_user_tab()
+        t_tab = time.time() - t0
         if not show:
             self._restore_front()  # 새 탭은 빈 화면으로 앞에 튀어나오므로, 보던 탭을 다시 앞으로
         self._light_comment_tab(p)
@@ -1247,16 +1249,22 @@ async ([urls, ms, conc]) => {
                     raise
             self.front(p)
             self.raise_window(p)
+        t_shown = time.time() - t0
         # 네이버가 답하기 시작하면(commit) 바로 돌아온다. 화면이 다 뜨기는 기다리지 않고 입력칸이 보이는 즉시 써 넣는다.
         # 한 번에 20초씩 기다리지 않는다: 몇 초 안에 답이 없으면 그 요청은 멈춘 것으로 보고(연결이 걸려 있는 경우가 많음)
         # 멈추고 바로 다시 요청한다(전엔 20초 + 25초를 기다려서 1분 가까이 걸리기도 했음).
         # 뒤에서 미리 여는 탭(show=False)은 그사이 [승인하고 등록하러 가기]를 누르면 바로 양보한다.
         stop = (lambda: False) if show else self._urgent
+        tries = 0
         for t in ((4000, 5000, 8000, 12000) if show else (6000, 10000)):
+            tries += 1
             try:
                 self._goto_sliced(p, url, "commit", t, stop=stop)
                 if show:
                     self.front(p)
+                    # 느릴 때 어느 단계였는지 로그 파일에서 바로 알 수 있게
+                    log.info("comment tab timing: new tab %.1fs, shown %.1fs, naver answered %.1fs (try %d)",
+                             t_tab, t_shown, time.time() - t0, tries)
                 return p
             except Exception as e:
                 if "closed" in str(e).lower() and p.is_closed():
@@ -1275,7 +1283,13 @@ async ([urls, ms, conc]) => {
         """사용자 탭에서 잠깐만 확인(화면이 무거워 대답이 늦으면 기다리지 않고 None)."""
         try:
             h = p.wait_for_function("async (__kk) => ({v: await (" + js + ")(__kk)})", arg=arg, timeout=ms)
-            return (h.json_value() or {}).get("v")
+            try:
+                return (h.json_value() or {}).get("v")
+            finally:
+                try:
+                    h.dispose()
+                except Exception:
+                    pass
         except Exception as e:
             if "closed" in str(e).lower():
                 raise
@@ -1425,7 +1439,7 @@ async ([urls, ms, conc]) => {
             if bring_to_front(bounds):
                 return
             try:
-                focused = bool(p.evaluate("() => document.hasFocus()"))
+                focused = self._quick_eval(p, "() => document.hasFocus()", ms=800) is not False
             except Exception:
                 focused = True
             if not focused:
@@ -1482,7 +1496,7 @@ async ([urls, ms, conc]) => {
         if filled and not stop():
             try:
                 # 사용자가 찾기 쉽도록 [등록] 버튼을 화면에 보이게 하고 강조만 한다(클릭하지 않음)
-                p.evaluate(_MARK_SUBMIT_JS, [self.sel.get("comment_submit_button", []), int(hold_sec or 0)])
+                self._quick_eval(p, _MARK_SUBMIT_JS, [self.sel.get("comment_submit_button", []), int(hold_sec or 0)])
             except Exception:
                 pass
         elif not filled:
@@ -1491,7 +1505,7 @@ async ([urls, ms, conc]) => {
         return filled
 
     def _box_text(self, box) -> str:
-        return box.evaluate("e => (e.value !== undefined ? e.value : e.innerText) || ''")
+        return box.evaluate("e => (e.value !== undefined ? e.value : e.innerText) || ''", timeout=2000)
 
     def _wait_input(self, p, sel: str, wait_ms: int, stop) -> bool:
         """입력칸이 보일 때까지 기다린다. 페이지는 다 떴는데 한참 안 보이면(댓글 시트가 닫힘 등) 빨리 포기."""
@@ -1509,7 +1523,7 @@ async ([urls, ms, conc]) => {
                 return False
             if el > 5:
                 try:
-                    if p.evaluate("document.readyState") == "complete":
+                    if self._quick_eval(p, "() => document.readyState") == "complete":
                         return False
                 except Exception as e:
                     if "closed" in str(e).lower():
@@ -1549,12 +1563,12 @@ async ([urls, ms, conc]) => {
             try:
                 box.click(timeout=1000)
             except Exception:
-                box.evaluate("e => e.focus()")
+                box.evaluate("e => e.focus()", timeout=2000)
             # 이전에 남아 있던 글자만 지우고 새로 입력 (입력칸 안에서만 전체 선택)
             box.evaluate("""e => { e.focus();
                 if (e.value !== undefined) { e.value = ''; }
                 else { const r = document.createRange(); r.selectNodeContents(e);
-                       const s = window.getSelection(); s.removeAllRanges(); s.addRange(r); } }""")
+                       const s = window.getSelection(); s.removeAllRanges(); s.addRange(r); } }""", timeout=2000)
             p.keyboard.press("Backspace")
             p.keyboard.insert_text(text)
 
@@ -1568,7 +1582,7 @@ async ([urls, ms, conc]) => {
                            if (!document.execCommand('insertText', false, t)) { e.innerText = t; } }
                     e.dispatchEvent(new Event('input', {bubbles: true}));
                     e.dispatchEvent(new KeyboardEvent('keyup', {bubbles: true})); }""",
-                text,
+                text, timeout=2000,
             )
 
         for step in range(3):

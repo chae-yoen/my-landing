@@ -11,6 +11,7 @@ import json
 import logging
 import queue
 import random
+import sys
 import threading
 import time
 import traceback
@@ -60,7 +61,13 @@ def _ev_quick(page, js: str, arg=None, ms: int = 1500):
     기다리지 않고 None(그동안 승인·[다음 블로그로]가 막히지 않게)."""
     try:
         h = page.wait_for_function("async (__kk) => ({v: await (" + js + ")(__kk)})", arg=arg, timeout=ms)
-        return (h.json_value() or {}).get("v")
+        try:
+            return (h.json_value() or {}).get("v")
+        finally:
+            try:
+                h.dispose()
+            except Exception:
+                pass
     except Exception as e:
         if "closed" in str(e).lower():
             raise
@@ -329,6 +336,7 @@ class Engine(QThread):
         self._browser_tid = threading.get_ident()
         self._an_thread = threading.Thread(target=self._analyzer_loop, name="analyzer", daemon=True)
         self._an_thread.start()
+        threading.Thread(target=self._user_wait_watch, name="user-wait-watch", daemon=True).start()
         while not self._quit:
             try:
                 # 다음 이웃 분석 차례가 곧이면 그때까지만 기다린다(전엔 이웃마다 0.25초씩 그냥 쉬었음)
@@ -362,6 +370,41 @@ class Engine(QThread):
             self._pool.shutdown(wait=False, cancel_futures=True)
             if self._prefetch:
                 self._prefetch.stop()
+
+    def _user_wait_watch(self):
+        """댓글 창을 기다리는데 4초가 넘도록 시작을 못 하면, 엔진이 그때 어디에 붙잡혀 있었는지 로그 파일에 남긴다
+        (사용자 PC 에서만 생기는 느림도 로그 한 번으로 원인을 찾을 수 있게). 동작은 바꾸지 않는다."""
+        noted = 0.0
+        while not self._quit:
+            time.sleep(1.0)
+            u = self._urgent_at
+            if not u or u == noted or time.time() - u < 4:
+                continue
+            noted = u
+            try:
+                log.warning("comment tab still waiting %.1fs after approve; engine thread is at:\n%s",
+                            time.time() - u, self._engine_where())
+            except Exception:
+                pass
+
+    def _engine_where(self) -> str:
+        import gc
+
+        out = []
+        try:
+            import greenlet  # Playwright 가 쓰는 것
+
+            for g in gc.get_objects():
+                if isinstance(g, greenlet.greenlet) and g.gr_frame is not None:
+                    st = "".join(traceback.format_stack(g.gr_frame)[-12:])
+                    if "kkaebi" in st and "_analyzer_loop" not in st:
+                        out.append(st)
+        except Exception as e:  # noqa: BLE001
+            out.append(f"(stack unavailable: {e})")
+        fr = sys._current_frames().get(self._browser_tid) if self._browser_tid else None
+        if fr is not None:
+            out.append("".join(traceback.format_stack(fr)[-8:]))
+        return "\n---\n".join(out)[:6000]
 
     def _idle_tick(self):
         """할 일(작업 요청)이 없을 때 매번: 로그인·댓글 창·뒤에서 등록 확인."""
@@ -657,7 +700,7 @@ class Engine(QThread):
             if w["created"] or w["closed"]:
                 return True
             try:
-                r = page.evaluate(self._LISTED_JS, text)
+                r = _ev_quick(page, self._LISTED_JS, text)
                 return bool(r and r.get("listed") and r.get("empty"))
             except Exception:
                 return False
@@ -749,7 +792,7 @@ class Engine(QThread):
             self._drop_preload()
             page = self.browser.preload_page(urls.comment_list_url(v.blog_id, v.target_log_no), front=False, keep=keep)
             self._set_preload(visit_id, page)
-            keep.evaluate(self._REFOCUS_JS)
+            _ev_quick(keep, self._REFOCUS_JS)
         except Exception as e:
             if _is_closed_error(e) and (keep is None or keep.is_closed()):
                 return
@@ -838,7 +881,8 @@ class Engine(QThread):
         try:
             if page is None or page.is_closed():
                 return None
-            return page.evaluate(self._TAB_JS, [text or "", self.browser.sel, self.my_blog_id or ""])
+            # 화면이 바쁘면 1.5초만 기다리고 다음 확인 때(전엔 끝없이 기다려 프로그램 전체가 멈출 수 있었음)
+            return _ev_quick(page, self._TAB_JS, [text or "", self.browser.sel, self.my_blog_id or ""])
         except Exception:
             return None
 
@@ -846,7 +890,7 @@ class Engine(QThread):
         try:
             if page is None or page.is_closed():
                 return None
-            return page.evaluate(self._MINE_JS, [self.browser.sel, self.my_blog_id or ""])
+            return _ev_quick(page, self._MINE_JS, [self.browser.sel, self.my_blog_id or ""])
         except Exception:
             return None
 
@@ -856,7 +900,7 @@ class Engine(QThread):
         if page is None or page.is_closed() or not text:
             return None
         try:
-            r = page.evaluate(self._LISTED_JS, text)
+            r = _ev_quick(page, self._LISTED_JS, text)
             return bool(r and r.get("listed"))
         except Exception as e:
             if _is_closed_error(e):
@@ -1159,26 +1203,30 @@ class Engine(QThread):
             # 댓글 등록이 끝났으니 댓글 창을 닫고(같은 탭을 그 글 화면으로) [공감] 버튼을 보여 준다.
             # 이동은 시작만 하고 기다리지 않는다(네이버가 느려도 여기서 몇 초씩 붙잡혀 승인·다음 블로그가 막히지 않게).
             # 배너·테두리는 글 화면이 뜨면 다음 확인(0.5초 뒤) 때 그린다.
-            ok = _ev_quick(page, "(u) => { location.replace(u); return 1; }", d["post_url"], ms=700)
-            if not ok:
-                try:
-                    s = page.context.new_cdp_session(page)
-                    try:
-                        s.send("Page.navigate", {"url": d["post_url"]})
-                    finally:
-                        s.detach()
-                except Exception as e:
-                    if _is_closed_error(e):
-                        raise
-                    log.info("like guide nav failed: %s", e)
+            # 브라우저 쪽에서 이동을 시작만 하고 1초 안에 돌아온다(화면이 바빠도 여기서 붙잡히지 않음).
+            # (전엔 화면 스크립트로 옮기다 안 되면 '끝날 때까지 기다리는' 방식으로 옮겨서, 등록 직후 화면이 바쁘면
+            #  40초 넘게 프로그램 전체가 멈추고 그동안 [▶ 다음 블로그로]를 눌러도 다음 블로그가 안 열렸다. 실제 네이버로 재현·확인)
+            try:
+                page.goto(d["post_url"], wait_until="commit", timeout=1000)
+            except Exception as e:
+                if _is_closed_error(e) and page.is_closed():
+                    raise
+                if not _is_pw_timeout(e) and "interrupted by another navigation" not in str(e):
+                    log.info("like guide nav failed: %s", str(e).splitlines()[0][:200])
             d["nav_at"] = time.time()
             return
         if d["like"] in ("guide", "on"):
-            if not _ev_quick(page, "() => !!document.body"):
+            # 화면이 바쁘면 각 확인은 0.7초만 기다리고, 그사이 [▶ 다음 블로그로]를 눌렀으면 바로 그만둔다
+            # (다음 블로그 열기가 이 확인들 뒤에서 기다리지 않게)
+            if not _ev_quick(page, "() => !!document.body", ms=700) or d["asked"]:
                 return  # 글 화면이 아직 그려지는 중 → 다음 확인 때
-            if not _ev_quick(page, "() => !!document.getElementById('kkaebi-done')"):
-                _ev_quick(page, self._DONE_JS, self._done_args(d["run_id"]))
-            st = _ev_quick(page, self._LIKE_JS)
+            if not _ev_quick(page, "() => !!document.getElementById('kkaebi-done')", ms=700):
+                if d["asked"]:
+                    return
+                _ev_quick(page, self._DONE_JS, self._done_args(d["run_id"]), ms=700)
+            if d["asked"]:
+                return
+            st = _ev_quick(page, self._LIKE_JS, ms=700)
             if st == "on" and d["like"] != "on":
                 d["like"] = "on"
                 self._log(f"💚 {d.get('nick', '')}님 글에 공감도 눌렀어요.")
@@ -1221,7 +1269,7 @@ class Engine(QThread):
                 return
             if not d["asked"] and t - d["upd"] > 3:
                 d["upd"] = t
-                _ev_quick(page, self._DONE_JS, self._done_args(d["run_id"]))
+                _ev_quick(page, self._DONE_JS, self._done_args(d["run_id"]), ms=700)
             if d.get("like") and not d["asked"]:
                 self._like_step(d)
         except Exception as e:

@@ -371,7 +371,13 @@ def _like_guide_check(eng, page, v):
     eng.sig.log.connect(logs.append)
     d["like_at"] = 0
     d["last"] = 0
+    # 등록 직후 네이버 화면이 몇 초 동안 바빠도(스크립트가 안 돎) 깨비는 여기서 붙잡히지 않아야 한다
+    # (v34 까지는 공감 화면으로 옮기는 동작이 끝날 때까지 기다려서 40초 넘게 멈추고, 그동안 다음 블로그가 안 열렸음)
+    page.evaluate("() => { setTimeout(() => { const e = Date.now() + 4000; while (Date.now() < e) {} }, 30); }")
+    page.wait_for_timeout(150)
+    t = time.time()
     eng._poll_done_tab()
+    assert time.time() - t < 2.5, time.time() - t
     assert d["like"] == "guide"
     # 등록이 끝나면 댓글 창을 닫고 같은 탭이 그 글 화면으로 바뀐다(이동은 기다리지 않고 시작만 함)
     page.wait_for_url(lambda u: f"/{v.blog_id}/{v.target_log_no}" in u, timeout=5000)
