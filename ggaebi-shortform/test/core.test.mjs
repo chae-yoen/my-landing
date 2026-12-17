@@ -442,3 +442,30 @@ test('자막 말투 점검: AI·광고 같은 자막은 찾아내고, 사람 말
     assert.ok(!/곳$/.test(h.text), `후킹이 광고 문구로 끝남: ${h.text}`);
   }
 });
+
+test('영상 길이 바꾸기: 편집 그대로 장면 길이만 맞추고, 너무 짧으면 덜 중요한 장면을 뺌', async () => {
+  const { retimeTimeline } = await import('../server/lib/planner.js');
+  const media = [...Array(8)].map((_, i) => ({ id: `m${i}`, kind: i === 3 ? 'video' : 'image', duration: i === 3 ? 3 : undefined, ai: { hookScore: i / 10 } }));
+  const mk = () => {
+    const scenes = media.map((m, i) => ({ id: `s${i}`, mediaId: m.id, duration: 2.5, trimIn: 0, speed: 1, isHighlight: i === 5, transitionOut: { type: 'cut', duration: 0 } }));
+    let t = 0;
+    const captions = scenes.map((s, i) => { const c = { id: `c${i}`, sceneId: s.id, lines: ['자막'], start: t + 0.1, end: t + s.duration - 0.1 }; t += s.duration; return c; });
+    return { styleId: 'emotional', scenes, captions, texts: [], sfx: [], music: { enabled: false }, total: 20 };
+  };
+  const tl = mk();
+  const r = retimeTimeline({ media }, tl, 12);
+  assert.equal(r.dropped.length, 0);
+  assert.ok(Math.abs(tl.total - 12) < 0.05, `12초가 아님: ${tl.total}`);
+  assert.equal(tl.captions.length, 8);
+  assert.ok(tl.captions.every((c) => c.end <= tl.total + 0.01 && c.start < c.end));
+  const long = mk();
+  retimeTimeline({ media }, long, 40);
+  assert.ok(Math.abs(long.total - 40) < 0.05);
+  assert.ok(long.scenes[3].duration <= 3.01, '동영상은 원본(3초)보다 길게 늘리면 안 됨');
+  const short = mk();
+  const r2 = retimeTimeline({ media }, short, 5);
+  assert.ok(r2.dropped.length > 0);
+  const ids = short.scenes.map((s) => s.id);
+  for (const keep of ['s0', 's5', 's7']) assert.ok(ids.includes(keep), `${keep}(첫·하이라이트·마지막 장면)이 빠짐`);
+  assert.ok(short.captions.every((c) => c.sceneId && ids.includes(c.sceneId)));
+});

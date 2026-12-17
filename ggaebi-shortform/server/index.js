@@ -28,7 +28,7 @@ import {
 import { VIDEO_STYLES, SUBTITLE_STYLES, COLOR_PRESETS, MOODS, PLATFORMS, userStyles, saveUserStyles, allSubtitleStyles } from './lib/styles.js';
 import { TRANSITIONS, MOTIONS, FITS, SAFE_AREAS, CAPTION_IN, CAPTION_OUT, layoutScenes } from '../shared/timeline.js';
 import { fontRegistry } from './lib/fonts.js';
-import { realignToMusic, reflowTimeline, buildTimeline, fitTimelineToNarration } from './lib/planner.js';
+import { realignToMusic, reflowTimeline, buildTimeline, fitTimelineToNarration, retimeTimeline } from './lib/planner.js';
 import { renderStill, blurFillCanvas, VARIANTS, prewarmClips, RENDER_CPUS } from './lib/render.js';
 import { buildCapcutPackage } from './lib/exporter.js';
 import { buildSrt, buildAss } from './lib/subtitles.js';
@@ -350,7 +350,7 @@ app.get('/api/catalog', wrap(async (req, res) => {
   let voices = { configured: false, styles: VOICE_STYLES.map((v) => ({ ...v, available: false })) };
   try { voices = await listAvailableVoices(); } catch (e) { voices.error = e.message; }
   res.json({
-    videoStyles: Object.values(VIDEO_STYLES).map(({ id, label, desc, avgScene }) => ({ id, label, desc, avgScene })),
+    videoStyles: Object.values(VIDEO_STYLES).map(({ id, label, desc, avgScene, minScene }) => ({ id, label, desc, avgScene, minScene })),
     subtitleStyles: allSubtitleStyles(),
     colorPresets: COLOR_PRESETS,
     transitions: TRANSITIONS,
@@ -852,6 +852,21 @@ app.put('/api/projects/:id/timeline', wrap(async (req, res) => {
     for (const m of p.media) m.used = used.has(m.id);
   });
   res.json({ ok: true, updatedAt: p.updatedAt, total: p.timeline.total });
+}));
+
+// 영상 전체 길이 바꾸기: 편집한 내용(자막·음악·효과)은 그대로 두고 장면 길이만 맞춤
+app.post('/api/projects/:id/timeline/retime', wrap(async (req, res) => {
+  let report;
+  const p = await withProject(req.params.id, (p) => {
+    const tl = validateTimeline(req.body?.timeline || p.timeline);
+    report = retimeTimeline(p, tl, Number(req.body?.total));
+    p.timeline = tl;
+    p.settings.duration = Math.round(report.target);
+    const used = new Set(tl.scenes.map((s) => s.mediaId));
+    for (const m of p.media) m.used = used.has(m.id);
+    addLog(p, `영상 길이 변경: ${report.before.toFixed(1)}초 → ${report.after.toFixed(1)}초${report.dropped.length ? ` (장면 ${report.dropped.length}개 뺌)` : ''}`);
+  });
+  res.json({ timeline: p.timeline, report });
 }));
 
 app.post('/api/projects/:id/timeline/reset', wrap(async (req, res) => {

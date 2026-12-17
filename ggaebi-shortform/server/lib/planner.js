@@ -779,3 +779,81 @@ export function fitTimelineToNarration(tl, project = null) {
 function videoSpeed(m, dur, styleId) {
   return m.kind === 'video' && ['cinematic', 'premium', 'calm'].includes(styleId) && (m.duration || 0) >= dur * 2 ? 0.5 : 1;
 }
+
+/**
+ * 영상 전체 길이를 target초로 맞춘다 (편집한 내용은 그대로 두고 장면 길이만 조절).
+ * - 커버·엔딩 길이는 그대로, 나머지 장면을 지금 길이 비율대로 줄이거나 늘림
+ * - 장면이 너무 짧아지면(최소 길이 미만) 덜 중요한 장면부터 뺌 (첫 장면·하이라이트·마지막 장면은 지킴)
+ * - 동영상 장면은 원본보다 길게 늘릴 수 없어서 남는 시간은 사진 장면이 나눠 가짐
+ * - 음악이 있으면 컷 지점을 다시 박자에 맞추고, 내레이션이 있으면 문장이 다 들리도록 다시 확인
+ * 반환: { before, after, target, dropped: [장면 id], narrationMin: 내레이션 때문에 늘어난 경우 그 길이 }
+ */
+export function retimeTimeline(project, tl, target) {
+  const before = +tl.scenes.reduce((a, s) => a + s.duration, 0).toFixed(3);
+  target = Math.max(5, Math.min(180, Number(target) || before));
+  const mediaById = Object.fromEntries((project.media || []).map((m) => [m.id, m]));
+  const st = VIDEO_STYLES[tl.styleId] || VIDEO_STYLES.emotional;
+  const minD = Math.max(0.8, (st.minScene || 1.2) * 0.75);
+  const prevScenes = tl.scenes.map((s) => ({ id: s.id, duration: s.duration }));
+  const fixed = tl.scenes.filter((s) => s.isCover || s.isOutro).reduce((a, s) => a + s.duration, 0);
+  const bodyTarget = Math.max(minD, target - fixed);
+  const body = () => tl.scenes.filter((s) => !s.isCover && !s.isOutro);
+  const maxOf = (s) => {
+    const m = mediaById[s.mediaId];
+    if (m?.kind !== 'video' || !m.duration) return Infinity;
+    return Math.max(minD, (m.duration - (s.trimIn || 0)) / (s.speed || 1));
+  };
+
+  // 1) 장면이 너무 많아서 최소 길이로도 안 들어가면 덜 중요한 장면부터 뺌
+  const dropped = [];
+  const capFirst = new Set(tl.captions.filter((c) => !c.isCover && !c.isOutro).map((c) => captionScenes(c)[0]));
+  while (body().length > 2 && body().length * minD > bodyTarget + 1e-6) {
+    const list = body();
+    const keep = new Set([list[0].id, list[list.length - 1].id]);
+    const score = (s) => (s.isHighlight ? 3 : 0) + (capFirst.has(s.id) ? 1 : 0) + (mediaById[s.mediaId]?.ai?.hookScore ?? 0.5) + s.duration * 0.05;
+    const cand = list.filter((s) => !keep.has(s.id)).sort((a, b) => score(a) - score(b))[0];
+    if (!cand) break;
+    dropped.push(cand.id);
+    tl.scenes = tl.scenes.filter((s) => s.id !== cand.id);
+  }
+
+  // 2) 남은 장면을 비율대로 줄이거나 늘림 (최소 길이·동영상 원본 길이 지키면서 남는 시간은 다른 장면에)
+  const list = body();
+  const durs = list.map((s) => s.duration);
+  const lo = list.map(() => minD);
+  const hi = list.map((s) => maxOf(s));
+  for (let pass = 0; pass < 6; pass++) {
+    const sum = durs.reduce((a, b) => a + b, 0);
+    const diff = bodyTarget - sum;
+    if (Math.abs(diff) < 0.01) break;
+    const free = durs.map((d, i) => (diff > 0 ? d < hi[i] - 1e-6 : d > lo[i] + 1e-6));
+    const w = durs.reduce((a, d, i) => a + (free[i] ? d : 0), 0);
+    if (w <= 0) break;
+    durs.forEach((d, i) => { if (free[i]) durs[i] = Math.max(lo[i], Math.min(hi[i], d + (diff * d) / w)); });
+  }
+  list.forEach((s, i) => { s.duration = +durs[i].toFixed(3); });
+  // 자막이 걸친 장면이 빠졌으면 정리
+  for (const c of tl.captions) if (c.sceneIds) c.sceneIds = c.sceneIds.filter((id) => tl.scenes.some((s) => s.id === id));
+  reflowTimeline(tl, prevScenes);
+
+  // 3) 음악 박자에 컷 다시 맞추기 (전체 길이는 그대로)
+  if (tl.music?.enabled && tl.music.trackId && getTrack(tl.music.trackId)) {
+    try { realignToMusic(project, tl, tl.music.trackId, { resnap: true }); } catch { /* 음악 정보가 없으면 그대로 */ }
+  }
+  if (tl.outro?.enabled) applyOutro(tl);
+  // 박자 맞추느라 동영상 장면이 원본 끝을 넘으면, 길이는 두고 시작 지점을 앞으로 당김
+  for (const s of tl.scenes) {
+    const m = mediaById[s.mediaId];
+    if (s.isCover || m?.kind !== 'video' || !m.duration) continue;
+    const span = s.duration * (s.speed || 1);
+    if ((s.trimIn || 0) + span > m.duration + 0.01) s.trimIn = +Math.max(0, m.duration - span).toFixed(3);
+    if (span > m.duration + 0.01) s.speed = +Math.max(0.5, m.duration / s.duration).toFixed(3);
+  }
+
+  // 4) 내레이션이 다 들리도록 (모자라면 늘어날 수 있음)
+  const mid = +tl.scenes.reduce((a, s) => a + s.duration, 0).toFixed(3);
+  const fit = fitTimelineToNarration(tl, project);
+  const after = +tl.scenes.reduce((a, s) => a + s.duration, 0).toFixed(3);
+  tl.total = after;
+  return { before, after, target: +target.toFixed(1), dropped, narrationMin: fit.changed && after > mid + 0.3 ? after : null, short: after < target - 0.5 };
+}

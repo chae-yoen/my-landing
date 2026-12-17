@@ -20,7 +20,7 @@ export function CapcutButtons({ project, onPackage, latest }) {
   );
 }
 
-export default function RenderPanel({ project, tl, catalog, toast, reload, result }) {
+export default function RenderPanel({ project, tl, catalog, toast, reload, result, openDuration }) {
   const [variant, setVariant] = useState('full');
   const [quality, setQuality] = useState('standard');
   const { job, run, cancel } = useJob();
@@ -77,6 +77,7 @@ export default function RenderPanel({ project, tl, catalog, toast, reload, resul
             <button className={`btn chip ${quality === 'high' ? 'on' : ''}`} onClick={() => setQuality('high')}>고화질 (느림)</button>
           </div>
         )}
+        {openDuration && <p className="small">지금 영상 길이 <b>{tl.total.toFixed(1)}초</b> <button className="btn tiny" onClick={openDuration}>⏱️ 길이 바꾸기</button> <span className="muted">— 너무 길거나 짧으면 바꾸고 다시 렌더링하면 돼요</span></p>}
         <p className="small muted">1080×1920 · 30fps · H.264 + AAC · MP4 · 워터마크 없음. 바뀌지 않은 장면은 이전 결과를 재사용해서 더 빨라요.</p>
         <button className="btn primary big" disabled={job?.status === 'running'} onClick={render}>🎬 MP4 렌더링</button>
         <JobProgress job={job} onCancel={cancel} />

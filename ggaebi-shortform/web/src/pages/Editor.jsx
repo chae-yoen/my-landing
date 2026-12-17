@@ -17,6 +17,7 @@ import Posts from '../components/Posts.jsx';
 import CoverMaker from '../components/CoverMaker.jsx';
 import HookCoverPicker from '../components/HookCoverPicker.jsx';
 import NarrationPanel from '../components/NarrationPanel.jsx';
+import DurationModal from '../components/DurationModal.jsx';
 import { layoutScenes, narrNeedsAudio } from '@shared/timeline.js';
 
 export const TABS = [
@@ -44,6 +45,7 @@ export default function Editor({ id, tab }) {
   const [selection, setSelection] = useState(null); // {type:'scene'|'caption'|'text'|'sfx'|'music'|'narration'|'transition'|'global', id}
   const [time, setTime] = useState(0);
   const [saveState, setSaveState] = useState('saved');
+  const [durOpen, setDurOpen] = useState(false);
   const hist = useRef({ past: [], future: [] });
   const playerRef = useRef(null);
   const { job, run, cancel } = useJob();
@@ -177,7 +179,7 @@ export default function Editor({ id, tab }) {
 
   const needPlan = !tl && !['blog', 'media', 'posts', 'cover'].includes(current);
   const tracks = music?.tracks || [];
-  const editorProps = { project, tl, updateTl, selection, setSelection, catalog, tracks, sfxList, time, seek: (t) => playerRef.current?.seek(t), toast, reload: load, setProject: setProjectAndTl };
+  const editorProps = { project, tl, updateTl, selection, setSelection, catalog, tracks, sfxList, time, seek: (t) => playerRef.current?.seek(t), toast, reload: load, setProject: setProjectAndTl, openDuration: () => setDurOpen(true) };
 
   return (
     <div className="page editor-page">
@@ -187,7 +189,7 @@ export default function Editor({ id, tab }) {
           <div className="row gap-s small muted wrap">
             <Badge kind="neutral">{catalog?.statuses?.[project.status] || project.status}</Badge>
             <span>{project.mode === 'step' ? '🪜 단계별 제작' : '⚡ 원클릭 제작'}</span>
-            {tl && <span>· {tl.total.toFixed(1)}초 · 장면 {tl.scenes.length}개</span>}
+            {tl && <span>· {tl.total.toFixed(1)}초 · 장면 {tl.scenes.length}개 <button className="btn tiny" onClick={() => setDurOpen(true)} title="영상 전체 길이 바꾸기">⏱️ 길이 바꾸기</button></span>}
             <span>· {saveState === 'saving' ? '저장 중…' : saveState === 'error' ? '⚠️ 저장 실패' : '✓ 자동 저장됨'}</span>
             <select className="small" value={project.status} onChange={async (e) => setProject(await api.patch(`/api/projects/${id}`, { status: e.target.value }))}>
               {Object.entries(catalog?.statuses || {}).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
@@ -211,6 +213,7 @@ export default function Editor({ id, tab }) {
       </div>
 
       <JobProgress job={job} onCancel={cancel} />
+      <DurationModal open={durOpen} onClose={() => setDurOpen(false)} project={project} tl={tl} updateTl={updateTl} runPlan={runPlan} toast={toast} />
 
       {current === 'blog' && (
         <>
