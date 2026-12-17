@@ -51,3 +51,11 @@ export function notifyWhenDone(projectId) {
   if (!canAskPush() || !getNotifyPref()) return Promise.resolve(false);
   return watchProjectPush(enablePush().catch(() => null), projectId).catch(() => false);
 }
+
+/** 알림을 이미 허용한 기기면(허용 창 없이) 이 프로젝트 작업이 끝날 때 알림 받도록 등록 */
+export async function watchIfAllowed(projectId) {
+  try {
+    if (!pushSupported() || Notification.permission !== 'granted' || !getNotifyPref()) return false;
+    return await watchProjectPush(enablePush(), projectId);
+  } catch { return false; }
+}

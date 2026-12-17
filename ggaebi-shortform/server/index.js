@@ -41,9 +41,10 @@ import { makeOutroBackground, aiImageAvailable, findImageModel, AI_IMAGE_COST } 
 import { OUTRO_PALETTES } from '../shared/cover.js';
 import { captionForScene } from '../shared/timeline.js';
 import {
-  accessMiddleware, isRemote, roleOf, passwordSet, checkPassword, setPassword, login, logout, listSessions, revokeSession,
+  accessMiddleware, isRemote, roleOf, sessionKey, passwordSet, checkPassword, setPassword, login, logout, listSessions, revokeSession,
   createInvite, listInvites, deleteInvite, acceptInvite, createShare, listShares, getShare, deleteShare, loginPage, sharePage, pageShell, welcomePage,
 } from './lib/access.js';
+import { bgRequestMiddleware, bgResult } from './lib/bgRequests.js';
 import { tunnelStatus, startTunnel, stopTunnel, installCloudflared, resumeTunnel, setTunnelMode, ackUrlChange } from './lib/tunnel.js';
 import { launcherSupport, autoLaunchOn, setAutoLaunch, createShortcuts, shortcutExists } from './lib/launcher.js';
 import { createRequire } from 'node:module';
@@ -67,6 +68,13 @@ const wrap = (fn) => (req, res) => {
 
 // 어디서나 접속: 이 PC가 아닌 곳에서 들어오면 로그인(비밀번호·초대 링크) 필요
 app.use(accessMiddleware);
+// 휴대폰이 다른 앱으로 넘어가 응답을 못 받아도, 서버는 끝까지 처리하고 결과를 보관해 둠 (앱으로 돌아오면 받아 감)
+app.use(bgRequestMiddleware((req) => sessionKey(req)));
+app.get('/api/bg/:id', (req, res) => {
+  const r = bgResult(req.params.id, sessionKey(req));
+  if (!r) return res.status(404).json({ error: '보관된 결과가 없어요', code: 'BG_NOT_FOUND' });
+  res.json(r);
+});
 // API 사용량 기록용: 이 요청(과 여기서 시작된 작업)이 어느 프로젝트·누구 것인지
 app.use((req, res, next) => {
   const m = req.path.match(/^\/api\/projects\/(p_[\w-]+)/);
@@ -1141,7 +1149,27 @@ app.post('/api/push/subscribe', wrap(async (req, res) => {
   res.json(subscribePush(req.body?.subscription, pid, `${proto}://${req.headers.host}`));
 }));
 app.post('/api/push/unsubscribe', (req, res) => { unsubscribePush(String(req.body?.endpoint || '')); res.json({ ok: true }); });
+// 영상 만들기·렌더링 말고도, 오래 걸린(20초 넘게) 작업은 끝나면 알림 (앱을 떠나 있었을 수 있으니)
+const JOB_DONE_MSG = {
+  plan: ['영상 기획이 끝났어요! 스토리보드·자막을 확인해 보세요 ✨', 'storyboard'],
+  media: ['사진·영상 분석이 끝났어요 📸', 'media'],
+  blog: ['블로그 분석이 끝났어요 📝', 'blog'],
+  research: ['정보 찾기가 끝났어요 🔎', 'blog'],
+  narration: ['내레이션 음성이 다 만들어졌어요 🎙️', 'narration'],
+  capcut: ['캡컷 편집용 파일이 준비됐어요 📦', 'export'],
+  i2v: ['AI 움직이는 영상이 만들어졌어요 🎞️', 'edit'],
+};
 onJobEnd((j) => {
+  if (!j.projectId) return;
+  const long = ((j.finishedAt || Date.now()) - j.startedAt) >= 20000;
+  if (JOB_DONE_MSG[j.type] && long && j.status !== 'cancelled') {
+    let t = '깨비 숏폼';
+    try { t = loadProject(j.projectId).title || t; } catch { return; }
+    const [body, tab] = JOB_DONE_MSG[j.type];
+    const msg = j.status === 'done' ? { body, url: `/#/p/${j.projectId}/${tab}` } : { body: `'${j.label}' 작업이 멈췄어요: ${String(j.error || '').slice(0, 80)}`, url: `/#/p/${j.projectId}/${tab}` };
+    notifyProject(j.projectId, { title: `🎬 ${t}`, ...msg, tag: `gg-${j.projectId}-${j.type}` }).catch(() => {});
+    return;
+  }
   if (!['oneclick', 'render'].includes(j.type)) return;
   let title = '깨비 숏폼';
   try { title = loadProject(j.projectId).title || title; } catch { /* 삭제된 프로젝트 */ }

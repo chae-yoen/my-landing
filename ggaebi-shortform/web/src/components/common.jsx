@@ -106,12 +106,23 @@ export function Dropzone({ onFiles, accept, children, multiple = true }) {
 export function useDebounced(fn, ms) {
   const t = useRef(null);
   const f = useRef(fn);
+  const pending = useRef(null);
   f.current = fn;
   useEffect(() => () => clearTimeout(t.current), []);
-  return (...args) => {
+  const call = (...args) => {
     clearTimeout(t.current);
-    t.current = setTimeout(() => f.current(...args), ms);
+    pending.current = args;
+    t.current = setTimeout(() => { pending.current = null; f.current(...args); }, ms);
   };
+  /** 기다리는 중인 호출이 있으면 지금 바로 실행 (예: 다른 앱으로 넘어갈 때 저장) */
+  call.flush = () => {
+    if (!pending.current) return;
+    clearTimeout(t.current);
+    const args = pending.current;
+    pending.current = null;
+    f.current(...args);
+  };
+  return call;
 }
 
 export function ColorInput({ value, onChange }) {

@@ -18,6 +18,7 @@ import CoverMaker from '../components/CoverMaker.jsx';
 import HookCoverPicker from '../components/HookCoverPicker.jsx';
 import NarrationPanel from '../components/NarrationPanel.jsx';
 import DurationModal from '../components/DurationModal.jsx';
+import { watchIfAllowed } from '../push.js';
 import { layoutScenes, narrNeedsAudio } from '@shared/timeline.js';
 
 export const TABS = [
@@ -113,6 +114,41 @@ export default function Editor({ id, tab }) {
     return () => window.removeEventListener('keydown', onKey);
   });
 
+  // 다른 앱으로 넘어가거나 화면이 꺼지기 직전: 저장 안 된 편집을 바로 저장하고, 기다리던 내레이션 다시 만들기도 바로 시작
+  useEffect(() => {
+    const onHide = () => {
+      if (document.visibilityState !== 'hidden') return;
+      save.flush();
+      regen.current.fire?.();
+    };
+    document.addEventListener('visibilitychange', onHide);
+    window.addEventListener('pagehide', onHide);
+    return () => { document.removeEventListener('visibilitychange', onHide); window.removeEventListener('pagehide', onHide); };
+  });
+
+  // 앱을 다시 열었거나 돌아왔을 때: 이 프로젝트에서 서버가 하고 있는 작업(기획·분석·내레이션·내보내기 등)이 있으면 진행 상황을 이어서 보여줌
+  // (렌더링은 렌더링 화면이 직접 이어 받아요)
+  const attachRunning = async () => {
+    if (job?.status === 'running') return;
+    const jobs = await api.get(`/api/projects/${id}/jobs`).catch(() => []);
+    const j = jobs.filter((x) => x.status === 'running' && x.type !== 'render').sort((a, b) => b.startedAt - a.startedAt)[0];
+    if (!j) return;
+    try {
+      await run(Promise.resolve(j));
+      await load();
+      toast(`'${j.label}' 작업이 끝났어요 🎉`);
+    } catch (e) { if (!e.cancelled) toast(e.message, 'err'); }
+  };
+  useEffect(() => {
+    attachRunning();
+    const onVis = () => { if (document.visibilityState === 'visible') attachRunning(); };
+    document.addEventListener('visibilitychange', onVis);
+    return () => document.removeEventListener('visibilitychange', onVis);
+  }, [id, job?.status]); // eslint-disable-line
+
+  // 알림을 이미 허용했으면, 이 프로젝트의 오래 걸리는 작업이 끝날 때도 알림이 오도록 등록 (허용 창은 띄우지 않음)
+  useEffect(() => { watchIfAllowed(id); }, [id]);
+
   const setProjectAndTl = (p) => { setProject(p); if (p.timeline) setTl(p.timeline); };
 
   // 내레이션 문장의 속도·길이를 바꾸면(문장 속도 슬라이더, 타임라인에서 길이 끌기) 잠시 뒤 그 문장 음성만 자동으로 다시 만든다
@@ -123,7 +159,7 @@ export default function Editor({ id, tab }) {
     const todo = (tl.narration.segments || []).filter((s) => s.autoRegen && narrNeedsAudio(tl.narration, s));
     if (!todo.length) return undefined;
     clearTimeout(regen.current.timer);
-    regen.current.timer = setTimeout(async () => {
+    const work = async () => {
       regen.current.busy = true;
       const sent = Object.fromEntries(todo.map((s) => [s.id, { speed: s.speed, targetDuration: s.targetDuration, text: s.text }]));
       try {
@@ -152,8 +188,12 @@ export default function Editor({ id, tab }) {
         toast(`내레이션 다시 만들기 실패: ${e.message}`, 'err');
         updateTl((x) => { for (const s of x.narration?.segments || []) if (sent[s.id]) s.autoRegen = false; }, { history: false });
       } finally { regen.current.busy = false; }
-    }, 1200);
-    return () => clearTimeout(regen.current.timer);
+    };
+    // 다른 앱으로 넘어가면 기다리지 않고 바로 시작 (서버가 음성을 만드는 동안 앱을 떠나 있어도 돼요)
+    const fire = () => { clearTimeout(regen.current.timer); if (regen.current.fire === fire) regen.current.fire = null; work(); };
+    regen.current.fire = fire;
+    regen.current.timer = setTimeout(fire, 1200);
+    return () => { clearTimeout(regen.current.timer); if (regen.current.fire === fire) regen.current.fire = null; };
   }, [tl, ttsReady]); // eslint-disable-line
 
   const runPlan = async (opts = {}) => {

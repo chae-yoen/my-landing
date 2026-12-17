@@ -17,12 +17,82 @@ async function handle(res) {
   return body;
 }
 
+// ---- 다른 앱으로 넘어가도 요청 결과를 잃지 않기 ----
+// 저장·생성 요청마다 ID를 붙여 보내요. 휴대폰이 요청 도중 멈춰서(다른 앱 사용·화면 꺼짐) 연결이 끊기거나 응답이 안 오면,
+// 서버는 그대로 끝까지 처리해 두고, 화면으로 돌아왔을 때 그 ID로 결과를 받아 와요. (요청을 다시 보내지 않아서 두 번 실행되지 않음)
+const newId = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * 서버에 보관된 결과를 받아 옴. 아직 처리 중이면 끝날 때까지 기다림.
+ * 반환: 결과 / null(서버가 이 요청을 받은 적 없음). 화면이 보이는데 서버에 계속 연결이 안 되면 오류.
+ */
+async function fetchResult(id) {
+  for (let fails = 0; ;) {
+    let r;
+    try {
+      r = await fetch(`/api/bg/${id}`);
+    } catch (e) {
+      if (document.visibilityState === 'visible' && ++fails > 5) throw new Error('서버에 연결할 수 없어요. 인터넷 연결을 확인해 주세요.');
+      await sleep(Math.min(10000, 1000 * 2 ** Math.min(3, fails)));
+      continue;
+    }
+    if (r.status === 404) return null;
+    if (!r.ok) return handle(r);
+    const x = await r.json();
+    if (x.status === 'done') return handle(new Response(JSON.stringify(x.body ?? null), { status: x.code || 200, headers: { 'content-type': 'application/json' } }));
+    await sleep(document.visibilityState === 'visible' ? 800 : 4000);
+  }
+}
+
+function send(method, url, data) {
+  const id = newId();
+  const init = { method, headers: { 'x-bg-id': id } };
+  if (data !== undefined) { init.headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(data || {}); }
+  return new Promise((resolve, reject) => {
+    let settled = false, wasHidden = document.visibilityState === 'hidden', fetchFailed = null, checking = false, since = 0;
+    const done = (fn, v) => { if (settled) return; settled = true; document.removeEventListener('visibilitychange', onVis); fn(v); };
+    // 보관된 결과 확인: 서버가 받았으면 그 결과를, 못 받았으면(연결이 끊겨 실패한 경우만) 오류
+    const check = async () => {
+      if (checking || settled) return;
+      checking = true;
+      try {
+        const v = await fetchResult(id);
+        if (v !== null) return done(resolve, v);
+        if (fetchFailed) return done(reject, fetchFailed);
+        // 원래 요청이 아직 가는 중일 수 있음 → 조금 더 기다렸다가 다시 확인 (화면이 보이는 채로 45초 넘게 응답이 없으면 포기)
+        if (document.visibilityState === 'visible') {
+          since = since || Date.now();
+          if (Date.now() - since > 45000) return done(reject, new Error('응답이 오지 않아요. 인터넷 연결을 확인하고 다시 시도해 주세요.'));
+        }
+        setTimeout(() => { checking = false; check(); }, 4000);
+        return;
+      } catch (e) { done(reject, e); }
+      checking = false;
+    };
+    // 다른 앱에 갔다 돌아왔는데 아직 응답이 없으면 보관된 결과를 확인
+    function onVis() {
+      if (document.visibilityState === 'hidden') { wasHidden = true; return; }
+      if (wasHidden) setTimeout(check, 1500);
+    }
+    document.addEventListener('visibilitychange', onVis);
+    fetch(url, init).then(async (res) => {
+      if (res.status === 202) { fetchFailed = new Error('요청 결과를 찾지 못했어요'); return check(); } // 같은 요청이 아직 처리 중
+      return handle(res).then((v) => done(resolve, v), (e) => done(reject, e));
+    }, (e) => {
+      // 연결이 끊김(앱 전환 등): 서버가 받았으면 결과를 받아 오고, 못 받았으면 원래 오류
+      fetchFailed = e instanceof TypeError ? new Error('인터넷 연결이 끊겨 요청이 서버에 닿지 못했어요. 다시 시도해 주세요.') : e;
+      check();
+    });
+  });
+}
+
 export const api = {
   get: (url) => fetch(url).then(handle),
-  post: (url, data) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data || {}) }).then(handle),
-  put: (url, data) => fetch(url, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data || {}) }).then(handle),
-  patch: (url, data) => fetch(url, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data || {}) }).then(handle),
-  del: (url) => fetch(url, { method: 'DELETE' }).then(handle),
+  post: (url, data) => send('POST', url, data),
+  put: (url, data) => send('PUT', url, data),
+  patch: (url, data) => send('PATCH', url, data),
+  del: (url) => send('DELETE', url),
 };
 
 /** 업로드 진행률이 필요한 multipart 전송 */

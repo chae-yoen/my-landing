@@ -42,6 +42,24 @@ export function BlogInput({ project, onProject, compact }) {
 
   const ensure = async () => project || onProject(await api.post('/api/projects', {}), true);
 
+  // 앱을 다시 열었을 때 가게·제품 정보 찾기가 아직 진행 중이면 이어서 보여줌
+  useEffect(() => {
+    if (!project?.id || placeJob?.status === 'running') return undefined;
+    let off = false;
+    api.get(`/api/projects/${project.id}/jobs`).then(async (jobs) => {
+      const j = jobs.filter((x) => x.type === 'research' && x.status === 'running').sort((a, b) => b.startedAt - a.startedAt)[0];
+      if (!j || off) return;
+      setBusy(true);
+      try {
+        await runPlaceJob(Promise.resolve(j));
+        onProject(await api.get(`/api/projects/${project.id}`));
+        clearPlaceJob();
+        toast('정보 찾기가 끝났어요! 아래에서 찾은 내용을 확인해 주세요');
+      } catch (e) { if (!e.cancelled) toast(e.message, 'err'); } finally { setBusy(false); }
+    }).catch(() => {});
+    return () => { off = true; };
+  }, [project?.id]); // eslint-disable-line
+
   const findPlace = async (kind = 'place') => {
     setBusy(true);
     setErr(null);

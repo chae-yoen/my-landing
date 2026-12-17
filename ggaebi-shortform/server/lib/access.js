@@ -83,6 +83,12 @@ function cookies(req) {
 function sessionToken(req) {
   return cookies(req)[COOKIE] || null;
 }
+/** 요청을 보낸 로그인 세션을 구분하는 값 (토큰 자체가 아니라 해시) — 이 PC에서 연 경우 'local' */
+export function sessionKey(req) {
+  if (!isRemote(req)) return 'local';
+  const t = sessionToken(req);
+  return t ? sha(t) : null;
+}
 /** 지금 요청의 권한: owner(이 PC 또는 비밀번호 로그인) / guest(초대 링크) / null(로그인 필요) */
 export function roleOf(req) {
   if (!isRemote(req)) return 'owner';
