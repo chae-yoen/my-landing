@@ -78,6 +78,9 @@ export default function SettingsPage() {
             <tr><td>앱 서버</td><td>{h?.error ? <span className="badge danger">연결 안 됨</span> : <span className="badge ok">연결됨</span>}</td></tr>
             <tr><td>Claude API 키</td><td>{h?.configured ? <span className="badge ok">설정됨</span> : <span className="badge danger">없음</span>}</td></tr>
             <tr><td>모델</td><td>{h?.model || '-'}</td></tr>
+            <tr><td>네이버 검색 API (장소 확인)</td><td>{h?.providers?.naverSearch ? <span className="badge ok">연결됨</span> : <span className="badge">키 없음 (선택)</span>}</td></tr>
+            <tr><td>카카오 로컬 API (장소 확인)</td><td>{h?.providers?.kakaoLocal ? <span className="badge ok">연결됨</span> : <span className="badge">키 없음 (선택)</span>}</td></tr>
+            <tr><td>네이버 검색광고 API (검색량)</td><td>{h?.providers?.naverAd ? <span className="badge ok">연결됨</span> : <span className="badge">키 없음 (선택)</span>}</td></tr>
             <tr><td>매장 정보 웹 검색</td><td>{h?.webSearch ? <span className="badge ok">사용</span> : <span className="badge warn">사용 안 함 → 매장 정보 직접 입력</span>}</td></tr>
           </tbody>
         </table>
@@ -110,6 +113,15 @@ export default function SettingsPage() {
           토큰 수 × 모델 가격(100만 토큰당 입력 ${PRICES['claude-opus-5-5'].input}·출력 ${PRICES['claude-opus-5-5'].output}달러, claude-opus-5-5 기준) + 웹 검색 1,000회당 ${WEB_SEARCH_PER_1000}달러로 계산한 추정치예요.
           정확한 청구 금액은 console.anthropic.com 에서 확인해 주세요. 같은 사진은 다시 분석하지 않아서 비용이 중복으로 나가지 않아요
         </p>
+      </Card>
+
+      <Card title="🔌 추가 API 키 발급 방법 (모두 선택 · 무료)">
+        <ol style={{ paddingLeft: 18, margin: 0, lineHeight: 1.8 }} className="small">
+          <li><b>네이버 검색 API</b>: developers.naver.com → Application → 애플리케이션 등록 → 사용 API에 <b>검색</b> 선택 → Client ID, Client Secret 을 .env 의 NAVER_CLIENT_ID, NAVER_CLIENT_SECRET 에 넣기</li>
+          <li><b>카카오 로컬 API</b>: developers.kakao.com → 내 애플리케이션 → 애플리케이션 추가 → <b>REST API 키</b>를 KAKAO_REST_API_KEY 에 넣기 (카카오맵 사용 설정이 필요할 수 있어요)</li>
+          <li><b>네이버 검색광고 API</b>: searchad.naver.com 가입(광고비 없이 가능) → 도구 → <b>API 사용 관리</b> → 엑세스라이선스, 비밀키, CUSTOMER_ID 를 NAVER_AD_API_KEY, NAVER_AD_SECRET, NAVER_AD_CUSTOMER_ID 에 넣기</li>
+        </ol>
+        <p className="small">키를 넣은 뒤에는 서버를 껐다 켜 주세요 (stop.bat → 바탕화면 아이콘). 키는 서버 .env 에만 있고 브라우저로 전달되지 않아요</p>
       </Card>
 
       <Card title="🛠️ 작업 기본값">

@@ -10,6 +10,7 @@ import { AppError, callClaude, checkConnection, isConfigured, MODEL } from './cl
 import * as P from './prompts.js';
 import { fetchNaverPost } from './naver.js';
 import { getStatus, openLogin, publishDraft } from './naverPublisher.js';
+import { findPlaces, keywordVolumes, providerStatus } from './providers.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '..');
@@ -54,6 +55,7 @@ app.get('/api/health', (_req, res) => {
     model: MODEL,
     webSearch: isConfigured() && (process.env.WEB_SEARCH || 'on') !== 'off',
     storage: 'browser',
+    providers: providerStatus(),
   });
 });
 
@@ -78,14 +80,41 @@ app.post(
     need(name && address, '가게명과 주소를 입력해 주세요');
     if ((process.env.WEB_SEARCH || 'on') === 'off')
       throw new AppError('웹 검색이 꺼져 있어요 (WEB_SEARCH=off). 매장 정보를 직접 입력해 주세요', { status: 503, code: 'search_off', retryable: false });
-    const { data, searchResults, usage } = await callClaude(P.researchTask({ name, address }));
+    // 네이버·카카오 장소 API 키가 있으면 먼저 공식 데이터 조회 → Claude 조사에 근거로 제공
+    const st = providerStatus();
+    const official = st.naverSearch || st.kakaoLocal ? await findPlaces(name, address) : null;
+    const { data, searchResults, usage } = await callClaude(P.researchTask({ name, address, places: official?.places || [] }));
     // 검색 도구가 실제로 반환한 URL만 출처 목록에 남김 (모델이 만든 URL 검증)
     const seen = new Set(searchResults.map((r) => r.url));
     const sources = (data.sources || []).map((s) => ({ ...s, verifiedBySearch: seen.has(s.url) }));
     return {
-      research: { ...data, sources, searchResults: searchResults.slice(0, 30), checkedAt: new Date().toISOString() },
+      research: { ...data, sources, searchResults: searchResults.slice(0, 30), officialPlaces: official, checkedAt: new Date().toISOString() },
       usage: usageOf(usage),
     };
+  }),
+);
+
+// 1-1. 네이버·카카오 장소 API만으로 조회 (Claude 없이도 동작)
+app.post(
+  '/api/places',
+  route(async ({ name, address }) => {
+    need(name, '매장명을 입력해 주세요');
+    const st = providerStatus();
+    if (!st.naverSearch && !st.kakaoLocal) throw new AppError('네이버 검색 API나 카카오 로컬 API 키가 설정되지 않았어요 (환경 설정 참고)', { status: 503, code: 'no_provider', retryable: false });
+    return await findPlaces(name, address || '');
+  }),
+);
+
+// 1-2. 키워드 월간 검색량 (네이버 검색광고 API)
+app.post(
+  '/api/keywords/volume',
+  route(async ({ keywords }) => {
+    need(Array.isArray(keywords) && keywords.length, '검색량을 볼 키워드가 없어요');
+    try {
+      return await keywordVolumes(keywords);
+    } catch (e) {
+      throw new AppError(e.message, { status: e.status === 401 || e.status === 403 ? 401 : 502, code: 'keyword_volume', retryable: e.status !== 401 && e.status !== 403 });
+    }
   }),
 );
 

@@ -175,7 +175,7 @@ function sectionsDump(sections) {
 // ────────────────────────────────────────────────────────────
 // 1. 매장 정보 조사 (웹 검색)
 // ────────────────────────────────────────────────────────────
-export function researchTask({ name, address }) {
+export function researchTask({ name, address, places = [] }) {
   const field = '{"value": "...", "source": "출처 이름 또는 URL"}';
   const system = `당신은 매장 정보를 검증하는 꼼꼼한 리서처입니다. 오늘 날짜는 ${today()} 입니다.
 웹 검색으로 매장의 사실 정보를 조사하세요.
@@ -186,9 +186,12 @@ export function researchTask({ name, address }) {
 - 확인하지 못한 항목은 value를 정확히 "확인 필요"로, source는 ""로
 - 출처끼리 정보가 다르면 더 공식적인 쪽을 쓰고 notes에 차이를 적기
 - 추측 금지. 정보가 오래돼 보이면 notes에 적기`;
+  const official = places.length
+    ? `\n# 네이버·카카오 공식 장소 API 결과 (신뢰도 높음, 입력 주소와 일치하는 지점을 우선 사용하고 source에 API 이름을 적기)\n${places.slice(0, 6).map((p) => `- [${p.provider}] ${p.name} / ${p.roadAddress || p.address} / 전화 ${p.phone || '없음'} / ${p.category} / 주소 일치도 ${Math.round(p.match * 100)}%`).join('\n')}\n`
+    : '';
   const user = `가게명: ${name}
 입력 주소: ${address}
-
+${official}
 조사가 끝나면 마지막에 아래 형식의 JSON 하나만 \`\`\`json 코드블록으로 출력하세요.
 각 필드는 ${field} 형식입니다.
 {

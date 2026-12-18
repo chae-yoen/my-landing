@@ -3,6 +3,7 @@ import { Busy, Card, CopyButton, ErrorBox, downloadText, useApp, useTask } from 
 import PhonePreview from '../components/PhonePreview.jsx';
 import NaverPublish from '../components/NaverPublish.jsx';
 import QAPanel from '../components/QAPanel.jsx';
+import { PlacesCard, VolumeCard } from '../components/DataPanels.jsx';
 import * as P from '../components/Panels.jsx';
 import { getPost, savePost, deletePost, kvSet } from '../lib/db.js';
 import { STATUS_LABEL, STEPS, styleFor } from '../lib/defaults.js';
@@ -280,6 +281,7 @@ export default function Editor({ postId, tab = 'input' }) {
 
             {tab === 'research' && (
               <>
+                <PlacesCard post={post} setPost={setPost} />
                 <P.ResearchPanel post={post} setPost={setPost} />
                 {post.research && <P.SourcesPanel post={post} />}
               </>
@@ -295,6 +297,7 @@ export default function Editor({ postId, tab = 'input' }) {
                 {show(5) && <P.ClosingPanel post={post} setPost={setPost} style={style} />}
                 {show(5) && <P.RecommendPanel post={post} setPost={setPost} style={style} />}
                 {show(5) && <P.HashtagPanel post={post} setPost={setPost} style={style} />}
+                {show(2) && <VolumeCard post={post} setPost={setPost} />}
                 {show(4) && <P.KeywordPanel post={post} setPost={setPost} style={style} />}
                 {show(4) && <P.CountPanel post={post} style={style} />}
                 <VersionsCard post={post} setPost={setPost} toast={toast} />

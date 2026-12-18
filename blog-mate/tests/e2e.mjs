@@ -124,7 +124,9 @@ await step('매장 정보 직접 입력 → 승인하면 사진 분석 탭으로
 // ── 이후는 AI 응답 스텁 (테스트 전용)
 const json = (body) => ({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, usage: { model: 'claude-opus-5-5', input: 1000, output: 500, webSearches: 0 }, ...body }) });
 let photoCalls = 0;
-await page.route('**/api/health', (r) => r.fulfill(json({ configured: true, model: 'test-stub', webSearch: true })));
+await page.route('**/api/health', (r) => r.fulfill(json({ configured: true, model: 'test-stub', webSearch: true, providers: { naverSearch: true, kakaoLocal: true, naverAd: true } })));
+await page.route('**/api/places', (r) => r.fulfill(json({ places: [{ provider: '네이버 지역 검색', name: '깨비식당 강남점', category: '한식>고기', phone: '02-999-0000', address: '', roadAddress: '서울 강남구 테헤란로 1', link: '', match: 1 }], errors: [], checkedAt: new Date().toISOString() })));
+await page.route('**/api/keywords/volume', (r) => r.fulfill(json({ volumes: { '강남역맛집': { pc: 2400, mobile: 18100, total: 20500, approx: false } }, checkedAt: new Date().toISOString() })));
 await page.route('**/api/photos/analyze', async (r) => {
   photoCalls++;
   const body = JSON.parse(r.request().postData());
@@ -315,6 +317,19 @@ await step('대시보드: API 비용 추정 표시', async () => {
   await page.goto(`${BASE}/#/dashboard`);
   await page.getByText('전체 API 비용(추정)').waitFor();
   await page.waitForFunction(() => !document.querySelectorAll('.stat')[3]?.innerText.includes('$0.000'), null, { timeout: 5000 });
+});
+
+await step('추가 API: 네이버·카카오 장소 확인 → 정보 채우기, 월간 검색량', async () => {
+  await page.goto(`${BASE}/#/dashboard`);
+  await page.getByRole('button', { name: /매장 정보 조사/ }).click();
+  await page.getByTestId('places-run').click();
+  await page.getByTestId('places-table').waitFor();
+  await page.getByRole('button', { name: '이 정보로 채우기' }).click();
+  assert.equal(await page.locator('tr', { hasText: '전화번호' }).locator('input').inputValue(), '02-999-0000');
+  await page.getByTestId('tab-edit').click();
+  await page.getByTestId('volume-run').click();
+  await page.getByTestId('volume-table').waitFor();
+  assert.match(await page.getByTestId('volume-table').innerText(), /강남역 맛집\s+필수 키워드\s+2,400\s+18,100\s+20,500/);
 });
 
 await step('스타일 관리: 분석 반영 안내·디자인 프리셋·원고 등록·수정 비교', async () => {
