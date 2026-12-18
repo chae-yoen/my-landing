@@ -183,3 +183,19 @@ export function downloadText(filename, text) {
     a.remove();
   }, 1000);
 }
+
+/** 🔄 미리보기에 반영: (필요하면 onSync 로 값을 정리하고) 미리보기를 그 부분으로 스크롤해서 반짝 표시 */
+export function PreviewSyncButton({ sec, onSync, label = '미리보기에 반영' }) {
+  return (
+    <button
+      className="btn sm soft"
+      onClick={() => {
+        onSync?.();
+        setTimeout(() => window.dispatchEvent(new CustomEvent('preview-focus', { detail: sec })), 60);
+      }}
+      data-testid={`sync-${sec}`}
+    >
+      🔄 {label}
+    </button>
+  );
+}

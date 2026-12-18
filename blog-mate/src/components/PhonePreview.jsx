@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { buildDocument, buildHashtagLine } from '../lib/compose.js';
 import { DEFAULT_DESIGN } from '../lib/defaults.js';
 
@@ -17,6 +17,21 @@ const Blank = () => <div className="p-line">{'\u00a0'}</div>;
  * 디자인 프리셋(정렬·글자 크기·색·구분선·스티커·사진 배치)을 그대로 반영
  */
 export default function PhonePreview({ post, style, mode = 'mobile', align: alignOverride }) {
+  const rootRef = useRef(null);
+  // 편집 카드의 '미리보기에 반영' 버튼 → 해당 부분으로 스크롤하고 반짝 표시
+  useEffect(() => {
+    const on = (e) => {
+      const root = rootRef.current;
+      const el = root?.querySelector(`[data-sec="${e.detail}"]`);
+      if (!el) return;
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      el.classList.remove('p-flash');
+      void el.offsetWidth;
+      el.classList.add('p-flash');
+    };
+    window.addEventListener('preview-focus', on);
+    return () => window.removeEventListener('preview-focus', on);
+  }, []);
   const design = { ...DEFAULT_DESIGN, ...(style.design || {}) };
   const align = alignOverride || design.align || 'center';
   const photoById = new Map((post.photos || []).map((p) => [p.id, p]));
@@ -56,7 +71,7 @@ export default function PhonePreview({ post, style, mode = 'mobile', align: alig
         );
       case 'heading':
         return (
-          <div key={i} className={confirmIds.has(b.sectionId) ? 'confirm-flag' : ''}>
+          <div key={i} className={confirmIds.has(b.sectionId) ? 'confirm-flag' : ''} data-sec={b.sectionId}>
             <Lines text={b.text} align={align} bold={design.headingBold !== false} style={{ ...text, fontSize: design.headingSize || design.fontSize }} />
             <Blank />
           </div>
@@ -64,7 +79,7 @@ export default function PhonePreview({ post, style, mode = 'mobile', align: alig
       case 'text': {
         const paras = b.text.split(/\n\s*\n/);
         return (
-          <div key={i} className={b.sectionId && confirmIds.has(b.sectionId) ? 'confirm-flag' : ''} style={{ marginBottom: 8 }}>
+          <div key={i} className={b.sectionId && confirmIds.has(b.sectionId) ? 'confirm-flag' : ''} style={{ marginBottom: 8 }} data-sec={b.sectionId === 'closing' ? 'closing' : `${b.sectionId}-text`}>
             {paras.map((p, j) => (
               <React.Fragment key={j}>
                 <Lines text={p} align={align} style={text} />
@@ -76,7 +91,7 @@ export default function PhonePreview({ post, style, mode = 'mobile', align: alig
       }
       case 'info':
         return (
-          <div key={i} style={{ margin: '12px 0' }}>
+          <div key={i} style={{ margin: '12px 0' }} data-sec="info">
             {b.lines.map((l, j) => (
               <div key={j} className="p-line" style={{ ...text, textAlign: align, fontWeight: l.bold ? 700 : undefined }}>
                 {l.text || '\u00a0'}
@@ -86,7 +101,7 @@ export default function PhonePreview({ post, style, mode = 'mobile', align: alig
         );
       case 'recommend':
         return (
-          <div key={i} style={{ margin: '12px 0' }}>
+          <div key={i} style={{ margin: '12px 0' }} data-sec="recommend">
             <Lines text={b.title} align={align} bold style={text} />
             <Blank />
             <Lines text={b.items.map((x) => `✅ ${x}`).join('\n')} align={align} style={text} />
@@ -101,16 +116,16 @@ export default function PhonePreview({ post, style, mode = 'mobile', align: alig
     }
   });
 
-  const title = <div className="p-title">{post.title || <span style={{ color: '#bbb' }}>제목이 여기에 표시돼요</span>}</div>;
+  const title = <div className="p-title" data-sec="title">{post.title || <span style={{ color: '#bbb' }}>제목이 여기에 표시돼요</span>}</div>;
   const tags = !style.hashtagsInBody && post.hashtags?.include !== false && post.hashtags?.items?.length > 0 && (
-    <div className="p-tags" title="네이버 태그 칸">
+    <div className="p-tags" title="네이버 태그 칸" data-sec="tags">
       {buildHashtagLine(post)}
     </div>
   );
 
   if (mode === 'pc') {
     return (
-      <div className="pc-frame" data-testid="pc-preview">
+      <div className="pc-frame" data-testid="pc-preview" ref={rootRef}>
         <div className="pc-inner">
           {title}
           {body}
@@ -120,7 +135,7 @@ export default function PhonePreview({ post, style, mode = 'mobile', align: alig
     );
   }
   return (
-    <div className="phone" data-testid="phone-preview">
+    <div className="phone" data-testid="phone-preview" ref={rootRef}>
       <div className="status-bar" />
       <div className="blog-head">blog · 깨비</div>
       <div className="scroll">

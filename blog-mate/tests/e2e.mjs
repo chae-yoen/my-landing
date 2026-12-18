@@ -241,6 +241,13 @@ await step('편집하면 미리보기에 실시간 반영 (제목·본문·소�
   assert.ok((await preview()).includes('바뀐 소제목'));
   await page.locator('#info input.grow').first().fill('새로 쓴 장소 특징');
   assert.ok((await preview()).includes('새로 쓴 장소 특징'));
+  // 🔄 미리보기에 반영 버튼 → 해당 부분 반짝 표시, 새로고침 버튼
+  await page.getByTestId('sync-info').first().click();
+  await page.locator('[data-testid="phone-preview"] [data-sec="info"].p-flash').waitFor({ timeout: 3000 });
+  await page.getByTestId('sync-title').click();
+  await page.locator('[data-testid="phone-preview"] [data-sec="title"].p-flash').waitFor({ timeout: 3000 });
+  await page.getByTestId('preview-refresh').click();
+  assert.ok((await preview()).includes('새로 쓴 장소 특징'));
 });
 
 await step('부분 재생성: 한 소제목만 바뀌고 나머지 유지', async () => {

@@ -27,6 +27,7 @@ export default function Editor({ postId, tab = 'input' }) {
   const [savedAt, setSavedAt] = useState(null);
   const [view, setView] = useState('edit');
   const [previewMode, setPreviewMode] = useState('mobile');
+  const [previewKey, setPreviewKey] = useState(0);
   const [uploadError, setUploadError] = useState(null);
   const loaded = useRef(false);
   const gen = useTask();
@@ -43,6 +44,18 @@ export default function Editor({ postId, tab = 'input' }) {
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [postId]);
+
+  // 좁은 화면(폰)에서는 '미리보기에 반영'을 누르면 미리보기 화면으로 전환
+  useEffect(() => {
+    const on = () => {
+      if (window.innerWidth <= 1180) {
+        setView('preview');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    };
+    window.addEventListener('preview-focus', on);
+    return () => window.removeEventListener('preview-focus', on);
+  }, []);
 
   // 자동 저장 (입력 후 0.6초)
   useEffect(() => {
@@ -153,8 +166,21 @@ export default function Editor({ postId, tab = 'input' }) {
             {m === 'mobile' ? '📱 모바일' : '🖥️ PC'}
           </button>
         ))}
+        <button
+          className="btn sm"
+          title="지금 편집한 내용으로 미리보기를 다시 그려요"
+          onClick={() => {
+            // 주차·예약 요약 문장을 조사 표 값으로 맞추고 미리보기를 새로 그림
+            setPost((p) => ({ ...p, info: p.info ? { ...p.info, parkingLines: (p.info.parkingLines || []).filter((l) => !/확인 필요/.test(l)), reservationLines: (p.info.reservationLines || []).filter((l) => !/확인 필요/.test(l)) } : p.info }));
+            setPreviewKey((k) => k + 1);
+            toast('미리보기를 지금 내용으로 새로 그렸어요');
+          }}
+          data-testid="preview-refresh"
+        >
+          🔄 새로고침
+        </button>
       </div>
-      <PhonePreview post={post} style={style} mode={previewMode} />
+      <PhonePreview key={previewKey} post={post} style={style} mode={previewMode} />
     </div>
   );
 

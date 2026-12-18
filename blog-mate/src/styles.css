@@ -166,7 +166,7 @@ details.optional > summary { cursor: pointer; padding: 6px 0; color: var(--green
 .phone .blog-head { padding: 6px 16px 8px; border-bottom: 1px solid #eee; font-size: 12px; color: #03c75a; font-weight: 700; flex-shrink: 0; }
 .phone .scroll { overflow-y: auto; flex: 1; padding: 18px 16px 40px; font-size: 15px; line-height: 1.8; color: #333; }
 .phone .p-title { font-size: 19px; font-weight: 700; line-height: 1.45; margin-bottom: 18px; padding-bottom: 14px; border-bottom: 1px solid #eee; word-break: keep-all; }
-.phone .p-line { white-space: pre; min-height: 1.8em; text-align: center; }
+.phone .p-line, .pc-frame .p-line { white-space: pre-wrap; word-break: keep-all; overflow-wrap: anywhere; min-height: 1.8em; text-align: center; }
 .phone .p-heading { font-weight: 700; font-size: 16.5px; text-align: center; margin: 4px 0; }
 .phone .p-img { width: 100%; border-radius: 4px; display: block; margin: 0 0 6px; }
 .phone .p-imgs { margin: 14px 0; }
@@ -227,3 +227,6 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 13.5px; }
   .scrim { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.25); z-index: 35; }
   .diff { grid-template-columns: 1fr; }
 }
+
+@keyframes pflash { 0% { background: #ffd9e4; } 100% { background: transparent; } }
+.p-flash { animation: pflash 1.6s ease-out; border-radius: 6px; }

@@ -61,9 +61,15 @@ export function buildInfoLines(post) {
   const known = (...fs) => fs.filter((f) => has(f)).map(clean);
   const parkingFallback = [show(r.parking), known(r.parkingLocation, r.parkingSupport).join(' · ')].filter(Boolean);
   const reservationFallback = [show(r.reservation), known(r.reservationMethod).join(' · ')].filter(Boolean);
-  for (const l of (info.parkingLines?.length ? info.parkingLines : parkingFallback).slice(0, 2)) lines.push(L(l.replace(CHECK_NOTE, '')));
+  // AI 요약 문장 중 '확인 필요'만 적힌 줄은, 조사 표에 값이 생겼으면 버리고 조사 표 값을 씀
+  const pickLines = (aiLines, fallback, field) => {
+    const ai = (aiLines || []).filter(Boolean);
+    const usable = has(field) ? ai.filter((l) => !/확인 필요/.test(l)) : ai;
+    return usable.length ? usable : fallback;
+  };
+  for (const l of pickLines(info.parkingLines, parkingFallback, r.parking).slice(0, 2)) lines.push(L(l.replace(CHECK_NOTE, '')));
   lines.push(L('🗓️ 예약 정보:'));
-  for (const l of (info.reservationLines?.length ? info.reservationLines : reservationFallback).slice(0, 2)) lines.push(L(l.replace(CHECK_NOTE, '')));
+  for (const l of pickLines(info.reservationLines, reservationFallback, r.reservation).slice(0, 2)) lines.push(L(l.replace(CHECK_NOTE, '')));
   lines.push(L(''), L(''));
   lines.push(L(`${info.placeEmoji || '🥩'} 장소 특징:`, true), L(''));
   for (const f of (info.features || []).filter((f) => f && f.text).slice(0, 5)) {

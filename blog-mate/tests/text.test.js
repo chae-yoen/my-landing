@@ -309,3 +309,11 @@ test('기본 정보: 주차·예약 요약이 없으면 조사 표 값 그대로
   const b = buildInfoBlock(post);
   assert.ok(b.includes('🚗 주차:\n건물 지하 주차\n2시간 무료\n🗓️ 예약 정보:\n예약 가능\n캐치테이블'), b);
 });
+
+test('기본 정보: AI 요약이 "확인 필요"여도 조사 표에 값이 있으면 조사 표 값', async () => {
+  const { buildInfoBlock } = await import('../src/lib/compose.js');
+  const post = { ...samplePost(), info: { ...samplePost().info, parkingLines: ['확인 필요'], reservationLines: ['예약 방법 확인 필요', '메뉴판 기준 예약 시 해체 안내'] } };
+  post.research = { ...post.research, parking: { value: '주차 가능' }, reservation: { value: '예약 가능' } };
+  const b = buildInfoBlock(post);
+  assert.ok(b.includes('🚗 주차:\n주차 가능\n🗓️ 예약 정보:\n메뉴판 기준 예약 시 해체 안내'), b);
+});

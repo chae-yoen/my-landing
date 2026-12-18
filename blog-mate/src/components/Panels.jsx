@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { AutoTextarea, Busy, Card, CopyButton, ErrorBox, TagInput, useApp, useTask } from './common.jsx';
+import { AutoTextarea, Busy, Card, CopyButton, ErrorBox, PreviewSyncButton, TagInput, useApp, useTask } from './common.jsx';
 import PhotoUploader from './PhotoUploader.jsx';
 import { PHOTO_CATEGORIES, POST_TYPES, uid } from '../lib/defaults.js';
 import {
@@ -224,6 +224,7 @@ export function ResearchPanel({ post, setPost }) {
               ✍️ 직접 입력할게요
             </button>
           )}
+          {r && <PreviewSyncButton sec="info" onSync={() => setPost((p) => ({ ...p, info: p.info ? { ...p.info, parkingLines: [], reservationLines: [] } : p.info }))} />}
         </>
       }
     >
@@ -417,6 +418,7 @@ export function TitlePanel({ post, setPost, style }) {
       id="title"
       actions={
         <>
+          <PreviewSyncButton sec="title" />
           <RegenBtn onClick={run} disabled={!!t.busy} label={post.titles.length ? '제목 다시 생성' : '제목 생성'} />
           <CopyButton text={post.title} label="제목 복사" />
         </>
@@ -460,7 +462,7 @@ export function InfoPanel({ post, setPost }) {
   const feats = [...(info.features || [])];
   while (feats.length < 5) feats.push({ emoji: '✨', text: '' });
   return (
-    <Card title="📋 매장 기본 정보 · 장소 특징" id="info" actions={<CopyButton text={() => buildInfoBlock(post)} label="기본 정보 복사" />}>
+    <Card title="📋 매장 기본 정보 · 장소 특징" id="info" actions={<><PreviewSyncButton sec="info" /><CopyButton text={() => buildInfoBlock(post)} label="기본 정보 복사" /></>}>
       <div className="grid2">
         <div className="col">
           <label className="field">
@@ -692,6 +694,7 @@ export function BodyPanel({ post, setPost, style }) {
               ＋ 문단 추가
             </button>
             <CopyButton text={() => `${s.emoji} ${s.heading}\n\n${sectionText(s)}`} label="소제목 복사" />
+            <PreviewSyncButton sec={s.kind === 'intro' && style.introHeading === false ? `${s.id}-text` : s.id} />
             <span className="small">{countChars(sectionText(s)).withoutSpaces}자</span>
           </div>
         </div>
@@ -757,6 +760,7 @@ export function ClosingPanel({ post, setPost, style }) {
       actions={
         <>
           {c && <IncludeToggle checked={c.include !== false} onChange={(v) => setPost((p) => ({ ...p, closing: { ...p.closing, include: v } }))} />}
+          {c && <PreviewSyncButton sec="closing" />}
           <RegenBtn onClick={run} disabled={!!t.busy || !post.sections.length} label={c ? '다시 생성' : '총평 생성'} />
           <CopyButton text={c?.text} />
         </>
@@ -789,6 +793,7 @@ export function RecommendPanel({ post, setPost, style }) {
       actions={
         <>
           {r && <IncludeToggle checked={r.include !== false} onChange={(v) => setPost((p) => ({ ...p, recommend: { ...p.recommend, include: v } }))} />}
+          {r && <PreviewSyncButton sec="recommend" />}
           <RegenBtn onClick={run} disabled={!!t.busy} label={r ? '다시 생성' : '생성'} />
           <CopyButton text={() => buildRecommendBlock(post)} />
         </>
@@ -825,6 +830,7 @@ export function HashtagPanel({ post, setPost, style }) {
         <>
           {h && <IncludeToggle checked={h.include !== false} onChange={(v) => setPost((p) => ({ ...p, hashtags: { ...p.hashtags, include: v } }))} />}
           <RegenBtn onClick={run} disabled={!!t.busy} label={h ? '다시 생성' : '생성'} />
+          {h && <PreviewSyncButton sec="tags" />}
           <CopyButton text={line} label="태그 복사" />
         </>
       }
