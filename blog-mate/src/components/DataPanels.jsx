@@ -46,7 +46,7 @@ export function PlacesCard({ post, setPost }) {
     >
       <Busy label={t.busy} />
       <ErrorBox error={t.error} onRetry={t.retry} onClose={t.clearError} />
-      {!on && <p className="small">네이버 검색 API(무료)나 카카오 로컬 API(무료) 키를 .env 에 넣으면, 매장명·도로명주소·전화번호·업종을 공식 데이터로 바로 확인할 수 있어요. 웹 검색 조사도 이 결과를 근거로 써요</p>}
+      {!on && <p className="small">네이버 검색 API(NAVER API HUB)나 카카오 로컬 API 키를 .env 에 넣으면, 매장명·도로명주소·전화번호·업종을 공식 데이터로 바로 확인할 수 있어요. 웹 검색 조사도 이 결과를 근거로 써요</p>}
       {data?.errors?.length > 0 && <div className="alert warn">{data.errors.join(' / ')}</div>}
       {data && !data.places?.length && !data.errors?.length && <p className="small">검색 결과가 없어요. 매장명을 확인해 주세요</p>}
       {data?.places?.length > 0 && (

@@ -1,5 +1,5 @@
 // 추가 데이터 API (키가 있을 때만 사용)
-// - 네이버 검색 API(지역): 매장명·주소·전화·카테고리 확인        https://developers.naver.com
+// - 네이버 검색 API(지역): 매장명·주소·전화·카테고리 확인        네이버 클라우드 플랫폼 NAVER API HUB
 // - 카카오 로컬 API(키워드 장소 검색): 매장명·주소·전화·카테고리   https://developers.kakao.com
 // - 네이버 검색광고 API(키워드 도구): 키워드별 월간 검색량          https://searchad.naver.com
 import crypto from 'node:crypto';
@@ -51,10 +51,30 @@ export function addressScore(candidate, address) {
   return tokens.filter((t) => c.includes(norm(t))).length / tokens.length;
 }
 
-/** 네이버 지역 검색 */
+/**
+ * 네이버 지역 검색
+ * - 2026년부터 네이버 클라우드 플랫폼 'NAVER API HUB'로 이전 (새 키는 여기서 발급)
+ *   https://naverapihub.apigw.ntruss.com/search/v1/local  헤더: X-NCP-APIGW-API-KEY-ID / X-NCP-APIGW-API-KEY
+ * - 예전 개발자센터 키(openapi.naver.com)는 2027년 6월 말까지 쓸 수 있어서, API HUB 인증이 실패하면 예전 방식으로 한 번 더 시도
+ */
 export async function naverLocal(query) {
-  const url = `https://openapi.naver.com/v1/search/local.json?query=${encodeURIComponent(query)}&display=5&sort=random`;
-  const data = await getJson('네이버 검색 API', url, { 'X-Naver-Client-Id': env('NAVER_CLIENT_ID'), 'X-Naver-Client-Secret': env('NAVER_CLIENT_SECRET') });
+  const q = `query=${encodeURIComponent(query)}&display=5&sort=random`;
+  const id = env('NAVER_CLIENT_ID');
+  const secret = env('NAVER_CLIENT_SECRET');
+  let data;
+  try {
+    data = await getJson('NAVER API HUB', `https://naverapihub.apigw.ntruss.com/search/v1/local?${q}`, {
+      'X-NCP-APIGW-API-KEY-ID': id,
+      'X-NCP-APIGW-API-KEY': secret,
+    });
+  } catch (hubErr) {
+    if (![401, 403, 404].includes(hubErr.status)) throw hubErr;
+    try {
+      data = await getJson('네이버 개발자센터 검색 API', `https://openapi.naver.com/v1/search/local.json?${q}`, { 'X-Naver-Client-Id': id, 'X-Naver-Client-Secret': secret });
+    } catch {
+      throw hubErr; // 두 방식 모두 실패하면 API HUB 오류를 보여줌
+    }
+  }
   return (data.items || []).map((it) => ({
     provider: '네이버 지역 검색',
     name: strip(it.title),

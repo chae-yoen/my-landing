@@ -28,7 +28,7 @@
 | 이름 | 필수 | 하는 일 | 발급 |
 |---|---|---|---|
 | `ANTHROPIC_API_KEY` | ✅ | 사진 분석(이미지+텍스트), 매장 웹 검색 조사, 원고·총평·태그 생성 | console.anthropic.com |
-| `NAVER_CLIENT_ID` / `NAVER_CLIENT_SECRET` | 선택·무료 | 네이버 지역 검색으로 매장명·주소·전화·업종 공식 확인 | developers.naver.com → 애플리케이션 등록 → '검색' API |
+| `NAVER_CLIENT_ID` / `NAVER_CLIENT_SECRET` | 선택 | 네이버 지역 검색으로 매장명·주소·전화·업종 공식 확인 | 네이버 클라우드 플랫폼 콘솔 → NAVER API HUB 이용 신청 → Application 등록 (예전 개발자센터 키도 2027년 6월까지 동작) |
 | `KAKAO_REST_API_KEY` | 선택·무료 | 카카오 로컬로 매장 정보 교차 확인 | developers.kakao.com → 내 애플리케이션 → REST API 키 |
 | `NAVER_AD_API_KEY` / `NAVER_AD_SECRET` / `NAVER_AD_CUSTOMER_ID` | 선택·무료 | 키워드·해시태그 **실제 월간 검색량** | searchad.naver.com → 도구 → API 사용 관리 |
 | `CLAUDE_MODEL` | | 기본 `claude-opus-5-5` | |

@@ -78,7 +78,7 @@ export default function SettingsPage() {
             <tr><td>앱 서버</td><td>{h?.error ? <span className="badge danger">연결 안 됨</span> : <span className="badge ok">연결됨</span>}</td></tr>
             <tr><td>Claude API 키</td><td>{h?.configured ? <span className="badge ok">설정됨</span> : <span className="badge danger">없음</span>}</td></tr>
             <tr><td>모델</td><td>{h?.model || '-'}</td></tr>
-            <tr><td>네이버 검색 API (장소 확인)</td><td>{h?.providers?.naverSearch ? <span className="badge ok">연결됨</span> : <span className="badge">키 없음 (선택)</span>}</td></tr>
+            <tr><td>네이버 검색 API · API HUB (장소 확인)</td><td>{h?.providers?.naverSearch ? <span className="badge ok">연결됨</span> : <span className="badge">키 없음 (선택)</span>}</td></tr>
             <tr><td>카카오 로컬 API (장소 확인)</td><td>{h?.providers?.kakaoLocal ? <span className="badge ok">연결됨</span> : <span className="badge">키 없음 (선택)</span>}</td></tr>
             <tr><td>네이버 검색광고 API (검색량)</td><td>{h?.providers?.naverAd ? <span className="badge ok">연결됨</span> : <span className="badge">키 없음 (선택)</span>}</td></tr>
             <tr><td>매장 정보 웹 검색</td><td>{h?.webSearch ? <span className="badge ok">사용</span> : <span className="badge warn">사용 안 함 → 매장 정보 직접 입력</span>}</td></tr>
@@ -115,9 +115,9 @@ export default function SettingsPage() {
         </p>
       </Card>
 
-      <Card title="🔌 추가 API 키 발급 방법 (모두 선택 · 무료)">
+      <Card title="🔌 추가 API 키 발급 방법 (모두 선택)">
         <ol style={{ paddingLeft: 18, margin: 0, lineHeight: 1.8 }} className="small">
-          <li><b>네이버 검색 API</b>: developers.naver.com → Application → 애플리케이션 등록 → 사용 API에 <b>검색</b> 선택 → Client ID, Client Secret 을 .env 의 NAVER_CLIENT_ID, NAVER_CLIENT_SECRET 에 넣기</li>
+          <li><b>네이버 검색 API</b> (2026년부터 네이버 클라우드 플랫폼으로 이전): ncloud.com 가입·로그인 → 콘솔에서 <b>NAVER API HUB</b> 이용 신청 → Application 등록(검색 API 선택) → 인증 정보의 Client ID, Client Secret 을 .env 의 NAVER_CLIENT_ID, NAVER_CLIENT_SECRET 에 넣기 (예전 개발자센터 키도 2027년 6월까지는 그대로 돼요)</li>
           <li><b>카카오 로컬 API</b>: developers.kakao.com → 내 애플리케이션 → 애플리케이션 추가 → <b>REST API 키</b>를 KAKAO_REST_API_KEY 에 넣기 (카카오맵 사용 설정이 필요할 수 있어요)</li>
           <li><b>네이버 검색광고 API</b>: searchad.naver.com 가입(광고비 없이 가능) → 도구 → <b>API 사용 관리</b> → 엑세스라이선스, 비밀키, CUSTOMER_ID 를 NAVER_AD_API_KEY, NAVER_AD_SECRET, NAVER_AD_CUSTOMER_ID 에 넣기</li>
         </ol>

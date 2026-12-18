@@ -36,7 +36,7 @@ test('네이버·카카오 장소 검색: 태그 제거, 입력 주소와 가까
   process.env.KAKAO_REST_API_KEY = 'kakao';
   calls.length = 0;
   mockFetch([
-    ['openapi.naver.com/v1/search/local.json', { items: [
+    ['naverapihub.apigw.ntruss.com/search/v1/local', { items: [
       { title: '<b>피양옥</b> 부산점', category: '한식>냉면', telephone: '', address: '부산 해운대구 우동 1', roadAddress: '부산 해운대구 해운대로 1', link: '' },
       { title: '<b>피양옥</b>', category: '한식>냉면', telephone: '02-545-9311', address: '서울 강남구 신사동 1', roadAddress: '서울 강남구 압구정로36길 7', link: 'https://example.com' },
     ] }],
@@ -49,17 +49,27 @@ test('네이버·카카오 장소 검색: 태그 제거, 입력 주소와 가까
   assert.equal(r.places[0].match, 1);
   assert.equal(r.places.at(-1).name, '피양옥 부산점');
   assert.ok(!r.places.some((p) => p.name.includes('<b>')));
-  const naver = calls.find((c) => c.url.includes('openapi.naver.com'));
-  assert.equal(naver.headers['X-Naver-Client-Id'], 'id');
+  const naver = calls.find((c) => c.url.includes('naverapihub'));
+  assert.equal(naver.headers['X-NCP-APIGW-API-KEY-ID'], 'id');
+  assert.equal(naver.headers['X-NCP-APIGW-API-KEY'], 'secret');
   assert.ok(naver.url.includes(encodeURIComponent('서울 강남구 피양옥')));
   assert.equal(calls.find((c) => c.url.includes('kakao')).headers.Authorization, 'KakaoAK kakao');
 });
 
+test('API HUB 인증 실패 → 예전 개발자센터 키로 재시도', async () => {
+  calls.length = 0;
+  mockFetch([['naverapihub', { __status: 401 }], ['openapi.naver.com', { items: [{ title: '피양옥', category: '', telephone: '', address: '', roadAddress: '서울 강남구 압구정로36길 7', link: '' }] }], ['dapi.kakao.com', { documents: [] }]]);
+  const r = await findPlaces('피양옥', '서울 강남구');
+  globalThis.fetch = realFetch;
+  assert.equal(r.places[0].name, '피양옥');
+  assert.equal(calls.find((c) => c.url.includes('openapi.naver.com')).headers['X-Naver-Client-Id'], 'id');
+});
+
 test('장소 API 오류는 숨기지 않고 알려줌', async () => {
-  mockFetch([['openapi.naver.com', { __status: 401 }], ['dapi.kakao.com', { documents: [] }]]);
+  mockFetch([['naverapihub', { __status: 401 }], ['openapi.naver.com', { __status: 401 }], ['dapi.kakao.com', { documents: [] }]]);
   const r = await findPlaces('피양옥', '서울');
   globalThis.fetch = realFetch;
-  assert.match(r.errors[0], /네이버 검색 API: API 키가 올바르지 않거나/);
+  assert.match(r.errors[0], /NAVER API HUB: API 키가 올바르지 않거나/);
 });
 
 test('검색광고 서명 (HMAC-SHA256, base64)', () => {
