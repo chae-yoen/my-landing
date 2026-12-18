@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { AutoTextarea, Busy, Card, ErrorBox, useApp, useTask } from '../components/common.jsx';
 import { api } from '../lib/api.js';
 import { listPosts } from '../lib/db.js';
-import { DEFAULT_STYLE, REFERENCE_URL, uid } from '../lib/defaults.js';
+import { DEFAULT_DESIGN, DEFAULT_STYLE, POST_TYPES, REFERENCE_URL, uid } from '../lib/defaults.js';
 import { analyzeReferenceLocally } from '../lib/text.js';
 import { dataUrlToPayload, processImage } from '../lib/image.js';
 
@@ -126,13 +126,20 @@ export default function StylePage() {
   const st = style.localStats;
   return (
     <div>
-      <h1>🎨 나의 블로그 스타일</h1>
-      <p className="sub">여기 저장된 규칙이 모든 원고 생성에 적용돼요. 참고 글이 많을수록 공통 문체를 더 정확히 찾아요</p>
+      <h1>🎨 블로그 스타일 관리</h1>
+      <p className="sub">여기 저장된 규칙과 디자인 프리셋이 모든 원고 생성·미리보기·네이버 입력에 적용돼요</p>
 
-      <div className="alert warn">
-        📌 기본 참고 글({REFERENCE_URL})은 개발 환경에서 네이버 접속이 차단돼 <b>아직 분석되지 않았어요</b>. 현재 기본 규칙은 깨비가 요청서에 직접 적어준 규칙이에요.
-        깨비 PC에서 아래 '불러오기'를 누르거나 원고 전문·스크린샷을 등록한 뒤 'AI로 스타일 분석'을 눌러 주세요
+      <div className="alert info">
+        📌 깨비 맛집 글 9개(최우선: {REFERENCE_URL})를 실제로 열어서 분석한 결과가 기본 스타일에 들어가 있어요 (2026-12-18).
+        구성 순서, 가운데 정렬, 구분선·스티커 위치, 사진 2장 묶기, 굵은 소제목, 한 줄 평균 12자, 마무리 인사, 태그 30개 패턴까지 반영했어요.
+        글을 더 등록하면 그 글들의 공통점도 함께 반영돼요
+        <label className="row small" style={{ marginTop: 6 }}>
+          <input type="checkbox" checked={style.builtinAnalysis !== false} onChange={(e) => update({ builtinAnalysis: e.target.checked })} /> 기본 분석 결과(구성·문체 예시)를 원고 생성에 사용
+        </label>
       </div>
+
+      <DesignCard style={style} update={update} />
+      <TypeRulesCard style={style} update={update} />
 
       <Card title="1. 참고 원고 등록" badge={<span className="badge">{style.referencePosts.length}개</span>}>
         <Busy label={fetchT.busy} />
@@ -350,5 +357,82 @@ export default function StylePage() {
         )}
       </Card>
     </div>
+  );
+}
+
+function DesignCard({ style, update }) {
+  const d = { ...DEFAULT_DESIGN, ...(style.design || {}) };
+  const setD = (patch) => update({ design: { ...d, ...patch } });
+  const sel = (label, key, options) => (
+    <label className="field">
+      <span>{label}</span>
+      <select className="input" value={String(d[key])} onChange={(e) => setD({ [key]: e.target.value === 'true' ? true : e.target.value === 'false' ? false : isNaN(Number(e.target.value)) ? e.target.value : Number(e.target.value) })}>
+        {options.map(([v, t]) => (
+          <option key={String(v)} value={String(v)}>{t}</option>
+        ))}
+      </select>
+    </label>
+  );
+  return (
+    <Card title="🖌️ 디자인 프리셋" hint="실제 글 분석값이 기본이에요 · 미리보기와 네이버 입력에 적용" actions={<button className="btn sm" onClick={() => update({ design: DEFAULT_DESIGN })}>분석값으로 되돌리기</button>}>
+      <div className="grid3">
+        {sel('글자 정렬', 'align', [['center', '가운데 (실제 글)'], ['left', '왼쪽'], ['justify', '양쪽']])}
+        {sel('본문 글자 크기', 'fontSize', [[13, '13'], [15, '15 (기본·실제 글)'], [16, '16'], [19, '19']])}
+        {sel('소제목 글자 크기', 'headingSize', [[15, '15 (실제 글)'], [16, '16'], [19, '19'], [24, '24']])}
+        {sel('소제목 굵게', 'headingBold', [[true, '굵게 (실제 글)'], [false, '보통']])}
+        {sel('줄 간격', 'lineHeight', [[1.6, '1.6'], [1.8, '1.8 (기본)'], [2, '2.0']])}
+        {sel('문단 사이 빈 줄', 'paragraphGap', [[1, '1줄 (실제 글)'], [2, '2줄']])}
+        {sel('구분선', 'divider', [[true, '큰 단락마다 (실제 글)'], [false, '안 씀']])}
+        {sel('스티커 자리', 'sticker', [[true, '구분선 다음 (실제 글)'], [false, '안 씀']])}
+        {sel('사진 배치', 'photoLayout', [['pairs', '2장씩 나란히 (실제 글에 자주)'], ['single', '1장씩']])}
+        {sel('사진 크기', 'photoSize', [['default', '문서 너비 (실제 글)'], ['small', '작게']])}
+        {sel('지도', 'mapAfterInfo', [[true, '기본 정보 다음 단락 맨 앞 (실제 글)'], [false, '안 넣음']])}
+        {sel('협찬 문구 위치', 'sponsorPosition', [['top', '맨 위'], ['bottom', '추천 대상 아래']])}
+      </div>
+      <div className="grid3" style={{ marginTop: 10 }}>
+        <label className="field">
+          <span>글자 색</span>
+          <input className="input" type="color" value={d.textColor} onChange={(e) => setD({ textColor: e.target.value })} />
+        </label>
+        <label className="field">
+          <span>도입부 소제목</span>
+          <select className="input" value={String(style.introHeading !== false)} onChange={(e) => update({ introHeading: e.target.value === 'true' })}>
+            <option value="false">없음 (실제 글)</option>
+            <option value="true">첫 소제목 아래에 인사말 (요청서 방식)</option>
+          </select>
+        </label>
+        <label className="field">
+          <span>해시태그 위치</span>
+          <select className="input" value={String(!!style.hashtagsInBody)} onChange={(e) => update({ hashtagsInBody: e.target.value === 'true' })}>
+            <option value="false">네이버 태그 칸 (실제 글)</option>
+            <option value="true">본문 맨 끝</option>
+          </select>
+        </label>
+      </div>
+      <label className="field" style={{ marginTop: 10 }}>
+        <span>마무리 인사 ({'{sponsored}'} 자리에 체험단·협찬일 때 “{style.outroSponsoredMark}”가 들어가요)</span>
+        <AutoTextarea value={style.outro ?? ''} onChange={(v) => update({ outro: v })} />
+      </label>
+      <p className="small">글꼴은 네이버 기본 서체를 그대로 써요 (실제 글도 서체 지정 없음). 스티커와 지도는 네이버에서 직접 넣어야 해서 미리보기에는 자리만 보여요</p>
+    </Card>
+  );
+}
+
+function TypeRulesCard({ style, update }) {
+  const [type, setType] = useState('카페');
+  const rules = style.byType?.[type]?.extraRules || [];
+  return (
+    <Card title="🗂️ 포스팅 유형별 추가 규칙" hint="맛집은 기본 규칙 그대로, 다른 유형은 여기 규칙이 더해져요">
+      <div className="row" style={{ marginBottom: 8 }}>
+        {POST_TYPES.filter((t) => t !== '맛집').map((t) => (
+          <span key={t} className={`chip ${type === t ? 'on' : ''}`} onClick={() => setType(t)}>{t}</span>
+        ))}
+      </div>
+      <AutoTextarea
+        value={rules.join('\n')}
+        onChange={(v) => update({ byType: { ...(style.byType || {}), [type]: { ...(style.byType?.[type] || {}), extraRules: v.split('\n').map((x) => x.trim()).filter(Boolean) } } })}
+        placeholder="한 줄에 규칙 하나"
+      />
+    </Card>
   );
 }

@@ -32,6 +32,17 @@ const route = (fn) => async (req, res) => {
   }
 };
 
+// 토큰 사용량 → 화면에서 비용 추정에 사용
+const usageOf = (u) =>
+  u
+    ? {
+        model: MODEL,
+        input: (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0),
+        output: u.output_tokens || 0,
+        webSearches: u.server_tool_use?.web_search_requests || 0,
+      }
+    : null;
+
 const need = (cond, msg) => {
   if (!cond) throw new AppError(msg, { status: 400, code: 'invalid_input', retryable: false });
 };
@@ -67,12 +78,13 @@ app.post(
     need(name && address, '가게명과 주소를 입력해 주세요');
     if ((process.env.WEB_SEARCH || 'on') === 'off')
       throw new AppError('웹 검색이 꺼져 있어요 (WEB_SEARCH=off). 매장 정보를 직접 입력해 주세요', { status: 503, code: 'search_off', retryable: false });
-    const { data, searchResults } = await callClaude(P.researchTask({ name, address }));
+    const { data, searchResults, usage } = await callClaude(P.researchTask({ name, address }));
     // 검색 도구가 실제로 반환한 URL만 출처 목록에 남김 (모델이 만든 URL 검증)
     const seen = new Set(searchResults.map((r) => r.url));
     const sources = (data.sources || []).map((s) => ({ ...s, verifiedBySearch: seen.has(s.url) }));
     return {
       research: { ...data, sources, searchResults: searchResults.slice(0, 30), checkedAt: new Date().toISOString() },
+      usage: usageOf(usage),
     };
   }),
 );
@@ -80,19 +92,19 @@ app.post(
 // 2. 사진 분석
 app.post(
   '/api/photos/analyze',
-  route(async ({ photos, startNumber = 1, storeName }) => {
+  route(async ({ photos, startNumber = 1, storeName, memos }) => {
     need(Array.isArray(photos) && photos.length, '분석할 사진이 없어요');
     need(photos.length <= 10, '사진은 한 번에 10장까지 분석할 수 있어요');
-    const { data } = await callClaude(P.photosTask({ photos, startNumber, storeName }));
-    return { photos: data.photos };
+    const { data, usage } = await callClaude(P.photosTask({ photos, startNumber, storeName, memos }));
+    return { photos: data.photos, usage: usageOf(usage) };
   }),
 );
 
 const ctxTask = (builder) =>
   route(async (body) => {
     need(body.post, '포스팅 데이터가 없어요');
-    const { data } = await callClaude(builder(body));
-    return { result: data };
+    const { data, usage } = await callClaude(builder(body));
+    return { result: data, usage: usageOf(usage) };
   });
 
 app.post('/api/titles', ctxTask(P.titlesTask));
@@ -110,16 +122,16 @@ app.post(
   '/api/style/analyze',
   route(async ({ posts, screenshots }) => {
     need((posts && posts.length) || (screenshots && screenshots.length), '분석할 원고나 스크린샷을 등록해 주세요');
-    const { data } = await callClaude(P.styleAnalyzeTask({ posts: posts || [], screenshots: screenshots || [] }));
-    return { result: data };
+    const { data, usage } = await callClaude(P.styleAnalyzeTask({ posts: posts || [], screenshots: screenshots || [] }));
+    return { result: data, usage: usageOf(usage) };
   }),
 );
 app.post(
   '/api/style/learn-edits',
   route(async ({ pairs }) => {
     need(Array.isArray(pairs) && pairs.length, '비교할 수정 내역이 없어요');
-    const { data } = await callClaude(P.editLearnTask({ pairs: pairs.slice(0, 40) }));
-    return { result: data };
+    const { data, usage } = await callClaude(P.editLearnTask({ pairs: pairs.slice(0, 40) }));
+    return { result: data, usage: usageOf(usage) };
   }),
 );
 app.post(
@@ -137,11 +149,11 @@ app.post(
 // 네이버 블로그로 보내기 (이 PC에서 브라우저를 띄워 글쓰기 화면에 넣음, 발행은 사용자가 직접)
 app.post(
   '/api/naver/publish',
-  route(async ({ blogId, title, blocks, withPhotos }) => {
+  route(async ({ blogId, title, blocks, withPhotos, saveAsDraft }) => {
     need(blogId && /^[\w-]+$/.test(blogId), '네이버 블로그 아이디를 확인해 주세요');
     need(Array.isArray(blocks) && blocks.length, '올릴 내용이 없어요');
     try {
-      return await publishDraft({ root, blogId, title, blocks, withPhotos: withPhotos !== false });
+      return await publishDraft({ root, blogId, title, blocks, withPhotos: withPhotos !== false, saveAsDraft: saveAsDraft !== false });
     } catch (e) {
       throw new AppError(e.message, { status: 502, code: `naver_${e.step || 'error'}`, detail: e.screenshot ? `화면 캡처: ${e.screenshot}` : undefined });
     }

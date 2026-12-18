@@ -75,54 +75,21 @@ test('사진 번호 범위', () => {
 const samplePost = () => ({
   input: { name: '깨비식당', address: '서울 강남구', titleKeywords: ['강남역 맛집'], bodyKeywords: [{ kw: '강남역 맛집', count: '' }, { kw: '한우', count: 2 }], sponsored: 'none' },
   title: '강남역 맛집 깨비식당 한우 데이트',
-  photos: [{ id: 'a' }, { id: 'b' }, { id: 'c' }],
+  photos: [{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' }],
   research: {
     exactName: { value: '깨비식당 강남점' }, roadAddress: { value: '서울 강남구 테헤란로 1' }, building: { value: '깨비빌딩' }, floor: { value: '2층' },
     phone: { value: '확인 필요' }, hours: { value: '11:00~22:00' }, breakTime: { value: '15:00~17:00' }, lastOrder: { value: '확인 필요' }, closedDays: { value: '' },
   },
   info: { placeEmoji: '🥩', features: [{ emoji: '✨', text: '특징1' }, { emoji: '🍽️', text: '특징2' }, { emoji: '🏠', text: '특징3' }, { emoji: '🥂', text: '특징4' }, { emoji: '💡', text: '특징5' }], parkingLines: ['건물 지하 주차'], reservationLines: ['네이버 예약'] },
   sections: [
-    { id: 's1', emoji: '🏠', heading: '찾아가기 편했던 위치', photoIds: ['a', 'b'], paragraphs: [{ id: 'p1', text: '안녕하세요~!\n오늘은 강남역 맛집\n깨비식당이에요' }] },
-    { id: 's2', emoji: '🥩', heading: '한우 구성', photoIds: ['c'], paragraphs: [{ id: 'p2', text: '한우가 가득\n담겨 나왔어요\n\n한우 색감이 좋았어요' }] },
+    { id: 's0', kind: 'intro', emoji: '', heading: '도입부', photoIds: ['a'], paragraphs: [{ id: 'p0', text: '안녕하세요~!' }, { id: 'p0b', text: '오늘은 강남역 맛집\n깨비식당이에요' }] },
+    { id: 's1', kind: 'section', major: true, emoji: '📍', heading: '찾아가기 편했던 위치', photoIds: ['b'], paragraphs: [{ id: 'p1', text: '역에서 가까웠어요' }] },
+    { id: 's2', kind: 'section', major: true, emoji: '🥩', heading: '한우 구성', photoIds: ['c', 'd'], paragraphs: [{ id: 'p2', text: '한우가 가득\n담겨 나왔어요\n\n한우 색감이 좋았어요' }] },
+    { id: 's3', kind: 'section', major: false, emoji: '🍲', heading: '된장찌개', photoIds: [], paragraphs: [{ id: 'p3', text: '찌개도 나왔어요' }] },
   ],
-  closing: { text: '강남역 맛집 찾는다면\n괜찮을 듯해요', include: true, heading: '📝 마무리 총평' },
+  closing: { text: '강남역 맛집 찾는다면\n괜찮을 듯해요', include: true, heading: '' },
   recommend: { items: ['데이트 장소를 찾는 분', '✅ 한우 좋아하는 분'], include: true },
   hashtags: { items: ['#강남역맛집', '깨비식당'], include: true },
-});
-
-test('기본 정보 양식: 순서와 확인 필요 표시, 특징 사이 빈 줄 없음', () => {
-  const block = buildInfoBlock(samplePost());
-  const lines = block.split('\n');
-  assert.equal(lines[0], '📋 기본 정보');
-  assert.ok(block.includes('🏢 장소명: 깨비식당 강남점'));
-  assert.ok(block.includes('📍 위치\n서울 강남구 테헤란로 1\n깨비빌딩 2층'));
-  assert.ok(block.includes('📞 연락처: 확인 필요'));
-  assert.ok(block.includes('라스트오더 확인 필요'));
-  assert.ok(block.includes('정기휴무 확인 필요'));
-  assert.ok(block.includes('🥩 장소 특징:\n✨ 특징1\n🍽️ 특징2\n🏠 특징3\n🥂 특징4\n💡 특징5'));
-});
-
-test('전체 원고 조립: 번호 없는 소제목, 마크다운 없음, 사진 안내는 옵션', () => {
-  const post = samplePost();
-  const plain = buildFullText(post);
-  assert.ok(!plain.includes('[사진'));
-  assert.ok(!/\*\*|^#{1,6}\s/m.test(plain));
-  assert.ok(plain.includes('🏠 찾아가기 편했던 위치\n\n안녕하세요~!'));
-  assert.ok(plain.indexOf('📋 기본 정보') > plain.indexOf('찾아가기 편했던 위치'), '첫 소제목 뒤에 기본 정보');
-  assert.ok(plain.includes('🙋 이런 분들에게 추천합니다\n✅ 데이트 장소를 찾는 분\n✅ 한우 좋아하는 분'));
-  assert.ok(plain.trim().endsWith('#강남역맛집 #깨비식당'));
-  const marked = buildFullText(post, { photoMarkers: true });
-  assert.ok(marked.includes('[사진 1~2 삽입]\n🏠 찾아가기'));
-  assert.ok(marked.includes('[사진 3 삽입]'));
-  const noClosing = buildFullText({ ...post, closing: { ...post.closing, include: false } });
-  assert.ok(!noClosing.includes('마무리 총평'));
-});
-
-test('사진 순서 변경 시 번호 즉시 반영', () => {
-  const post = samplePost();
-  assert.equal(photoMarker(['c'], post.photos), '[사진 3 삽입]');
-  const reordered = [post.photos[2], post.photos[0], post.photos[1]];
-  assert.equal(photoMarker(['c'], reordered), '[사진 1 삽입]');
 });
 
 test('키워드 현황: 영역별 분리 집계, 기본 4회', () => {
@@ -207,15 +174,91 @@ test('프롬프트: 스타일 규칙·사실성 규칙·키워드 횟수 포함,
   assert.equal(r.tools[0].type, 'web_search_20260209');
 });
 
-test('네이버 블록: 소제목마다 사진 → 글 순서, 기본 정보 위치, 해시태그 마지막', async () => {
-  const { buildNaverBlocks } = await import('../src/lib/compose.js');
+
+test('기본 정보 양식: 실제 글과 같은 순서·굵게·특징 사이 빈 줄 없음', async () => {
+  const { buildInfoLines } = await import('../src/lib/compose.js');
+  const lines = buildInfoLines(samplePost());
+  const text = lines.map((l) => l.text).join('\n');
+  assert.equal(lines[0].text, '📋 기본 정보');
+  assert.equal(lines[0].bold, true);
+  assert.ok(text.includes('🏢 장소명: 깨비식당 강남점\n📍 위치: 서울 강남구 테헤란로 1\n깨비빌딩 2층\n📞 연락처: 확인 필요\n🕒 영업시간:\n11:00~22:00\n브레이크타임 15:00~17:00\n라스트오더 확인 필요\n🚗 주차:\n건물 지하 주차\n🗓️ 예약 정보:\n네이버 예약'), text);
+  assert.ok(text.includes('네이버 예약\n\n\n🥩 장소 특징:\n\n✨ 특징1\n🍽️ 특징2\n🏠 특징3\n🥂 특징4\n💡 특징5'), text);
+  assert.ok(lines.find((l) => l.text === '🥩 장소 특징:').bold);
+});
+
+test('문서 구조: 대표사진→스티커→도입부(소제목 없음)→구분선→기본 정보→구분선→지도→사진→소제목', async () => {
+  const { buildDocument } = await import('../src/lib/compose.js');
+  const types = buildDocument(samplePost(), DEFAULT_STYLE).map((b) => b.type + (b.type === 'heading' ? `:${b.text}` : ''));
+  assert.deepEqual(types.slice(0, 12), ['photos', 'sticker', 'text', 'divider', 'sticker', 'info', 'divider', 'sticker', 'map', 'photos', 'heading:📍 찾아가기 편했던 위치', 'text']);
+  // 이어지는 음식 소제목(major false)은 구분선 없이
+  const i = types.indexOf('heading:🍲 된장찌개');
+  assert.notEqual(types[i - 1], 'sticker');
+  // 총평(소제목 없음) → 추천 → 마무리 인사, 해시태그는 본문에 없음
+  const tail = types.slice(-9);
+  assert.deepEqual(tail, ['divider', 'sticker', 'text', 'divider', 'sticker', 'recommend', 'divider', 'sticker', 'outro']);
+  assert.ok(!types.includes('hashtags'));
+});
+
+test('전체 원고 텍스트: 마크다운 없음, 자리 안내는 옵션, 마무리 인사·협찬 표시', async () => {
+  const { buildFullText } = await import('../src/lib/compose.js');
   const post = samplePost();
-  const blocks = buildNaverBlocks(post);
-  assert.deepEqual(blocks.map((b) => b.type), ['photos', 'text', 'photos', 'text']);
-  assert.deepEqual(blocks[0].ids, ['a', 'b']);
-  assert.ok(blocks[1].text.startsWith('🏠 찾아가기 편했던 위치\n\n안녕하세요~!'));
-  assert.ok(blocks[1].text.includes('📋 기본 정보'), '첫 소제목 뒤 기본 정보');
-  assert.ok(blocks[3].text.trim().endsWith('#강남역맛집 #깨비식당'));
-  const reordered = buildNaverBlocks({ ...post, photos: [post.photos[1], post.photos[0], post.photos[2]] });
-  assert.deepEqual(reordered[0].ids, ['b', 'a'], '현재 사진 순서 반영');
+  const plain = buildFullText(post, { style: DEFAULT_STYLE });
+  assert.ok(plain.startsWith('안녕하세요~!\n\n오늘은 강남역 맛집'), plain.slice(0, 50));
+  assert.ok(!plain.includes('도입부'));
+  assert.ok(!plain.includes('[사진') && !plain.includes('[구분선]'));
+  assert.ok(!/\*\*|^#{1,6}\s/m.test(plain));
+  assert.ok(plain.includes('📍 찾아가기 편했던 위치\n\n역에서 가까웠어요'));
+  assert.ok(plain.includes('🙋 이런 분들에게 추천합니다\n\n✅ 데이트 장소를 찾는 분\n✅ 한우 좋아하는 분'));
+  assert.ok(plain.trim().endsWith('이상으로 내돈내산\n솔직후기였습니다\n공감&댓글 환영해요 ♡\n서이추 환영해요 ♡'), plain.slice(-80));
+  const marked = buildFullText(post, { photoMarkers: true, style: DEFAULT_STYLE });
+  assert.ok(marked.startsWith('[사진 1 삽입]\n\n[스티커]\n\n안녕하세요~!'), marked.slice(0, 60));
+  assert.ok(marked.includes('[구분선]\n\n[스티커]\n\n[지도: 깨비식당 강남점]\n\n[사진 2 삽입]\n\n📍 찾아가기'));
+  const sponsored = buildFullText({ ...post, input: { ...post.input, sponsored: 'sponsored' } }, { style: DEFAULT_STYLE });
+  assert.ok(sponsored.startsWith('본 포스팅은 업체로부터'));
+  assert.ok(sponsored.includes('이상으로 내돈내산 (아니지만)'));
+  const tagsInBody = buildFullText(post, { style: { ...DEFAULT_STYLE, hashtagsInBody: true } });
+  assert.ok(tagsInBody.trim().endsWith('#강남역맛집 #깨비식당'));
+});
+
+test('사진 2장 묶기와 순서 변경 즉시 반영', async () => {
+  const { buildDocument, photoMarker } = await import('../src/lib/compose.js');
+  const post = samplePost();
+  const food = buildDocument(post, DEFAULT_STYLE).find((b) => b.type === 'photos' && b.sectionId === 's2');
+  assert.deepEqual(food.rows, [['c', 'd']]);
+  const single = buildDocument(post, { ...DEFAULT_STYLE, design: { ...DEFAULT_STYLE.design, photoLayout: 'single' } }).find((b) => b.sectionId === 's2' && b.type === 'photos');
+  assert.deepEqual(single.rows, [['c'], ['d']]);
+  const reordered = { ...post, photos: [post.photos[3], post.photos[0], post.photos[1], post.photos[2]] };
+  assert.equal(photoMarker(['c', 'd'], reordered.photos), '[사진 1, 4 삽입]');
+  assert.deepEqual(buildDocument(reordered, DEFAULT_STYLE).find((b) => b.sectionId === 's2' && b.type === 'photos').ids, ['d', 'c']);
+});
+
+test('네이버 블록: 서식 HTML(가운데·굵은 소제목), 구분선·스티커·지도 블록', async () => {
+  const { buildNaverBlocks } = await import('../src/lib/compose.js');
+  const blocks = buildNaverBlocks(samplePost(), DEFAULT_STYLE);
+  const types = blocks.map((b) => b.type);
+  assert.deepEqual(types.slice(0, 5), ['photos', 'sticker', 'text', 'divider', 'sticker']);
+  assert.ok(types.includes('map'));
+  const withHeading = blocks.find((b) => b.type === 'text' && b.text.includes('찾아가기 편했던 위치'));
+  assert.ok(withHeading.html.includes('<p style="text-align:center;"><b>📍 찾아가기 편했던 위치</b></p>'), withHeading.html.slice(0, 200));
+  assert.ok(blocks.find((b) => b.type === 'text' && b.text.includes('📋 기본 정보')).html.includes('<b>📋 기본 정보</b>'));
+});
+
+test('키워드 보호: 필수 키워드는 줄바꿈으로 나누지 않음', async () => {
+  const { polishParagraph, findSplitKeywords } = await import('../src/lib/text.js');
+  const out = polishParagraph('콜키지 프리로도 알려진 압구정역\n맛집이라 술 한잔 곁들이면서 식사하기에도 좋을 듯했어요', { keywords: ['압구정역 맛집'] });
+  assert.equal(findSplitKeywords(out, ['압구정역 맛집']).length, 0, out);
+  assert.ok(out.includes('압구정역 맛집'));
+  assert.ok(out.includes('좋을 듯했어요'), out);
+});
+
+test('스타일 마이그레이션: 예전 저장값의 참고 원고·학습 규칙 유지 + 새 분석값 적용', async () => {
+  const { migrateStyle } = await import('../src/lib/defaults.js');
+  const old = { version: 1, referencePosts: [{ id: 'r', text: 'x' }], learnedRules: [{ id: 'l', rule: 'r' }], bannedExpressions: ['나만의 금지어'], closingHeading: '📝 마무리 총평' };
+  const m = migrateStyle(old);
+  assert.equal(m.version, 2);
+  assert.equal(m.referencePosts.length, 1);
+  assert.equal(m.learnedRules.length, 1);
+  assert.ok(m.bannedExpressions.includes('나만의 금지어') && m.bannedExpressions.includes('~는데요'));
+  assert.equal(m.closingHeading, '');
+  assert.equal(m.design.align, 'center');
 });

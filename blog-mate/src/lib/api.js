@@ -1,4 +1,5 @@
 // 서버 API 호출 (오류 메시지를 사용자용 문구로 통일)
+import { recordUsage } from './usage.js';
 export class ApiError extends Error {
   constructor(message, { code, detail, retryable = true, status } = {}) {
     super(message);
@@ -32,6 +33,7 @@ export async function api(path, body, { signal } = {}) {
     const e = json.error || {};
     throw new ApiError(e.message || `오류가 발생했어요 (HTTP ${res.status})`, { ...e, status: res.status });
   }
+  if (json.usage) recordUsage(json.usage, path);
   return json;
 }
 
@@ -39,7 +41,8 @@ export async function api(path, body, { signal } = {}) {
 export function slimPost(post) {
   return {
     ...post,
-    photos: (post.photos || []).map((p) => ({ id: p.id, name: p.name, analysis: p.analysis })),
+    photos: (post.photos || []).map((p) => ({ id: p.id, name: p.name, analysis: p.analysis, memo: p.memo, dupOf: p.dupOf, blurry: p.blurry })),
+    versions: undefined,
   };
 }
 

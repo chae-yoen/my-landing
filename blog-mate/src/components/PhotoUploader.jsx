@@ -1,12 +1,15 @@
 import React, { useRef, useState } from 'react';
-import { ACCEPT, processImage } from '../lib/image.js';
+import { ACCEPT, imageFingerprint, markPhotoQuality, processImage, sha256 } from '../lib/image.js';
 import { uid } from '../lib/defaults.js';
 
 /**
  * 사진 업로드 / 순서 변경 / 삭제
  * - 업로드 순서대로 번호 부여, 사용자가 직접 바꾸기 전에는 순서를 바꾸지 않음
  */
-export default function PhotoUploader({ photos, onChange, maxSize = 1568, onError }) {
+export default function PhotoUploader({ photos, onChange: rawChange, maxSize = 1568, onError, coverId, onSetCover }) {
+  // 순서가 바뀌거나 사진이 추가·삭제될 때마다 중복·흐림 표시 다시 계산
+  const onChange = (next) => rawChange(markPhotoQuality(next));
+  const setMemo = (id, memo) => rawChange(photos.map((p) => (p.id === id ? { ...p, memo } : p)));
   const inputRef = useRef(null);
   const [over, setOver] = useState(false);
   const [busy, setBusy] = useState('');
@@ -25,7 +28,9 @@ export default function PhotoUploader({ photos, onChange, maxSize = 1568, onErro
       setBusy(`사진 처리 중 ${i + 1}/${files.length}`);
       try {
         const r = await processImage(files[i], maxSize);
-        added.push({ id: uid('ph'), name: files[i].name, ...r, analysis: null, addedAt: new Date().toISOString() });
+        const fp = await imageFingerprint(r.dataUrl).catch(() => ({}));
+        const hash = await sha256(r.dataUrl).catch(() => null);
+        added.push({ id: uid('ph'), name: files[i].name, ...r, ...fp, hash, memo: '', analysis: null, addedAt: new Date().toISOString() });
       } catch (e) {
         errors.push(e.message);
       }
@@ -118,6 +123,11 @@ export default function PhotoUploader({ photos, onChange, maxSize = 1568, onErro
               >
                 <img src={p.dataUrl} alt={`사진 ${i + 1}`} />
                 <span className="num">{i + 1}</span>
+                <div className="flags">
+                  {coverId === p.id && <span className="badge pink">대표</span>}
+                  {p.dupOf && <span className="badge warn" title={`사진 ${photos.findIndex((x) => x.id === p.dupOf) + 1}번과 비슷해요`}>중복?</span>}
+                  {p.blurry && <span className="badge warn">흐림</span>}
+                </div>
                 <div className="tools">
                   <button title="앞으로" aria-label={`사진 ${i + 1} 앞으로`} onClick={() => move(i, i - 1)}>
                     ◀
@@ -125,11 +135,25 @@ export default function PhotoUploader({ photos, onChange, maxSize = 1568, onErro
                   <button title="뒤로" aria-label={`사진 ${i + 1} 뒤로`} onClick={() => move(i, i + 1)}>
                     ▶
                   </button>
+                  {onSetCover && (
+                    <button title="대표 사진으로" aria-label={`사진 ${i + 1} 대표 사진`} onClick={() => onSetCover(p.id)}>
+                      ★
+                    </button>
+                  )}
                   <button title="삭제" aria-label={`사진 ${i + 1} 삭제`} onClick={() => onChange(photos.filter((x) => x.id !== p.id))}>
                     ✕
                   </button>
                 </div>
                 {p.analysis && <span className="cat">{p.analysis.category}</span>}
+                <input
+                  className="memo"
+                  value={p.memo || ''}
+                  placeholder="메모 (예: 제일 맛있었음)"
+                  onChange={(e) => setMemo(p.id, e.target.value)}
+                  onMouseDown={(e) => e.stopPropagation()}
+                  draggable={false}
+                  data-testid={`memo-${i}`}
+                />
               </div>
             ))}
           </div>

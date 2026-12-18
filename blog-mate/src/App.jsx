@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { AppCtx } from './components/common.jsx';
-import { DEFAULT_SETTINGS, DEFAULT_STYLE, newPost } from './lib/defaults.js';
+import { DEFAULT_SETTINGS, migrateStyle, newPost } from './lib/defaults.js';
 import { kvGet, kvSet, listPosts, savePost } from './lib/db.js';
 import { api } from './lib/api.js';
 import Editor from './pages/Editor.jsx';
@@ -8,20 +8,27 @@ import PostList from './pages/PostList.jsx';
 import StylePage from './pages/StylePage.jsx';
 import KeywordPage from './pages/KeywordPage.jsx';
 import SettingsPage from './pages/SettingsPage.jsx';
+import Dashboard from './pages/Dashboard.jsx';
+import HistoryPage from './pages/HistoryPage.jsx';
 
 const NAV = [
+  { key: 'dashboard', icon: '🏡', label: '대시보드' },
   { key: 'new', icon: '✏️', label: '새 포스팅 작성' },
-  { key: 'drafts', icon: '📝', label: '작성 중인 포스팅' },
-  { key: 'done', icon: '✅', label: '작성 완료 포스팅' },
-  { key: 'style', icon: '🎨', label: '나의 블로그 스타일' },
-  { key: 'keywords', icon: '🔍', label: '키워드 분석' },
+  { key: 'tab:photos', icon: '🖼️', label: '사진 분석' },
+  { key: 'tab:research', icon: '🔎', label: '매장 정보 조사' },
+  { key: 'tab:edit', icon: '📝', label: '블로그 원고 편집' },
+  { key: 'tab:preview', icon: '📱', label: '포스팅 미리보기' },
+  { key: 'drafts', icon: '🗂️', label: '임시 저장 글' },
+  { key: 'history', icon: '🕘', label: '작성 이력' },
+  { key: 'style', icon: '🎨', label: '블로그 스타일 관리' },
+  { key: 'keywords', icon: '🔑', label: '키워드 검사' },
   { key: 'settings', icon: '⚙️', label: '환경 설정' },
 ];
 
 function parseHash() {
   const h = window.location.hash.replace(/^#\/?/, '');
-  const [page, id] = h.split('/');
-  return { page: page || 'new', id };
+  const [page, id, tab] = h.split('/');
+  return { page: page || 'dashboard', id, tab };
 }
 
 export default function App() {
@@ -42,7 +49,9 @@ export default function App() {
   useEffect(() => {
     (async () => {
       const [s, st] = await Promise.all([kvGet('style'), kvGet('settings')]);
-      setStyleState({ ...DEFAULT_STYLE, ...(s || {}) });
+      const migrated = migrateStyle(s);
+      setStyleState(migrated);
+      if (!s || (s.version || 1) < migrated.version) kvSet('style', migrated).catch(() => {});
       setSettingsState({ ...DEFAULT_SETTINGS, ...(st || {}) });
     })();
     api('health')
@@ -96,11 +105,22 @@ export default function App() {
 
   if (!style || !settings) return <div className="empty">불러오는 중…</div>;
 
-  const activeKey = route.page === 'edit' ? 'new' : route.page;
+  const activeKey = route.page === 'edit' ? (route.tab && route.tab !== 'input' ? `tab:${route.tab}` : 'new') : route.page;
+
+  // 사진 분석·매장 정보·원고 편집·미리보기 메뉴 → 지금 작업 중인 포스팅의 해당 탭
+  const openTab = async (tab) => {
+    let id = route.page === 'edit' ? route.id : await kvGet('currentPost');
+    const all = await listPosts();
+    if (!id || !all.some((p) => p.id === id)) id = all.filter((p) => p.status !== 'done').sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''))[0]?.id;
+    if (!id) return startNew();
+    go(`/edit/${id}/${tab}`);
+  };
   const ctx = { style, setStyle, settings, setSettings, health, toast, refreshCounts, go };
 
   let page = null;
-  if (route.page === 'edit' && route.id) page = <Editor key={route.id} postId={route.id} />;
+  if (route.page === 'edit' && route.id) page = <Editor key={route.id} postId={route.id} tab={route.tab || 'input'} />;
+  else if (route.page === 'dashboard') page = <Dashboard startNew={startNew} />;
+  else if (route.page === 'history') page = <HistoryPage />;
   else if (route.page === 'drafts') page = <PostList kind="drafts" />;
   else if (route.page === 'done') page = <PostList kind="done" />;
   else if (route.page === 'style') page = <StylePage />;
@@ -127,12 +147,12 @@ export default function App() {
             <button
               key={n.key}
               className={`nav-item ${activeKey === n.key ? 'active' : ''}`}
-              onClick={() => (n.key === 'new' ? startNew() : go(`/${n.key}`))}
+              onClick={() => (n.key === 'new' ? startNew() : n.key.startsWith('tab:') ? (setMenuOpen(false), openTab(n.key.slice(4))) : go(`/${n.key}`))}
             >
               <span>{n.icon}</span>
               {n.label}
               {n.key === 'drafts' && <span className="count">{counts.drafts}</span>}
-              {n.key === 'done' && <span className="count">{counts.done}</span>}
+              {n.key === 'history' && <span className="count">{counts.done}</span>}
             </button>
           ))}
           <div className="api-state">

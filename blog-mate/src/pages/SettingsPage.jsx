@@ -2,12 +2,17 @@ import React, { useEffect, useState } from 'react';
 import { Card, downloadText, useApp } from '../components/common.jsx';
 import { clearPosts, listPosts, savePost, storageEstimate, kvDel } from '../lib/db.js';
 import { api } from '../lib/api.js';
+import { formatUSD, getUsage, resetUsage, PRICES, WEB_SEARCH_PER_1000 } from '../lib/usage.js';
 
 export default function SettingsPage() {
   const { settings, setSettings, health, toast, refreshCounts, style, setStyle } = useApp();
   const [h, setH] = useState(health);
   const [est, setEst] = useState(null);
   const [check, setCheck] = useState(null);
+  const [usage, setUsage] = useState(null);
+  useEffect(() => {
+    getUsage().then(setUsage);
+  }, []);
   const runCheck = async () => {
     setCheck({ loading: true });
     try {
@@ -87,6 +92,24 @@ export default function SettingsPage() {
             API 키는 서버(.env)에만 있고 브라우저에는 전달되지 않아요. 웹 검색은 Claude 콘솔에서 웹 검색 사용이 허용된 키여야 해요
           </div>
         )}
+      </Card>
+
+      <Card title="💰 API 사용량 (추정)" actions={<button className="btn sm" onClick={async () => { if (confirm('사용량 기록을 지울까요?')) { await resetUsage(); setUsage(null); } }}>기록 지우기</button>}>
+        <div className="stat-grid">
+          <div className="stat"><span className="small">전체 비용</span><b>{formatUSD(usage?.totalCost || 0)}</b></div>
+          <div className="stat"><span className="small">호출 수</span><b>{usage?.calls || 0}</b></div>
+          <div className="stat"><span className="small">입력/출력 토큰</span><b style={{ fontSize: 16 }}>{(usage?.input || 0).toLocaleString()} / {(usage?.output || 0).toLocaleString()}</b></div>
+          <div className="stat"><span className="small">웹 검색</span><b>{usage?.webSearches || 0}회</b></div>
+        </div>
+        {usage?.byTask && (
+          <p className="small">
+            작업별: {Object.entries(usage.byTask).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${formatUSD(v)}`).join(' · ')}
+          </p>
+        )}
+        <p className="small">
+          토큰 수 × 모델 가격(100만 토큰당 입력 ${PRICES['claude-opus-5-5'].input}·출력 ${PRICES['claude-opus-5-5'].output}달러, claude-opus-5-5 기준) + 웹 검색 1,000회당 ${WEB_SEARCH_PER_1000}달러로 계산한 추정치예요.
+          정확한 청구 금액은 console.anthropic.com 에서 확인해 주세요. 같은 사진은 다시 분석하지 않아서 비용이 중복으로 나가지 않아요
+        </p>
       </Card>
 
       <Card title="🛠️ 작업 기본값">

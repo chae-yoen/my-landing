@@ -1,11 +1,37 @@
 // 생성 파이프라인: 각 단계는 post를 받아 새 post를 돌려줌 (불변 업데이트)
 import { api, slimPost, slimStyle } from './api.js';
-import { dataUrlToPayload } from './image.js';
+import { dataUrlToPayload, sha256 } from './image.js';
+import { kvGet, kvSet } from './db.js';
 import { cleanTitle, normalizeHashtags, polishParagraph } from './text.js';
 import { keywordReport } from './compose.js';
 import { uid } from './defaults.js';
 
-const polishOpts = (style) => ({ min: style.lineMin, max: style.lineMax, paraMax: style.paraMax });
+let currentKeywords = [];
+const polishOpts = (style) => ({ min: style.lineMin, max: style.lineMax, paraMax: style.paraMax, hardMax: style.lineHardMax, keywords: currentKeywords });
+const setKeywords = (post) => {
+  currentKeywords = [...(post.input?.bodyKeywords || []).map((k) => k.kw), ...(post.input?.titleKeywords || [])].filter(Boolean);
+};
+
+/** 작성 이력 스냅샷 (최근 20개) */
+export function snapshot(post, label) {
+  const snap = {
+    id: uid('ver'),
+    at: new Date().toISOString(),
+    label,
+    title: post.title,
+    sections: post.sections,
+    closing: post.closing,
+    recommend: post.recommend,
+    hashtags: post.hashtags,
+  };
+  return { ...post, versions: [snap, ...(post.versions || [])].slice(0, 20) };
+}
+export function restoreVersion(post, verId) {
+  const v = (post.versions || []).find((x) => x.id === verId);
+  if (!v) return post;
+  const saved = snapshot(post, '되돌리기 전 상태');
+  return { ...saved, title: v.title, sections: v.sections, closing: v.closing, recommend: v.recommend, hashtags: v.hashtags };
+}
 
 function makeParagraph(p, style) {
   const text = polishParagraph(p.text || '', polishOpts(style));
@@ -13,6 +39,7 @@ function makeParagraph(p, style) {
 }
 
 function ctx(post, style, extra = {}) {
+  setKeywords(post);
   return { post: slimPost(post), style: slimStyle(style), ...extra };
 }
 
@@ -36,6 +63,15 @@ export function emptyResearch(post) {
 // 2단계 사진 분석 (8장씩 나눠서)
 export async function runPhotos(post, { force = false, onProgress } = {}) {
   const photos = [...post.photos];
+  // 같은 사진은 다시 분석하지 않음 (사진 내용 해시로 캐시, 비용 절약)
+  if (!force) {
+    for (let i = 0; i < photos.length; i++) {
+      if (photos[i].analysis || !photos[i].dataUrl) continue;
+      const hash = photos[i].hash || (await sha256(photos[i].dataUrl));
+      const cached = await kvGet(`photo:${hash}`).catch(() => null);
+      photos[i] = { ...photos[i], hash, ...(cached ? { analysis: { ...cached, fromCache: true } } : {}) };
+    }
+  }
   const targets = photos.map((p, i) => ({ p, i })).filter(({ p }) => force || !p.analysis);
   const BATCH = 8;
   for (let b = 0; b < targets.length; b += BATCH) {
@@ -46,11 +82,15 @@ export async function runPhotos(post, { force = false, onProgress } = {}) {
       storeName: post.input.name,
       startNumber: 1,
       photos: chunk.map(({ p }) => dataUrlToPayload(p.dataUrl)),
+      memos: chunk.map(({ p }) => p.memo || ''),
     });
     for (const r of results || []) {
       const target = chunk[r.number - 1];
       if (!target) continue;
-      photos[target.i] = { ...photos[target.i], analysis: { ...r, number: undefined, analyzedAt: new Date().toISOString() } };
+      const analysis = { ...r, number: undefined, analyzedAt: new Date().toISOString() };
+      const hash = photos[target.i].hash || (await sha256(photos[target.i].dataUrl));
+      photos[target.i] = { ...photos[target.i], hash, analysis };
+      kvSet(`photo:${hash}`, analysis).catch(() => {});
     }
   }
   return { ...post, photos };
@@ -70,10 +110,11 @@ export async function runOutline(post, style) {
   const { result } = await api('outline', ctx(post, style));
   const idOf = (n) => post.photos[n - 1]?.id;
   const assigned = new Set();
-  const outline = (result.sections || []).map((s) => {
+  const outline = (result.sections || []).map((s, i) => {
     const photoIds = (s.photoNumbers || []).map(idOf).filter((id) => id && !assigned.has(id));
     photoIds.forEach((id) => assigned.add(id));
-    return { id: uid('sec'), emoji: s.emoji, heading: s.heading, description: s.description, photoIds };
+    const kind = s.kind === 'intro' || (i === 0 && s.kind !== 'section') ? 'intro' : 'section';
+    return { id: uid('sec'), kind, major: kind === 'intro' ? false : s.major !== false, emoji: kind === 'intro' ? '' : s.emoji, heading: kind === 'intro' && style.introHeading === false ? '도입부' : s.heading, description: s.description, photoIds };
   });
   // 배정 안 된 사진은 바로 앞 사진이 속한 소제목에 붙임
   post.photos.forEach((p, i) => {
@@ -104,14 +145,17 @@ export async function runOutline(post, style) {
   };
 }
 
+/** 첫 문단을 실제 글처럼 '안녕하세요~!' 한 줄짜리 문단으로 */
 function ensureGreeting(sections, greeting) {
   if (!sections.length || !greeting) return sections;
   const first = sections[0];
   const p0 = first.paragraphs[0];
-  if (!p0 || p0.text.trim().startsWith(greeting)) return sections;
-  const fixed = p0.text.replace(/^안녕하세요[~!.\s]*/, '');
-  const text = `${greeting}\n${fixed}`.trim();
-  const paragraphs = [{ ...p0, text, original: text }, ...first.paragraphs.slice(1)];
+  if (!p0) return sections;
+  const trimmed = p0.text.trim();
+  if (trimmed === greeting) return sections;
+  const rest = trimmed.replace(/^안녕하세요[~!.\s]*/, '').trim();
+  const g = { id: uid('para'), text: greeting, original: greeting, needsConfirm: false, confirmNote: '' };
+  const paragraphs = rest ? [g, { ...p0, text: rest, original: rest }, ...first.paragraphs.slice(1)] : [g, ...first.paragraphs.slice(1)];
   return [{ ...first, paragraphs }, ...sections.slice(1)];
 }
 
@@ -184,7 +228,7 @@ export async function regenerateParagraph(post, style, sectionIndex, paragraphIn
 }
 
 export async function runKeywordFix(post, style) {
-  const report = keywordReport(post, style.keywordDefaultCount).rows;
+  const report = keywordReport(post, style.keywordDefaultCount, style).rows;
   if (!report.length || report.every((r) => r.status === '충족')) return post;
   const { result } = await api('keyword-fix', ctx(post, style, { report }));
   const sections = post.sections.map((s) => ({ ...s, paragraphs: [...s.paragraphs] }));
@@ -221,6 +265,12 @@ export async function runAll(post, style, { onProgress, onStep } = {}) {
   await step('3/6 제목 후보 만드는 중', (x) => runTitles(x, style));
   await step('4/6 소제목 구성 중', (x) => runOutline(x, style));
   await step('5/6 본문 작성 중 (1~3분 정도 걸려요)', (x) => runBody(x, style));
+  // 키워드 횟수 자동 검사 → 다르면 고치고 다시 검사 (최대 2번)
+  for (let round = 1; round <= 2; round++) {
+    const rows = keywordReport(p, style.keywordDefaultCount, style).rows;
+    if (!rows.length || rows.every((r) => r.status === '충족')) break;
+    await step(`키워드 횟수 맞추는 중 (${round}/2)`, (x) => runKeywordFix(x, style));
+  }
   await step('6/6 총평·추천·해시태그 작성 중', (x) => runFinishing(x, style));
-  return { ...p, step: 6, status: 'review' };
+  return { ...snapshot(p, '원클릭 자동 생성'), step: 6, status: 'review' };
 }

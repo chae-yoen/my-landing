@@ -19,6 +19,8 @@ const SEL = {
   content: ['.se-components-wrap', '.se-content'],
   imageButton: ['button.se-image-toolbar-button', 'button[data-name="image"]', '.se-toolbar-item-image button'],
   images: '.se-components-wrap .se-image-resource, .se-components-wrap .se-module-image img',
+  dividerButton: ['button.se-insert-horizontal-line-default-toolbar-button', 'button[data-name="horizontal-line"]', 'button.se-horizontal-line-toolbar-button', 'button.se-insert-menu-button-horizontalLine'],
+  dividers: '.se-components-wrap .se-component.se-horizontalLine, .se-components-wrap hr',
 };
 
 export const profileDir = () => process.env.NAVER_PROFILE_DIR || path.join(os.homedir(), '.ggaebi-blog-mate', 'naver-profile');
@@ -121,7 +123,8 @@ const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, 
 const toHtml = (text) => text.split('\n').map((l) => (l.trim() ? `<p>${esc(l)}</p>` : '<p><br></p>')).join('');
 
 /** 텍스트 넣기: ① 실제 붙여넣기 → ② 붙여넣기 이벤트 → ③ 한 줄씩 입력 순서로 시도 */
-async function insertText(page, frame, text) {
+async function insertText(page, frame, text, htmlIn) {
+  const htmlOut = htmlIn || toHtml(text);
   const before = await contentLength(frame);
   const expect = text.replace(/\s/g, '').length;
   const ok = async () => (await contentLength(frame)) - before >= Math.min(expect, 10) * 0.8;
@@ -131,7 +134,7 @@ async function insertText(page, frame, text) {
       await navigator.clipboard.write([
         new ClipboardItem({ 'text/plain': new Blob([text], { type: 'text/plain' }), 'text/html': new Blob([html], { type: 'text/html' }) }),
       ]);
-    }, { text, html: toHtml(text) });
+    }, { text, html: htmlOut });
     await page.keyboard.press(`${mod}+V`);
     await page.waitForTimeout(800);
     if (await ok()) return 'paste';
@@ -145,7 +148,7 @@ async function insertText(page, frame, text) {
       dt.setData('text/html', html);
       const target = document.activeElement || document.body;
       target.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
-    }, { text, html: toHtml(text) });
+    }, { text, html: htmlOut });
     await page.waitForTimeout(800);
     if (await ok()) return 'paste-event';
   } catch {
@@ -158,6 +161,50 @@ async function insertText(page, frame, text) {
   }
   await page.waitForTimeout(300);
   return 'typing';
+}
+
+/** 구분선: 에디터 도구 버튼으로 넣고, 실제로 들어갔는지 개수로 확인 */
+async function insertDivider(page, frame) {
+  const before = await frame.locator(SEL.dividers).count();
+  let btn = await first(frame, SEL.dividerButton, { timeout: 1500 });
+  if (!btn) {
+    const byName = frame.getByRole('button', { name: /구분선/ }).first();
+    if (await byName.count().catch(() => 0)) btn = byName;
+  }
+  if (!btn) return false;
+  await btn.click().catch(() => {});
+  await page.waitForTimeout(500);
+  const ok = (await frame.locator(SEL.dividers).count()) > before;
+  if (ok) await page.keyboard.press('Enter').catch(() => {});
+  return ok;
+}
+
+/** 넣은 뒤 에디터 내용을 다시 읽어서 서식이 얼마나 유지됐는지 확인 */
+async function readBack(frame) {
+  return frame
+    .evaluate((imgSel) => {
+      const wrap = document.querySelector('.se-components-wrap') || document.body;
+      const paras = [...wrap.querySelectorAll('.se-text-paragraph, p')].filter((p) => p.textContent.trim());
+      const centered = paras.filter((p) => /align-center/.test(p.className) || getComputedStyle(p).textAlign === 'center').length;
+      const bold = wrap.querySelectorAll('b, strong, .se-bold, [style*="font-weight: bold"], [style*="font-weight:bold"]').length;
+      const dividers = wrap.querySelectorAll('.se-component.se-horizontalLine, hr').length;
+      const images = document.querySelectorAll(imgSel).length;
+      return { paragraphs: paras.length, centered, bold, dividers, images };
+    }, SEL.images)
+    .catch(() => null);
+}
+
+/** 임시저장 버튼 누르기 (발행 아님) */
+async function saveDraft(page, frame) {
+  for (const f of [frame, page.mainFrame()]) {
+    const btn = f.getByRole('button', { name: /^저장/ }).first();
+    if (await btn.count().catch(() => 0)) {
+      await btn.click().catch(() => {});
+      await page.waitForTimeout(1500);
+      return true;
+    }
+  }
+  return false;
 }
 
 async function insertPhotos(page, frame, files) {
@@ -187,7 +234,7 @@ async function insertPhotos(page, frame, files) {
  * @param {{type:'text',text:string}|{type:'photos',files:{name:string,dataUrl:string}[]}} o.blocks
  * @param {boolean} o.withPhotos
  */
-export async function publishDraft({ root, blogId, title, blocks, withPhotos = true }) {
+export async function publishDraft({ root, blogId, title, blocks, withPhotos = true, saveAsDraft = true }) {
   if (busy) throw new PublishError('이미 네이버에 올리는 중이에요. 끝날 때까지 기다려 주세요', 'busy');
   busy = true;
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'blogmate-'));
@@ -221,13 +268,25 @@ export async function publishDraft({ root, blogId, title, blocks, withPhotos = t
 
     let n = 0;
     const methods = new Set();
+    const manual = { stickers: 0, maps: 0, dividersFailed: 0, pairs: 0 };
+    const expected = { dividers: 0, images: 0, headings: 0 };
     for (const b of blocks) {
       n++;
       if (b.type === 'text') {
         setStatus('body', `본문 넣는 중 (${n}/${blocks.length})`);
-        methods.add(await insertText(page, frame, b.text));
+        expected.headings += (b.html?.match(/<b>/g) || []).length;
+        methods.add(await insertText(page, frame, b.text, b.html));
         await page.keyboard.press('Enter');
+      } else if (b.type === 'divider') {
+        expected.dividers++;
+        if (!(await insertDivider(page, frame))) manual.dividersFailed++;
+      } else if (b.type === 'sticker') {
+        manual.stickers++;
+      } else if (b.type === 'map') {
+        manual.maps++;
       } else if (b.type === 'photos' && withPhotos && b.files.length) {
+        expected.images += b.files.length;
+        manual.pairs += (b.rows || []).filter((r) => r.length > 1).length;
         setStatus('photos', `사진 ${b.files.length}장 올리는 중 (${n}/${blocks.length})`);
         const paths = b.files.map((f, i) => {
           const p = path.join(tmp, `${String(n).padStart(2, '0')}_${i + 1}_${f.name.replace(/\.[a-z0-9]+$/i, '').replace(/[^\w가-힣-]/g, '_')}.jpg`);
@@ -237,9 +296,16 @@ export async function publishDraft({ root, blogId, title, blocks, withPhotos = t
         await insertPhotos(page, frame, paths);
       }
     }
-    setStatus('done', '다 넣었어요! 열린 창에서 확인하고 발행 버튼을 눌러 주세요');
+    setStatus('check', '서식이 잘 들어갔는지 확인하는 중');
+    const after = await readBack(frame);
+    let saved = false;
+    if (saveAsDraft) {
+      setStatus('save', '임시저장 중');
+      saved = await saveDraft(page, frame);
+    }
+    setStatus('done', saved ? '다 넣고 임시저장했어요! 열린 창에서 확인하고 직접 발행해 주세요' : '다 넣었어요! 열린 창에서 확인하고 직접 저장·발행해 주세요');
     await page.bringToFront().catch(() => {});
-    return { ok: true, methods: [...methods] };
+    return { ok: true, methods: [...methods], report: { after, expected, manual, saved } };
   } catch (e) {
     const shot = path.join(path.dirname(profileDir()), 'naver-debug.png');
     fs.mkdirSync(path.dirname(shot), { recursive: true });

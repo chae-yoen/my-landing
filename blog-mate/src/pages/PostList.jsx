@@ -41,7 +41,7 @@ export default function PostList({ kind }) {
 
   return (
     <div>
-      <h1>{kind === 'done' ? '✅ 작성 완료 포스팅' : '📝 작성 중인 포스팅'}</h1>
+      <h1>{kind === 'done' ? '🕘 작성 이력 · 완료한 글' : '🗂️ 임시 저장 글'}</h1>
       <p className="sub">모든 포스팅은 이 브라우저에만 저장돼요</p>
       <div className="card">
         <div className="row" style={{ marginBottom: 10 }}>
@@ -82,7 +82,7 @@ export default function PostList({ kind }) {
               className="btn sm"
               onClick={(e) => {
                 e.stopPropagation();
-                downloadText(`${p.input?.name || '포스팅'}.txt`, `${p.title}\n\n${buildFullText(p, { infoPosition: style.infoPosition, sponsorNotice: sponsorNoticeFor(p.input, style.sponsorTemplates) })}`);
+                downloadText(`${p.input?.name || '포스팅'}.txt`, `${p.title}\n\n${buildFullText(p, { style })}`);
               }}
             >
               💾 txt

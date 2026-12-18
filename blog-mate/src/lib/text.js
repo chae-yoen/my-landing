@@ -7,6 +7,9 @@ export const DEFAULT_LINE = { min: 10, max: 13 };
 // 줄 끝에서 끊어주기 좋은 어절 (의미 단위 경계)
 const CLAUSE_END = /(,|는데|은데|인데|던데|는데도|지만|면서|어서|아서|해서|라서|니까|으니|하니|더니|고|며|면|서|데|게|도록|라|구요|어요|아요|에요|예요|네요|죠|요|~|!|\?)$/;
 
+// 앞 단어와 붙여 읽는 의존명사·보조 표현 (이 단어 앞에서는 줄을 끊지 않음)
+const BOUND = /^(듯|것|수|때|거|만큼|정도|편|중|뿐|대로|적|척|줄)/;
+
 /** 문자열 길이 (공백 포함, 줄바꿈 제외) */
 export function lineLength(s) {
   return [...s.replace(/\n/g, '')].length;
@@ -25,15 +28,22 @@ export function wrapParagraph(text, { min = DEFAULT_LINE.min, max = DEFAULT_LINE
     const w = words[i];
     const candidate = cur ? `${cur} ${w}` : w;
     if (cur && lineLength(candidate) > max) {
-      lines.push(cur);
-      cur = w;
+      // '좋을 듯했어요', '먹을 수', '할 때' 처럼 의존명사 앞에서는 끊지 않고 앞 단어를 함께 넘김
+      const parts = cur.split(' ');
+      if (BOUND.test(w) && parts.length > 1) {
+        lines.push(parts.slice(0, -1).join(' '));
+        cur = `${parts[parts.length - 1]} ${w}`;
+      } else {
+        lines.push(cur);
+        cur = w;
+      }
     } else {
       cur = candidate;
     }
     const rest = words.slice(i + 1).join(' ');
     const restLen = lineLength(rest);
     // 의미 단위 경계에서 끊기 (단, 남은 내용이 너무 짧게 혼자 남지 않도록)
-    if (lineLength(cur) >= min && CLAUSE_END.test(cur) && (restLen === 0 || restLen >= 4)) {
+    if (lineLength(cur) >= min - 2 && CLAUSE_END.test(cur) && (restLen === 0 || restLen >= 4) && !BOUND.test(words[i + 1] || '')) {
       lines.push(cur);
       cur = '';
     }
@@ -57,7 +67,7 @@ export function reflowParagraph(text, opts = {}) {
   const min = opts.min ?? DEFAULT_LINE.min;
   const max = opts.max ?? DEFAULT_LINE.max;
   const paraMax = opts.paraMax ?? 4;
-  const tolerance = 3;
+  const tolerance = Math.max(2, (opts.hardMax ?? max + 2) - max);
   const rawLines = text.split('\n').map((l) => l.trim()).filter(Boolean);
   let lines = [];
   for (const l of rawLines) {
@@ -93,20 +103,73 @@ export function stripPeriods(text) {
 export function fixEndings(text) {
   return text
     .replace(/고요(?=[\s!~?,.]|$)/gm, '구요')
+    .replace(/(는|던|은|인|ㄴ)데요(?=[\s!~?,.]|$)/gm, '$1데')
     .replace(/\s*[ㅎㅋ]{2,}/g, '');
 }
+
+/** AI가 만든 문단 텍스트에 문체 후처리를 모두 적용 */
+const KW_JOIN = '\uE000'; // 키워드 안 띄어쓰기를 잠시 바꿔 두는 문자 (줄바꿈으로 키워드가 쪼개지지 않게)
+
+/** 필수 키워드가 줄바꿈으로 나뉘어 있으면 한 줄로 붙이고, 키워드 안 띄어쓰기를 보호 */
+export function protectKeywords(text, keywords = []) {
+  let t = text;
+  for (const kw of keywords.map((k) => (k || '').trim()).filter((k) => /\s/.test(k))) {
+    const parts = kw.split(/\s+/).map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    t = t.replace(new RegExp(parts.join('\\s*\\n?\\s*'), 'g'), kw.split(/\s+/).join(KW_JOIN));
+  }
+  return t;
+}
+const unprotect = (t) => t.split(KW_JOIN).join(' ');
 
 /** AI가 만든 문단 텍스트에 문체 후처리를 모두 적용 */
 export function polishParagraph(text, opts = {}) {
   let t = (text || '').replace(/\r/g, '');
   t = t.replace(/\*\*(.+?)\*\*/g, '$1').replace(/__(.+?)__/g, '$1').replace(/^#+\s*/gm, '');
   t = stripPeriods(fixEndings(t));
+  t = protectKeywords(t, opts.keywords || []);
   // 이미 빈 줄로 나뉜 하위 문단은 각각 처리
-  return t
-    .split(/\n\s*\n/)
-    .map((p) => reflowParagraph(p, opts))
-    .filter(Boolean)
-    .join('\n\n');
+  return unprotect(
+    t
+      .split(/\n\s*\n/)
+      .map((p) => reflowParagraph(p, opts))
+      .filter(Boolean)
+      .join('\n\n'),
+  );
+}
+
+/** 필수 키워드가 줄바꿈으로 쪼개진 곳 */
+export function findSplitKeywords(text, keywords = []) {
+  const out = [];
+  for (const kw of keywords.map((k) => (k || '').trim()).filter((k) => /\s/.test(k))) {
+    const parts = kw.split(/\s+/).map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    const m = (text || '').match(new RegExp(parts.join('\\s*\\n\\s*'), 'g'));
+    if (m) out.push({ kw, count: m.length });
+  }
+  return out;
+}
+
+/** 여러 글 조각에서 반복되는 문장(줄 기준, 8자 이상) 찾기 */
+export function findRepeatedLines(texts) {
+  const seen = new Map();
+  for (const t of texts) {
+    for (const raw of (t || '').split('\n')) {
+      const l = raw.trim().replace(/\s+/g, ' ');
+      if ([...l.replace(/\s/g, '')].length < 8) continue;
+      seen.set(l, (seen.get(l) || 0) + 1);
+    }
+  }
+  return [...seen.entries()].filter(([, n]) => n > 1).map(([line, count]) => ({ line, count }));
+}
+
+/** 줄 길이 점검: 너무 길거나(단어가 넘침) 너무 짧게 혼자 떨어진 줄 */
+export function findOddLines(text, { max = 15 } = {}) {
+  const out = [];
+  for (const raw of (text || '').split('\n')) {
+    const l = raw.trim();
+    if (!l || /^[\p{Extended_Pictographic}✅]/u.test(l)) continue;
+    if (lineLength(l) > max + 3) out.push({ line: l, why: `한 줄이 ${lineLength(l)}자로 길어요` });
+  }
+  return out;
 }
 
 /** 공백 포함(줄바꿈 제외) / 공백 제외 글자 수 */

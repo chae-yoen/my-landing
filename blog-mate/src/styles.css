@@ -1,14 +1,16 @@
 :root {
   --ivory: #fbf8f1;
   --white: #ffffff;
-  --beige: #f1e9da;
-  --beige-2: #e6dcc8;
-  --green: #a8cfa0;
-  --green-soft: #e3f0df;
-  --green-deep: #4f7d4a;
+  --beige: #f6ece6;
+  --beige-2: #ecdcd4;
+  /* 화이트·아이보리·연한 핑크 테마 (변수 이름은 예전 그대로 둠) */
+  --green: #f4b6c6;
+  --green-soft: #fdeaf0;
+  --green-deep: #c25f7c;
+  --pink-strong: #a94a66;
   --text: #3d3a33;
   --muted: #8a8475;
-  --line: #e9e1d1;
+  --line: #f0e2dd;
   --warn: #c0802b;
   --warn-soft: #fbefdc;
   --danger: #b5523f;
@@ -65,7 +67,7 @@ h3 { font-size: 15px; margin: 0; }
 .btn:hover:not(:disabled) { background: var(--ivory); }
 .btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .btn.primary { background: var(--green-deep); border-color: var(--green-deep); color: #fff; }
-.btn.primary:hover:not(:disabled) { background: #436b3f; }
+.btn.primary:hover:not(:disabled) { background: var(--pink-strong); }
 .btn.soft { background: var(--green-soft); border-color: var(--green-soft); color: var(--green-deep); }
 .btn.danger { color: var(--danger); }
 .btn.sm { padding: 4px 9px; font-size: 12.5px; border-radius: 8px; }
@@ -113,7 +115,28 @@ details.optional > summary { cursor: pointer; padding: 6px 0; color: var(--green
 .photo .num {
   position: absolute; top: 6px; left: 6px; background: rgba(255, 255, 255, 0.92); border-radius: 8px; padding: 0 7px; font-weight: 700; font-size: 13px;
 }
-.photo .cat { position: absolute; bottom: 0; left: 0; right: 0; background: rgba(40, 40, 30, 0.6); color: #fff; font-size: 11px; padding: 3px 6px; }
+.photo .cat { position: absolute; bottom: 26px; left: 0; right: 0; background: rgba(40, 40, 30, 0.55); color: #fff; font-size: 11px; padding: 2px 6px; }
+.photo .flags { position: absolute; top: 30px; left: 6px; display: flex; flex-direction: column; gap: 2px; align-items: flex-start; }
+.photo .memo { position: absolute; bottom: 0; left: 0; right: 0; border: 0; border-top: 1px solid var(--line); font-size: 11.5px; padding: 4px 6px; background: rgba(255, 255, 255, 0.95); width: 100%; }
+.badge.pink { background: var(--green-deep); color: #fff; }
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin-bottom: 16px; overflow-x: auto; position: sticky; top: 0; background: var(--ivory); z-index: 6; padding-top: 4px; }
+.tabs button { border: 0; background: none; padding: 9px 14px; cursor: pointer; font-size: 14px; color: var(--muted); border-bottom: 2px solid transparent; white-space: nowrap; }
+.tabs button.on { color: var(--green-deep); border-bottom-color: var(--green-deep); font-weight: 600; }
+.stat-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 12px; }
+.stat { background: var(--white); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px; }
+.stat b { display: block; font-size: 22px; color: var(--green-deep); }
+.qa-row { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 13.5px; }
+.qa-row .ico { width: 22px; flex-shrink: 0; }
+/* PC 미리보기 */
+.pc-frame { border: 1px solid var(--line); border-radius: 12px; background: #fff; height: calc(100vh - 80px); overflow-y: auto; box-shadow: var(--shadow); }
+.pc-frame .pc-inner { max-width: 760px; margin: 0 auto; padding: 36px 28px 60px; line-height: 1.8; color: #333; }
+.pc-frame .p-title { font-size: 26px; font-weight: 700; margin-bottom: 24px; padding-bottom: 18px; border-bottom: 1px solid #eee; word-break: keep-all; }
+.p-divider { border: 0; border-top: 1px solid #cfcfcf; width: 30%; margin: 26px auto; }
+.p-sticker { text-align: center; font-size: 34px; margin: 6px 0 10px; opacity: 0.85; }
+.p-map { border: 1px solid #e5e5e5; border-radius: 6px; padding: 12px; margin: 10px 0 18px; font-size: 13px; color: #555; text-align: left; background: #fafafa; }
+.p-row { display: flex; gap: 4px; margin-bottom: 4px; }
+.p-row img { flex: 1; min-width: 0; width: 100%; object-fit: cover; border-radius: 2px; }
+.preview-toggle { display: flex; justify-content: center; gap: 6px; margin-bottom: 8px; flex-wrap: wrap; }
 .photo .tools { position: absolute; top: 4px; right: 4px; display: flex; gap: 3px; }
 .photo .tools button {
   border: 0; background: rgba(255, 255, 255, 0.92); border-radius: 7px; width: 24px; height: 24px; cursor: pointer; font-size: 12px; padding: 0;

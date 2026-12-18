@@ -1,5 +1,8 @@
-// 포스팅 데이터 → 네이버 블로그 붙여넣기용 텍스트 조립 + 키워드/글자 수 집계
+// 포스팅 데이터 → 깨비 블로그 구조의 '문서'로 조립 → 복사용 텍스트 / 미리보기 / 네이버 입력에 공통 사용
+// 구조(실제 글 9개 분석): 대표사진 → 스티커 → 도입부(소제목 없음) → 구분선·스티커 → 기본 정보 →
+// 구분선·스티커 → 지도 → [사진 → 소제목 → 본문] 반복 → 구분선·스티커 → 총평 → 추천 → 마무리 인사
 import { countChars, countKeyword, formatPhotoRange, normalizeHashtags } from './text.js';
+import { DEFAULT_DESIGN, DEFAULT_STYLE } from './defaults.js';
 
 export const UNKNOWN = '확인 필요';
 
@@ -14,7 +17,6 @@ const has = (field) => {
 };
 const show = (field) => (has(field) ? v(field) : UNKNOWN);
 
-/** 사진 id → 현재 순서 기준 번호(1부터) */
 export function photoNumberMap(photos) {
   const m = new Map();
   (photos || []).forEach((p, i) => m.set(p.id, i + 1));
@@ -28,51 +30,48 @@ export function photoMarker(photoIds, photos) {
   return r ? `[${r} 삽입]` : '';
 }
 
-/** 📋 기본 정보 블록 (깨비 양식 고정) */
-export function buildInfoBlock(post) {
+const isIntro = (s, i) => s.kind === 'intro' || (i === 0 && s.kind !== 'section');
+const headingVisible = (s, i, style) => !(isIntro(s, i) && style.introHeading === false);
+export const headingText = (s) => `${s.emoji ? `${s.emoji} ` : ''}${s.heading || ''}`.trim();
+
+/** 📋 기본 정보 블록 줄 목록 ({text, bold}) - 실제 글 양식 */
+export function buildInfoLines(post) {
   const r = post.research || {};
   const info = post.info || {};
   const name = has(r.exactName) ? v(r.exactName) : post.input?.name || UNKNOWN;
   const addr = has(r.roadAddress) ? v(r.roadAddress) : post.input?.address || UNKNOWN;
   const building = [v(r.building), v(r.floor)].filter((x) => x && x !== UNKNOWN).join(' ');
-  const lines = [];
-  lines.push('📋 기본 정보');
-  lines.push('');
-  lines.push(`🏢 장소명: ${name}`);
-  lines.push('');
-  lines.push('📍 위치');
-  lines.push(addr);
-  lines.push(building || UNKNOWN);
-  lines.push('');
-  lines.push(`📞 연락처: ${show(r.phone)}`);
-  lines.push('');
-  lines.push('🕒 영업시간');
-  lines.push(show(r.hours));
-  const extra = [];
-  if (has(r.breakTime)) extra.push(`브레이크타임 ${v(r.breakTime)}`);
-  else extra.push(`브레이크타임 ${UNKNOWN}`);
-  if (has(r.lastOrder)) extra.push(`라스트오더 ${v(r.lastOrder)}`);
-  else extra.push(`라스트오더 ${UNKNOWN}`);
-  if (has(r.closedDays)) extra.push(`정기휴무 ${v(r.closedDays)}`);
-  else extra.push(`정기휴무 ${UNKNOWN}`);
-  lines.push(...extra);
-  lines.push('');
-  lines.push('🚗 주차');
-  lines.push(...(info.parkingLines?.length ? info.parkingLines : [show(r.parking)]).slice(0, 2));
-  lines.push('');
-  lines.push('🗓️ 예약 정보');
-  lines.push(...(info.reservationLines?.length ? info.reservationLines : [show(r.reservation)]).slice(0, 2));
-  lines.push('');
-  const feats = (info.features || []).filter((f) => f && f.text);
-  lines.push(`${info.placeEmoji || '🥩'} 장소 특징:`);
-  for (const f of feats.slice(0, 5)) lines.push(`${f.emoji || '✨'} ${f.text}`);
-  return lines.join('\n');
+  const L = (text, bold = false) => ({ text, bold });
+  const lines = [L('📋 기본 정보', true), L(''), L(`🏢 장소명: ${name}`), L(`📍 위치: ${addr}`)];
+  lines.push(L(building || UNKNOWN));
+  lines.push(L(`📞 연락처: ${show(r.phone)}`));
+  lines.push(L('🕒 영업시간:'));
+  lines.push(L(show(r.hours)));
+  lines.push(L(has(r.breakTime) ? `브레이크타임 ${v(r.breakTime)}` : `브레이크타임 ${UNKNOWN}`));
+  lines.push(L(has(r.lastOrder) ? `라스트오더 ${v(r.lastOrder)}` : `라스트오더 ${UNKNOWN}`));
+  if (has(r.closedDays)) lines.push(L(`정기휴무 ${v(r.closedDays)}`));
+  lines.push(L('🚗 주차:'));
+  for (const l of (info.parkingLines?.length ? info.parkingLines : [show(r.parking)]).slice(0, 2)) lines.push(L(l));
+  lines.push(L('🗓️ 예약 정보:'));
+  for (const l of (info.reservationLines?.length ? info.reservationLines : [show(r.reservation)]).slice(0, 2)) lines.push(L(l));
+  lines.push(L(''), L(''));
+  lines.push(L(`${info.placeEmoji || '🥩'} 장소 특징:`, true), L(''));
+  for (const f of (info.features || []).filter((f) => f && f.text).slice(0, 5)) {
+    const parts = f.text.split('\n');
+    lines.push(L(`${f.emoji || '✨'} ${parts[0]}`));
+    for (const p of parts.slice(1)) lines.push(L(p));
+  }
+  return lines;
 }
+export const buildInfoBlock = (post) => buildInfoLines(post).map((l) => l.text).join('\n');
 
+export function recommendItems(post) {
+  return (post.recommend?.items || []).map((i) => i.replace(/^✅\s*/, '').trim()).filter(Boolean);
+}
 export function buildRecommendBlock(post) {
-  const items = (post.recommend?.items || []).filter(Boolean);
+  const items = recommendItems(post);
   if (!items.length) return '';
-  return ['🙋 이런 분들에게 추천합니다', ...items.map((i) => `✅ ${i.replace(/^✅\s*/, '')}`)].join('\n');
+  return ['🙋 이런 분들에게 추천합니다', '', ...items.map((i) => `✅ ${i}`)].join('\n');
 }
 
 export function buildHashtagLine(post) {
@@ -83,62 +82,134 @@ export function sectionText(section) {
   return (section.paragraphs || []).map((p) => (p.text || '').trim()).filter(Boolean).join('\n\n');
 }
 
-/** 본문(소제목+문단)만. 글자 수 집계 대상 */
-export function buildBodyText(post, { photoMarkers = false, headings = true } = {}) {
-  const out = [];
-  for (const s of post.sections || []) {
-    const block = [];
-    if (photoMarkers) {
-      const m = photoMarker(s.photoIds, post.photos);
-      if (m) block.push(m);
-    }
-    if (headings) block.push(`${s.emoji ? `${s.emoji} ` : ''}${s.heading}`.trim(), '');
-    block.push(sectionText(s));
-    out.push(block.join('\n'));
-  }
-  return out.join('\n\n\n');
+export function sponsorNoticeFor(input, templates) {
+  if (!input?.sponsored || input.sponsored === 'none') return '';
+  if (input.sponsorText?.trim()) return input.sponsorText.trim();
+  if (input.sponsored === 'ad') return templates?.ad || '본 포스팅은 업체로부터 원고료를 지원받아 작성된 광고 포스팅이에요';
+  return templates?.sponsored || '본 포스팅은 업체로부터 제품 및 서비스를 무상으로 제공받아 작성되었어요';
+}
+
+export function outroText(post, style) {
+  const t = style.outro ?? DEFAULT_STYLE.outro;
+  if (!t) return '';
+  const sponsored = post.input?.sponsored && post.input.sponsored !== 'none';
+  return t.replace('{sponsored}', sponsored ? style.outroSponsoredMark ?? ' (아니지만)' : '');
+}
+
+/** 사진 묶음 → 줄 단위 (pairs: 2장씩 나란히, 홀수 남으면 1장) */
+export function photoRows(ids, layout) {
+  if (layout !== 'pairs') return ids.map((id) => [id]);
+  const rows = [];
+  for (let i = 0; i < ids.length; i += 2) rows.push(ids.slice(i, i + 2));
+  return rows;
 }
 
 /**
- * 네이버 블로그 붙여넣기용 전체 원고
- * opts: { includeTitle, photoMarkers, infoPosition: 'top'|'afterFirstSection'|'bottom' }
+ * 문서 블록 목록
+ * type: sponsor | photos | sticker | divider | map | heading | text | info | recommend | outro | hashtags
  */
-export function buildFullText(post, opts = {}) {
-  const { includeTitle = false, photoMarkers = false, infoPosition = 'afterFirstSection', sponsorNotice } = opts;
-  const parts = [];
-  if (includeTitle && post.title) parts.push(post.title);
-  const info = post.research || post.info ? buildInfoBlock(post) : '';
+export function buildDocument(post, style = DEFAULT_STYLE) {
+  const design = { ...DEFAULT_DESIGN, ...(style.design || {}) };
+  const order = photoNumberMap(post.photos);
+  const sortIds = (ids) => [...(ids || [])].filter((id) => order.has(id)).sort((a, b) => order.get(a) - order.get(b));
+  const doc = [];
+  const sep = () => {
+    if (design.divider) doc.push({ type: 'divider' });
+    if (design.sticker) doc.push({ type: 'sticker' });
+  };
+  const sponsor = sponsorNoticeFor(post.input, style.sponsorTemplates);
+  if (sponsor && design.sponsorPosition === 'top') doc.push({ type: 'sponsor', text: sponsor });
+  const hasInfo = !!(post.research || post.info);
+  const infoPos = style.infoPosition || 'afterFirstSection';
   const sections = post.sections || [];
-  if (info && infoPosition === 'top') parts.push(info);
+  let mapPending = hasInfo && design.mapAfterInfo;
+  const pushInfo = () => {
+    sep();
+    doc.push({ type: 'info', lines: buildInfoLines(post) });
+  };
+  if (hasInfo && infoPos === 'top') pushInfo();
   sections.forEach((s, i) => {
+    const intro = isIntro(s, i);
+    const ids = sortIds(s.photoIds);
+    if (intro) {
+      if (ids.length) doc.push({ type: 'photos', ids, rows: photoRows(ids, i === 0 ? 'single' : design.photoLayout), sectionId: s.id });
+      if (design.sticker) doc.push({ type: 'sticker' });
+    } else {
+      if (s.major !== false) sep();
+      if (mapPending && (infoPos !== 'bottom')) {
+        doc.push({ type: 'map', name: v(post.research?.exactName) || post.input?.name || '' });
+        mapPending = false;
+      }
+      if (ids.length) doc.push({ type: 'photos', ids, rows: photoRows(ids, design.photoLayout), sectionId: s.id });
+    }
+    if (headingVisible(s, i, style)) doc.push({ type: 'heading', text: headingText(s), sectionId: s.id });
+    const body = sectionText(s);
+    if (body) doc.push({ type: 'text', text: body, sectionId: s.id });
+    if (i === 0 && hasInfo && infoPos === 'afterFirstSection') pushInfo();
+  });
+  if (hasInfo && infoPos === 'bottom') pushInfo();
+  if (post.closing?.include !== false && post.closing?.text) {
+    sep();
+    if (post.closing.heading) doc.push({ type: 'heading', text: post.closing.heading, sectionId: 'closing' });
+    doc.push({ type: 'text', text: post.closing.text.trim(), sectionId: 'closing' });
+  }
+  if (post.recommend?.include !== false && recommendItems(post).length) {
+    sep();
+    doc.push({ type: 'recommend', title: '🙋 이런 분들에게 추천합니다', items: recommendItems(post) });
+  }
+  if (sponsor && design.sponsorPosition !== 'top') doc.push({ type: 'sponsor', text: sponsor });
+  const outro = outroText(post, style);
+  if (outro) {
+    sep();
+    doc.push({ type: 'outro', text: outro });
+  }
+  if (style.hashtagsInBody && post.hashtags?.include !== false && buildHashtagLine(post)) doc.push({ type: 'hashtags', text: buildHashtagLine(post) });
+  return doc;
+}
+
+/** 문서 → 붙여넣기용 텍스트 (markers: 사진·구분선·스티커·지도 자리 안내 포함) */
+export function documentToText(doc, post, { markers = false } = {}) {
+  const map = photoNumberMap(post.photos);
+  const out = [];
+  for (const b of doc) {
+    if (b.type === 'photos') {
+      if (markers) out.push(`[${formatPhotoRange(b.ids.map((id) => map.get(id)))} 삽입]`);
+    } else if (b.type === 'divider') {
+      if (markers) out.push('[구분선]');
+    } else if (b.type === 'sticker') {
+      if (markers) out.push('[스티커]');
+    } else if (b.type === 'map') {
+      if (markers) out.push(`[지도: ${b.name}]`);
+    } else if (b.type === 'info') out.push(b.lines.map((l) => l.text).join('\n'));
+    else if (b.type === 'recommend') out.push([b.title, '', ...b.items.map((i) => `✅ ${i}`)].join('\n'));
+    else out.push(b.text);
+  }
+  return out.join('\n\n').replace(/\n{4,}/g, '\n\n\n').trim();
+}
+
+export function buildFullText(post, opts = {}) {
+  const style = opts.style || { ...DEFAULT_STYLE, infoPosition: opts.infoPosition || DEFAULT_STYLE.infoPosition };
+  const text = documentToText(buildDocument(post, style), post, { markers: opts.photoMarkers });
+  return opts.includeTitle && post.title ? `${post.title}\n\n${text}` : text;
+}
+
+/** 본문(소제목+문단)만. 글자 수·키워드 집계 대상 (보이지 않는 도입부 소제목은 제외) */
+export function buildBodyText(post, { photoMarkers = false, style = DEFAULT_STYLE } = {}) {
+  const out = [];
+  (post.sections || []).forEach((s, i) => {
     const block = [];
     if (photoMarkers) {
       const m = photoMarker(s.photoIds, post.photos);
       if (m) block.push(m);
     }
-    block.push(`${s.emoji ? `${s.emoji} ` : ''}${s.heading}`.trim(), '');
+    if (headingVisible(s, i, style)) block.push(headingText(s), '');
     block.push(sectionText(s));
-    parts.push(block.join('\n'));
-    if (i === 0 && info && infoPosition === 'afterFirstSection') parts.push(info);
+    out.push(block.join('\n'));
   });
-  if (info && infoPosition === 'bottom') parts.push(info);
-  if (post.closing?.include !== false && post.closing?.text) {
-    const heading = post.closing.heading || '📝 마무리 총평';
-    parts.push(`${heading}\n\n${post.closing.text.trim()}`);
-  }
-  if (post.recommend?.include !== false) {
-    const r = buildRecommendBlock(post);
-    if (r) parts.push(r);
-  }
-  if (sponsorNotice) parts.push(sponsorNotice);
-  if (post.hashtags?.include !== false) {
-    const h = buildHashtagLine(post);
-    if (h) parts.push(h);
-  }
-  return parts.join('\n\n\n').replace(/\n{4,}/g, '\n\n\n').trim();
+  return out.join('\n\n\n');
 }
 
-/** 붙여넣기용 HTML (네이버 스마트에디터가 줄/빈 줄을 문단으로 인식하도록) */
+/** 붙여넣기용 HTML (복사용: 줄마다 문단) */
 export function textToClipboardHtml(text) {
   const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   return text
@@ -147,10 +218,17 @@ export function textToClipboardHtml(text) {
     .join('');
 }
 
-export function sponsorNoticeFor(input, templates) {
-  if (!input?.sponsored || input.sponsored === 'none') return '';
-  if (input.sponsored === 'ad') return templates?.ad || '본 포스팅은 광고를 포함하고 있으며 업체로부터 원고료를 지원받아 작성되었어요';
-  return templates?.sponsored || '본 포스팅은 업체로부터 제품 및 서비스를 무상으로 제공받아 작성되었어요';
+/** 디자인 프리셋을 적용한 HTML (네이버 입력용: 정렬·굵게·구분선) */
+export function blockToHtml(b, design = DEFAULT_DESIGN) {
+  const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const align = design.align || 'center';
+  const color = design.textColor && design.textColor !== '#333333' ? `color:${design.textColor};` : '';
+  const p = (t, bold) => (t.trim() ? `<p style="text-align:${align};${color}">${bold ? `<b>${esc(t)}</b>` : esc(t)}</p>` : `<p style="text-align:${align}"><br></p>`);
+  if (b.type === 'heading') return p(b.text, design.headingBold !== false);
+  if (b.type === 'info') return b.lines.map((l) => p(l.text, l.bold)).join('');
+  if (b.type === 'recommend') return [p(b.title, true), p(''), ...b.items.map((i) => p(`✅ ${i}`))].join('');
+  if (b.type === 'divider') return '<hr>';
+  return (b.text || '').split('\n').map((l) => p(l)).join('');
 }
 
 /** 키워드 목표 목록 (본문 키워드 + 지정 횟수) */
@@ -160,12 +238,12 @@ export function keywordTargets(post, defaultCount = 4) {
     .map((k) => ({ kw: k.kw.trim(), target: Number(k.count) > 0 ? Number(k.count) : defaultCount }));
 }
 
-/** 영역별 키워드 집계 */
-export function keywordReport(post, defaultCount = 4) {
+/** 영역별 키워드 집계 (본문 충족 여부는 본문만 기준) */
+export function keywordReport(post, defaultCount = 4, style = DEFAULT_STYLE) {
   const areas = {
     title: post.title || '',
     info: post.research || post.info ? buildInfoBlock(post) : '',
-    body: buildBodyText(post),
+    body: buildBodyText(post, { style }),
     closing: post.closing?.include !== false ? post.closing?.text || '' : '',
     recommend: post.recommend?.include !== false ? buildRecommendBlock(post) : '',
     hashtags: post.hashtags?.include !== false ? buildHashtagLine(post) : '',
@@ -174,48 +252,33 @@ export function keywordReport(post, defaultCount = 4) {
   const rows = keywordTargets(post, defaultCount).map(({ kw, target }) => {
     const counts = Object.fromEntries(Object.entries(areas).map(([k, t]) => [k, countKeyword(t, kw)]));
     const body = counts.body;
-    return {
-      kw,
-      target,
-      counts,
-      actual: body,
-      status: body === target ? '충족' : body < target ? '부족' : '초과',
-    };
+    return { kw, target, counts, actual: body, status: body === target ? '충족' : body < target ? '부족' : '초과' };
   });
   const titleRows = titleKws.map((kw) => ({ kw, inTitle: countKeyword(areas.title, kw) > 0 }));
   return { rows, titleRows };
 }
 
-/** 본문 글자 수 (제목/기본정보/총평/추천/해시태그 제외) */
-export function bodyCharCount(post) {
-  return countChars(buildBodyText(post));
+export function bodyCharCount(post, style = DEFAULT_STYLE) {
+  return countChars(buildBodyText(post, { style }));
 }
 
-/**
- * 네이버 글쓰기 화면에 넣을 순서대로 블록 만들기 (사진 → 소제목+본문 → … → 총평 → 추천 → 해시태그)
- * @returns {({type:'text', text:string}|{type:'photos', ids:string[]})[]}
- */
-export function buildNaverBlocks(post, { infoPosition = 'afterFirstSection', sponsorNotice } = {}) {
+/** 네이버 글쓰기 입력 순서 블록 (문서 그대로, 스티커·지도는 직접 추가 안내용으로만 남김) */
+export function buildNaverBlocks(post, style = DEFAULT_STYLE) {
+  const design = { ...DEFAULT_DESIGN, ...(style.design || {}) };
   const blocks = [];
-  const pushText = (t) => {
-    if (!t) return;
-    const last = blocks[blocks.length - 1];
-    if (last?.type === 'text') last.text += `\n\n\n${t}`;
-    else blocks.push({ type: 'text', text: t });
-  };
-  const order = photoNumberMap(post.photos);
-  const info = post.research || post.info ? buildInfoBlock(post) : '';
-  if (info && infoPosition === 'top') pushText(info);
-  (post.sections || []).forEach((s, i) => {
-    const ids = [...(s.photoIds || [])].filter((id) => order.has(id)).sort((a, b) => order.get(a) - order.get(b));
-    if (ids.length) blocks.push({ type: 'photos', ids });
-    pushText(`${s.emoji ? `${s.emoji} ` : ''}${s.heading}`.trim() + `\n\n${sectionText(s)}`);
-    if (i === 0 && info && infoPosition === 'afterFirstSection') pushText(info);
-  });
-  if (info && infoPosition === 'bottom') pushText(info);
-  if (post.closing?.include !== false && post.closing?.text) pushText(`${post.closing.heading || '📝 마무리 총평'}\n\n${post.closing.text.trim()}`);
-  if (post.recommend?.include !== false) pushText(buildRecommendBlock(post));
-  if (sponsorNotice) pushText(sponsorNotice);
-  if (post.hashtags?.include !== false) pushText(buildHashtagLine(post));
+  for (const b of buildDocument(post, style)) {
+    if (b.type === 'photos') blocks.push({ type: 'photos', ids: b.ids, rows: b.rows });
+    else if (b.type === 'sticker' || b.type === 'map') blocks.push({ type: b.type, name: b.name });
+    else if (b.type === 'divider') blocks.push({ type: 'divider' });
+    else {
+      const html = blockToHtml(b, design);
+      const text = b.type === 'info' ? b.lines.map((l) => l.text).join('\n') : b.type === 'recommend' ? [b.title, '', ...b.items.map((i) => `✅ ${i}`)].join('\n') : b.text;
+      const last = blocks[blocks.length - 1];
+      if (last?.type === 'text') {
+        last.text += `\n\n${text}`;
+        last.html += `<p style="text-align:${design.align}"><br></p>${html}`;
+      } else blocks.push({ type: 'text', text, html });
+    }
+  }
   return blocks;
 }

@@ -1,0 +1,139 @@
+{
+  "analyzedAt": "2026-12-18",
+  "source": "https://blog.naver.com/ggaeb_ee (맛집 글 9개)",
+  "version": 2,
+  "referenceUrl": "https://blog.naver.com/ggaeb_ee/224520143168",
+  "analysis": null,
+  "localStats": null,
+  "builtinAnalysis": true,
+  "greeting": "안녕하세요~!",
+  "introHeading": false,
+  "preferredEndings": [
+    "~했어요",
+    "~같았어요",
+    "~더라구요",
+    "~괜찮겠더라구요",
+    "~이랄까?",
+    "살짝 아쉬웠달까",
+    "뭔가 이런 느낌이랄까?",
+    "개인적으로는",
+    "제 취향에는",
+    "생각보다 괜찮았어요",
+    "~좋을 듯해요",
+    "~좋았구요",
+    "~주문했구요",
+    "~잖아요",
+    "꽤",
+    "특히",
+    "살짝",
+    "딱",
+    "역시",
+    "은근"
+  ],
+  "bannedExpressions": [
+    "~답니다",
+    "ㅎㅎ",
+    "~했고요",
+    "~좋았고요",
+    "~는데요",
+    "~데요",
+    "좋을 듯!",
+    "입안 가득 풍미가 퍼졌어요",
+    "오감을 만족시키는",
+    "특별한 미식 경험",
+    "완벽한 조화를 이루는",
+    "잊지 못할 맛",
+    "무조건 방문해야 하는",
+    "인생 맛집",
+    "완벽 그 자체",
+    "오감을 사로잡는",
+    "단순한 식사를 넘어"
+  ],
+  "extraRules": [
+    "'~고요'보다는 '~구요'를 사용",
+    "'~는데요'보다는 '~는데'로 자연스럽게 연결",
+    "느낌표와 물음표는 필요할 때만 (실제 글: 줄당 약 0.03개)",
+    "문장 끝에 마침표를 넣지 않음",
+    "좋았던 점과 아쉬웠던 점을 함께 솔직하게 (예: 취향에 맞지는 않았지만 신기한 경험이었어요)",
+    "가끔만 귀여운 말투 (요기는, 요롷게, ~었슴둥, 문장 끝 :) ) - 글 전체에서 1~2번",
+    "20대 여성 맛집 블로거의 친근하고 솔직한 말투"
+  ],
+  "preferredEmojis": "📍 🏠 🏛️ 🪑 🚪 📖 🥢 🥩 🔥 🐟 🍲 ❤️ 🤤 ✨ 📋 🙋 ✅",
+  "lineMin": 10,
+  "lineMax": 13,
+  "lineHardMax": 15,
+  "paraMin": 2,
+  "paraMax": 4,
+  "targetMin": 3500,
+  "targetMax": 4000,
+  "keywordDefaultCount": 4,
+  "infoPosition": "afterFirstSection",
+  "infoTemplateNote": "📋 기본 정보(굵게) → 빈 줄 → 🏢 장소명: / 📍 위치: 주소(같은 줄) + 건물·층(다음 줄) / 📞 연락처: / 🕒 영업시간: + 운영시간·브레이크타임·라스트오더 줄 / 🚗 주차: + 1~2줄 / 🗓️ 예약 정보: + 1~2줄 → 빈 줄 2개 → 대표이모지 장소 특징:(굵게) → 빈 줄 → 특징 5개 (빈 줄 없이, 길면 2줄)",
+  "closingHeading": "",
+  "closingRules": [
+    "앞서 쓴 내용을 기계적으로 반복하지 않기",
+    "좋았던 메뉴 → 아쉬웠던 점 → 어떤 분께 추천하는지 → 키워드가 들어간 마무리 순서",
+    "실제 경험과 확인된 사실 중심, 과도한 홍보성 표현 금지",
+    "편안한 1인칭 존댓말, 마침표 없이",
+    "본문 필수 키워드를 각각 약 1회씩 자연스럽게 포함"
+  ],
+  "recommendCount": 5,
+  "recommendExample": [
+    "다양한 소고기 부위의 어복쟁반 맛집을 찾는 분",
+    "콜키지 프리 압구정역 맛집을 찾는 분",
+    "개별 룸이 있는 압구정 회식장소를 찾는 분",
+    "평양냉면과 이북식 요리를 좋아하는 분",
+    "가족 외식이나 단체 모임 장소를 찾는 분"
+  ],
+  "recommendKeywords": true,
+  "outro": "이상으로 내돈내산{sponsored}\n솔직후기였습니다\n공감&댓글 환영해요 ♡\n서이추 환영해요 ♡",
+  "outroSponsoredMark": " (아니지만)",
+  "hashtagMin": 30,
+  "hashtagMax": 30,
+  "hashtagsInBody": false,
+  "sponsorTemplates": {
+    "sponsored": "본 포스팅은 업체로부터 제품 및 서비스를 무상으로 제공받아 작성되었어요",
+    "ad": "본 포스팅은 업체로부터 원고료를 지원받아 작성된 광고 포스팅이에요"
+  },
+  "design": {
+    "align": "center",
+    "fontFamily": "default",
+    "fontSize": 15,
+    "headingSize": 15,
+    "headingBold": true,
+    "textColor": "#333333",
+    "accentColor": "",
+    "lineHeight": 1.8,
+    "paragraphGap": 1,
+    "divider": true,
+    "dividerStyle": "line2",
+    "sticker": true,
+    "photoLayout": "pairs",
+    "photoSize": "default",
+    "mapAfterInfo": true,
+    "quote": false,
+    "coverPosition": "top",
+    "sponsorPosition": "top"
+  },
+  "byType": {
+    "카페": {
+      "extraRules": [
+        "카페는 기본 정보 장소 특징 이모지를 ☕로",
+        "음료·디저트 사진 위주 구성, 좌석·콘센트·분위기 정보 포함"
+      ]
+    },
+    "제품 리뷰": {
+      "extraRules": [
+        "매장 기본 정보 대신 제품 정보(제품명, 용량, 가격, 구매처) 블록",
+        "개봉 → 구성 → 사용 → 장단점 순서"
+      ]
+    },
+    "여행": {
+      "extraRules": [
+        "장소 기본 정보에 입장료·이용 시간·가는 법 포함",
+        "동선 순서대로 구성"
+      ]
+    }
+  },
+  "learnedRules": []
+}

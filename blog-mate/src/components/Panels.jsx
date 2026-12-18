@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { AutoTextarea, Busy, Card, CopyButton, ErrorBox, TagInput, useApp, useTask } from './common.jsx';
 import PhotoUploader from './PhotoUploader.jsx';
-import { PHOTO_CATEGORIES, uid } from '../lib/defaults.js';
+import { PHOTO_CATEGORIES, POST_TYPES, uid } from '../lib/defaults.js';
 import {
   bodyCharCount, buildBodyText, buildHashtagLine, buildInfoBlock, buildRecommendBlock, keywordReport, photoMarker, sectionText, UNKNOWN,
 } from '../lib/compose.js';
@@ -23,17 +23,25 @@ export function InputForm({ post, setPost, onError }) {
   const kws = inp.bodyKeywords || [];
   return (
     <>
-      <Card title="🏠 매장 정보 입력" hint="필수 항목은 3개뿐이에요">
+      <Card title="🏠 기본 입력 정보" id="input" hint="필수는 매장명·주소·사진 3가지뿐이에요">
+        <div className="row" style={{ marginBottom: 10 }}>
+          <span className="small">포스팅 유형</span>
+          {POST_TYPES.map((t) => (
+            <span key={t} className={`chip ${(inp.type || '맛집') === t ? 'on' : ''}`} onClick={() => set('type', t)}>
+              {t}
+            </span>
+          ))}
+        </div>
         <div className="grid2">
           <label className="field">
             <span>
-              가게명 <b>*</b>
+              {inp.type === '제품 리뷰' ? '제품명' : '매장명'} <b>*</b>
             </span>
             <input className="input" value={inp.name} onChange={(e) => set('name', e.target.value)} placeholder="예: 깨비식당 강남점" data-testid="input-name" />
           </label>
           <label className="field">
             <span>
-              가게 주소 <b>*</b>
+              {inp.type === '제품 리뷰' ? '구매처·브랜드' : '주소'} <b>*</b>
             </span>
             <input className="input" value={inp.address} onChange={(e) => set('address', e.target.value)} placeholder="예: 서울 강남구 테헤란로 123" data-testid="input-address" />
           </label>
@@ -47,13 +55,25 @@ export function InputForm({ post, setPost, onError }) {
                 <input className="input" type="date" value={inp.visitDate} onChange={(e) => set('visitDate', e.target.value)} />
               </label>
               <label className="field">
-                <span>협찬 및 광고 여부</span>
-                <select className="input" value={inp.sponsored} onChange={(e) => set('sponsored', e.target.value)}>
+                <span>방문 인원</span>
+                <input className="input" value={inp.people || ''} onChange={(e) => set('people', e.target.value)} placeholder="예: 3명 (친구들과)" />
+              </label>
+            </div>
+            <div className="grid2">
+              <label className="field">
+                <span>체험단·협찬 여부</span>
+                <select className="input" value={inp.sponsored} onChange={(e) => set('sponsored', e.target.value)} data-testid="sponsored">
                   <option value="none">해당 없음 (내돈내산)</option>
-                  <option value="sponsored">협찬 (제품·서비스 제공)</option>
+                  <option value="sponsored">체험단·협찬 (제품·서비스 제공)</option>
                   <option value="ad">광고 (원고료 지원)</option>
                 </select>
               </label>
+              {inp.sponsored !== 'none' && (
+                <label className="field">
+                  <span>협찬 문구 (비우면 기본 문구)</span>
+                  <input className="input" value={inp.sponsorText || ''} onChange={(e) => set('sponsorText', e.target.value)} placeholder="예: 업체로부터 식사를 제공받아 작성한 솔직 후기예요" />
+                </label>
+              )}
             </div>
             <label className="field">
               <span>주문한 메뉴</span>
@@ -99,9 +119,22 @@ export function InputForm({ post, setPost, onError }) {
               <AutoTextarea value={inp.mission} onChange={(v) => set('mission', v)} placeholder="예: 대표 메뉴 사진 3장 이상, 지도 첨부" />
             </label>
             <label className="field">
-              <span>직접 느낀 맛과 분위기 (내 실제 경험)</span>
-              <AutoTextarea value={inp.taste} onChange={(v) => set('taste', v)} placeholder="예: 고기가 촉촉하고 부드러웠음, 음악이 잔잔해서 대화하기 좋았음" />
+              <span>실제 방문 경험 (맛·분위기·서비스 등 내가 느낀 것)</span>
+              <AutoTextarea value={inp.experience || inp.taste || ''} onChange={(v) => set('experience', v)} placeholder="예: 꼬리수육이 쫄깃했고 유통은 취향에 안 맞았음, 룸이 넓어서 회식하기 좋았음" data-testid="experience" />
             </label>
+            <div className="field">
+              <span className="small">문단별 경험 (적으면 이 개수와 순서대로 소제목을 만들어요)</span>
+              {(inp.experienceBlocks || []).map((b, i) => (
+                <div className="row" key={i}>
+                  <span className="small">{i + 1}.</span>
+                  <input className="input grow" value={b} onChange={(e) => set('experienceBlocks', inp.experienceBlocks.map((x, j) => (j === i ? e.target.value : x)))} placeholder="예: 압구정역 2번 출구 근처, 발렛 4,000원" />
+                  <button className="btn sm" onClick={() => set('experienceBlocks', inp.experienceBlocks.filter((_, j) => j !== i))}>✕</button>
+                </div>
+              ))}
+              <div>
+                <button className="btn sm" onClick={() => set('experienceBlocks', [...(inp.experienceBlocks || []), ''])}>＋ 문단 경험 추가</button>
+              </div>
+            </div>
             <div className="grid2">
               <label className="field">
                 <span>좋았던 점</span>
@@ -113,7 +146,7 @@ export function InputForm({ post, setPost, onError }) {
               </label>
             </div>
             <label className="field">
-              <span>기타 전달 사항</span>
+              <span>추가 요청 사항</span>
               <AutoTextarea value={inp.etc} onChange={(v) => set('etc', v)} />
             </label>
             <div className="grid2">
@@ -129,8 +162,21 @@ export function InputForm({ post, setPost, onError }) {
           </div>
         </details>
       </Card>
-      <Card title="📷 방문 사진" hint="필수 · 업로드 순서가 기본 순서예요" badge={<span className="badge">{post.photos.length}장</span>}>
-        <PhotoUploader photos={post.photos} maxSize={settings.imageMaxSize} onChange={(photos) => setPost((p) => ({ ...p, photos }))} onError={onError} />
+      <Card title="📷 방문 사진" id="photos-upload" hint="필수 · 업로드 순서가 기본 순서예요 · ★ 대표 사진 · 아래 칸에 사진별 메모" badge={<span className="badge">{post.photos.length}장</span>}>
+        <PhotoUploader
+          photos={post.photos}
+          maxSize={settings.imageMaxSize}
+          coverId={post.coverPhotoId || post.sections?.[0]?.photoIds?.[0]}
+          onSetCover={(id) =>
+            setPost((p) => {
+              // 대표 사진은 도입부 맨 앞으로 (다른 단락에서는 빼기)
+              const move = (list) => list.map((s, i) => (i === 0 ? { ...s, photoIds: [id, ...(s.photoIds || []).filter((x) => x !== id)] } : { ...s, photoIds: (s.photoIds || []).filter((x) => x !== id) }));
+              return { ...p, coverPhotoId: id, sections: p.sections?.length ? move(p.sections) : p.sections, outline: p.outline?.length ? move(p.outline) : p.outline };
+            })
+          }
+          onChange={(photos) => setPost((p) => ({ ...p, photos }))}
+          onError={onError}
+        />
       </Card>
     </>
   );
@@ -493,6 +539,12 @@ export function OutlinePanel({ post, setPost, style }) {
             <button className="btn sm" onClick={() => move(i, 1)} aria-label="아래로">
               ▼
             </button>
+            {s.kind !== 'intro' && (
+              <label className="row small" title="큰 단락이면 구분선·스티커로 시작해요 (음식 소제목끼리는 보통 이어짐)">
+                <input type="checkbox" checked={s.major !== false} onChange={(e) => setList((l) => l.map((x) => (x.id === s.id ? { ...x, major: e.target.checked } : x)))} />
+                구분선
+              </label>
+            )}
             <button className="btn sm danger" onClick={() => confirm('이 소제목을 삭제할까요?') && setList((l) => l.filter((x) => x.id !== s.id))}>
               삭제
             </button>
@@ -585,7 +637,7 @@ export function BodyPanel({ post, setPost, style }) {
     const next = await PL.runBody(post, style);
     setPost((cur) => ({ ...cur, sections: next.sections, questions: next.questions }));
   });
-  const counts = bodyCharCount(post);
+  const counts = bodyCharCount(post, style);
   return (
     <Card
       title="📝 블로그 본문"
@@ -594,7 +646,7 @@ export function BodyPanel({ post, setPost, style }) {
       actions={
         <>
           <RegenBtn onClick={writeAll} disabled={!!t.busy || !(post.outline?.length || post.sections?.length)} label={post.sections.length ? '본문 전체 다시 쓰기' : '본문 작성'} />
-          <CopyButton text={() => buildBodyText(post)} label="본문 복사" />
+          <CopyButton text={() => buildBodyText(post, { style })} label="본문 복사" />
         </>
       }
     >
@@ -603,10 +655,15 @@ export function BodyPanel({ post, setPost, style }) {
       {post.sections.map((s, i) => (
         <div key={s.id} className="section-box" data-testid="section">
           {photoMarker(s.photoIds, post.photos) && <span className="marker">{photoMarker(s.photoIds, post.photos)}</span>}
+          {s.kind === 'intro' && style.introHeading === false ? (
+            <div className="small" style={{ marginBottom: 4 }}>📝 도입부 (실제 글처럼 소제목 없이 시작해요)</div>
+          ) : (
           <div className="row">
+            {s.major === false && <span className="badge" title="구분선 없이 앞 단락에 이어짐">이어짐</span>}
             <input className="input" style={{ width: 56 }} value={s.emoji} onChange={(e) => setPost((cur) => ({ ...cur, sections: cur.sections.map((x) => (x.id === s.id ? { ...x, emoji: e.target.value } : x)) }))} />
             <input className="input grow" style={{ fontWeight: 700 }} value={s.heading} onChange={(e) => setPost((cur) => ({ ...cur, sections: cur.sections.map((x) => (x.id === s.id ? { ...x, heading: e.target.value } : x)) }))} />
           </div>
+          )}
           {s.paragraphs.map((p, j) => (
             <ParagraphEditor key={p.id} p={p} sIdx={i} pIdx={j} post={post} setPost={setPost} style={style} onRegen={regenPara} busy={!!t.busy} />
           ))}
@@ -751,7 +808,7 @@ export function HashtagPanel({ post, setPost, style }) {
         <>
           {h && <IncludeToggle checked={h.include !== false} onChange={(v) => setPost((p) => ({ ...p, hashtags: { ...p.hashtags, include: v } }))} />}
           <RegenBtn onClick={run} disabled={!!t.busy} label={h ? '다시 생성' : '생성'} />
-          <CopyButton text={line} />
+          <CopyButton text={line} label="태그 복사" />
         </>
       }
     >
@@ -767,7 +824,7 @@ export function HashtagPanel({ post, setPost, style }) {
               setDraft(null);
             }}
           />
-          <p className="small">검색량 데이터는 연결되어 있지 않아서 태그별 유입 효과는 알 수 없어요</p>
+          <p className="small">{style.hashtagsInBody ? '본문 맨 끝에 들어가요' : '실제 글처럼 네이버 발행 화면의 태그 칸에 붙여넣어요 (태그는 글당 최대 30개)'} · 검색량 데이터는 연결되어 있지 않아서 태그별 유입 효과는 알 수 없어요</p>
         </>
       )}
     </Card>
@@ -777,7 +834,7 @@ export function HashtagPanel({ post, setPost, style }) {
 // ─────────────────────────────── 키워드 현황
 export function KeywordPanel({ post, setPost, style }) {
   const t = useTask();
-  const { rows, titleRows } = keywordReport(post, style.keywordDefaultCount);
+  const { rows, titleRows } = keywordReport(post, style.keywordDefaultCount, style);
   const fix = () => t.run('키워드 횟수 맞추는 중', async () => {
     const next = await PL.runKeywordFix(post, style);
     const byId = new Map(next.sections.map((s) => [s.id, s]));
@@ -855,7 +912,7 @@ export function KeywordPanel({ post, setPost, style }) {
 
 // ─────────────────────────────── 글자 수
 export function CountPanel({ post, style }) {
-  const body = bodyCharCount(post);
+  const body = bodyCharCount(post, style);
   const min = post.input.targetMin || style.targetMin;
   const max = post.input.targetMax || style.targetMax;
   const status = body.withoutSpaces < min ? '부족' : body.withoutSpaces > max ? '초과' : '목표 범위';
