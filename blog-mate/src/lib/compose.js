@@ -47,8 +47,9 @@ export function buildInfoLines(post) {
   lines.push(L(`📞 연락처: ${show(r.phone)}`));
   lines.push(L('🕒 영업시간:'));
   lines.push(L(show(r.hours)));
-  lines.push(L(has(r.breakTime) ? `브레이크타임 ${v(r.breakTime)}` : `브레이크타임 ${UNKNOWN}`));
-  lines.push(L(has(r.lastOrder) ? `라스트오더 ${v(r.lastOrder)}` : `라스트오더 ${UNKNOWN}`));
+  const labeled = (label, f) => (has(f) ? (v(f).includes(label) ? v(f) : `${label} ${v(f)}`) : `${label} ${UNKNOWN}`);
+  lines.push(L(labeled('브레이크타임', r.breakTime)));
+  lines.push(L(labeled('라스트오더', r.lastOrder)));
   if (has(r.closedDays)) lines.push(L(`정기휴무 ${v(r.closedDays)}`));
   lines.push(L('🚗 주차:'));
   for (const l of (info.parkingLines?.length ? info.parkingLines : [show(r.parking)]).slice(0, 2)) lines.push(L(l));

@@ -262,3 +262,12 @@ test('스타일 마이그레이션: 예전 저장값의 참고 원고·학습 �
   assert.equal(m.closingHeading, '');
   assert.equal(m.design.align, 'center');
 });
+
+test('기본 정보: "별도 브레이크타임 없음" 같은 값은 이름을 두 번 붙이지 않음', async () => {
+  const { buildInfoBlock } = await import('../src/lib/compose.js');
+  const post = samplePost();
+  post.research = { ...post.research, breakTime: { value: '별도 브레이크타임 없음 (방문 전 확인 권장)' }, lastOrder: { value: '라스트오더 22:00' } };
+  const b = buildInfoBlock(post);
+  assert.ok(b.includes('\n별도 브레이크타임 없음 (방문 전 확인 권장)\n'), b);
+  assert.ok(b.includes('\n라스트오더 22:00\n') && !b.includes('라스트오더 라스트오더'));
+});

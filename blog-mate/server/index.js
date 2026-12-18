@@ -76,14 +76,14 @@ app.get(
 // 1. 매장 정보 조사
 app.post(
   '/api/research',
-  route(async ({ name, address }) => {
+  route(async ({ name, address, userFacts }) => {
     need(name && address, '가게명과 주소를 입력해 주세요');
     if ((process.env.WEB_SEARCH || 'on') === 'off')
       throw new AppError('웹 검색이 꺼져 있어요 (WEB_SEARCH=off). 매장 정보를 직접 입력해 주세요', { status: 503, code: 'search_off', retryable: false });
     // 네이버·카카오 장소 API 키가 있으면 먼저 공식 데이터 조회 → Claude 조사에 근거로 제공
     const st = providerStatus();
     const official = st.naverSearch || st.kakaoLocal ? await findPlaces(name, address) : null;
-    const { data, searchResults, usage } = await callClaude(P.researchTask({ name, address, places: official?.places || [] }));
+    const { data, searchResults, usage } = await callClaude(P.researchTask({ name, address, places: official?.places || [], userFacts: (userFacts || '').slice(0, 3000) }));
     // 검색 도구가 실제로 반환한 URL만 출처 목록에 남김 (모델이 만든 URL 검증)
     const seen = new Set(searchResults.map((r) => r.url));
     const sources = (data.sources || []).map((s) => ({ ...s, verifiedBySearch: seen.has(s.url) }));

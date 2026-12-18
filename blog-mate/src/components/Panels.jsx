@@ -248,7 +248,12 @@ export function ResearchPanel({ post, setPost }) {
                       <input className="input" value={f.value || ''} onChange={(e) => setField(k, e.target.value)} style={unknown ? { borderColor: 'var(--warn)' } : null} />
                     </td>
                     <td className="small" style={{ wordBreak: 'break-all' }}>
-                      {unknown ? <span className="badge warn">확인 필요</span> : f.source}
+                      {unknown ? <span className="badge warn">확인 필요</span> : (
+                        <>
+                          {f.source}
+                          {(f.confidence === '확인 권장' || /방문 전 확인/.test(f.value || '')) && <span className="badge" style={{ marginLeft: 4 }}>방문 전 확인 권장</span>}
+                        </>
+                      )}
                     </td>
                   </tr>
                 );

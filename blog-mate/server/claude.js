@@ -81,6 +81,8 @@ export async function callClaude({ system, content, schema, tools, effort = 'med
         if (b.type === 'web_search_tool_result' && Array.isArray(b.content)) {
           for (const r of b.content) if (r.url) searchResults.push({ title: r.title, url: r.url });
         }
+        // web_fetch 로 직접 연 페이지도 실제로 확인한 출처로 인정
+        if (b.type === 'web_fetch_tool_result' && b.content?.url) searchResults.push({ title: b.content.document?.title || b.content.url, url: b.content.url });
       }
       if (msg.stop_reason === 'pause_turn') {
         messages.push({ role: 'assistant', content: msg.content });

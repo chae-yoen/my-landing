@@ -45,7 +45,17 @@ function ctx(post, style, extra = {}) {
 
 // 1단계 매장 정보 조사
 export async function runResearch(post) {
-  const { research } = await api('research', { name: post.input.name, address: post.input.address });
+  // 깨비가 직접 적은 방문 정보(경험·메모·추가 요청)도 조사 근거로 함께 보냄
+  const i = post.input;
+  const userFacts = [
+    i.visitDate && `방문 날짜: ${i.visitDate}`,
+    i.experience && `방문 경험: ${i.experience}`,
+    ...(i.experienceBlocks || []).filter(Boolean).map((b) => `문단 경험: ${b}`),
+    i.menus && `주문 메뉴: ${i.menus}`,
+    i.etc && `추가 메모: ${i.etc}`,
+    ...(post.photos || []).filter((p) => p.memo).map((p) => `사진 메모: ${p.memo}`),
+  ].filter(Boolean).join('\n');
+  const { research } = await api('research', { name: i.name, address: i.address, userFacts });
   return { ...post, research, researchMode: 'web', category: research.category || post.category };
 }
 

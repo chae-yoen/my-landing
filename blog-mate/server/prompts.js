@@ -175,23 +175,29 @@ function sectionsDump(sections) {
 // ────────────────────────────────────────────────────────────
 // 1. 매장 정보 조사 (웹 검색)
 // ────────────────────────────────────────────────────────────
-export function researchTask({ name, address, places = [] }) {
-  const field = '{"value": "...", "source": "출처 이름 또는 URL"}';
+export function researchTask({ name, address, places = [], userFacts = '' }) {
+  const field = '{"value": "...", "source": "출처 이름 또는 URL", "confidence": "확인됨|확인 권장|확인 필요"}';
   const system = `당신은 매장 정보를 검증하는 꼼꼼한 리서처입니다. 오늘 날짜는 ${today()} 입니다.
 웹 검색으로 매장의 사실 정보를 조사하세요.
-출처 우선순위: 네이버 플레이스(map.naver.com, m.place.naver.com) > 매장 공식 홈페이지 > 공식 SNS(인스타그램 등) > 실제 예약 플랫폼(캐치테이블, 네이버 예약, 테이블링 등) > 카카오맵 등 지도 서비스
+출처 우선순위: 블로거가 직접 방문해서 확인한 정보 > 네이버·카카오 공식 장소 API > 네이버 플레이스·카카오맵 > 매장 공식 홈페이지·공식 SNS > 예약 플랫폼(캐치테이블, 네이버 예약, 테이블링 등) > 맛집 정보 사이트(다이닝코드, 식신 등) > 최근 1년 안의 방문 후기 여러 개
+검색 요령:
+- 네이버 플레이스 페이지는 열리지 않는 경우가 많으니 '매장명 + 영업시간/주차/예약/전화번호'처럼 항목별로 검색하고, 예약 플랫폼·공식 SNS·카카오맵 장소 페이지를 web_fetch로 직접 열어 확인
+- 검색 횟수를 아끼도록 한 번에 여러 항목이 나오는 페이지를 우선 열기
 규칙:
 - 같은 이름의 지점이 여러 곳이면 입력 주소와 일치하는 지점만 사용하고, 어떻게 판별했는지 branchNote에 적기
-- 개인 블로그 후기·감상은 사실 정보 출처로 쓰지 않기 (맛 평가, 분위기 감상 등 수집 금지)
-- 확인하지 못한 항목은 value를 정확히 "확인 필요"로, source는 ""로
-- 출처끼리 정보가 다르면 더 공식적인 쪽을 쓰고 notes에 차이를 적기
-- 추측 금지. 정보가 오래돼 보이면 notes에 적기`;
+- 맛·분위기·서비스 같은 감상은 수집하지 않기 (사실 정보만)
+- 주차·발렛·예약 방법처럼 사실 정보가 개인 후기에만 있으면, 최근 1년 안의 후기 2곳 이상에서 같은 내용일 때만 쓰고 source에 "방문 후기 2곳 이상 (날짜)"처럼 적고 confidence "확인 권장"
+- 출처끼리 정보가 다르면 '확인 필요'로 비우지 말고 가장 공식적이고 최근인 값을 쓰고 confidence "확인 권장", value 끝에 " (방문 전 확인 권장)"을 붙이고 notes에 차이를 적기 (깨비 실제 글 방식: "라스트오더 20:40 (방문 전 확인 권장)")
+- 브레이크타임이 공식 출처에 없고 영업시간이 이어져 있으면 "별도 브레이크타임 없음 (방문 전 확인 권장)"
+- 전화번호는 공식 API에 없더라도 지도 서비스·공식 페이지·114 등 2곳 이상에서 같으면 사용
+- 어디에서도 찾지 못한 항목만 value를 정확히 "확인 필요"로, source는 ""
+- 추측 금지`;
   const official = places.length
     ? `\n# 네이버·카카오 공식 장소 API 결과 (신뢰도 높음, 입력 주소와 일치하는 지점을 우선 사용하고 source에 API 이름을 적기)\n${places.slice(0, 6).map((p) => `- [${p.provider}] ${p.name} / ${p.roadAddress || p.address} / 전화 ${p.phone || '없음'} / ${p.category} / 주소 일치도 ${Math.round(p.match * 100)}%`).join('\n')}\n`
     : '';
   const user = `가게명: ${name}
 입력 주소: ${address}
-${official}
+${official}${userFacts ? `\n# 블로거가 직접 방문해서 확인한 정보 (가장 신뢰도 높음, 해당 항목은 source를 "직접 방문 확인"으로)\n${userFacts}\n` : ''}
 조사가 끝나면 마지막에 아래 형식의 JSON 하나만 \`\`\`json 코드블록으로 출력하세요.
 각 필드는 ${field} 형식입니다.
 {
@@ -214,9 +220,10 @@ ${official}
       {
         type: 'web_search_20260209',
         name: 'web_search',
-        max_uses: 12,
+        max_uses: 20,
         user_location: { type: 'approximate', country: 'KR', timezone: 'Asia/Seoul' },
       },
+      { type: 'web_fetch_20260209', name: 'web_fetch', max_uses: 10, max_content_tokens: 20000 },
     ],
     effort: 'medium',
   };
