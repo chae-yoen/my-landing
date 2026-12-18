@@ -19,6 +19,7 @@
 | `windows\install.bat` | 설치 + 바탕화면 아이콘 + 자동 실행 (새 버전으로 바꾼 뒤에도 다시 실행) |
 | `windows\stop.bat` | 서버 끄기 (`.env`를 바꿨을 때는 끄고 아이콘을 다시 눌러요) |
 | `windows\uninstall.bat` | 아이콘·자동 실행 지우기 (작성한 글은 그대로) |
+| `windows\update.bat` | **GitHub에서 최신 버전을 받아서 업데이트** (`.env`·작성한 글은 그대로, zip 다운로드 필요 없음) |
 
 개발용으로 직접 실행할 때: `npm install` → `npm run dev`
 서버 기록: `C:\Users\이름\.ggaebi-blog-mate\server.log`
