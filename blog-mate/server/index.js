@@ -163,14 +163,18 @@ app.get(
 // 1. 매장 정보 조사
 app.post(
   '/api/research',
-  route(async ({ name, address, userFacts }) => {
+  route(async ({ name, address, userFacts, jobId }) => {
     need(name && address, '가게명과 주소를 입력해 주세요');
+    const progress = (m) => jobId && setProgress(jobId, m);
+    progress('📍 네이버·카카오 공식 장소 정보 확인 중');
     if ((process.env.WEB_SEARCH || 'on') === 'off')
       throw new AppError('웹 검색이 꺼져 있어요 (WEB_SEARCH=off). 매장 정보를 직접 입력해 주세요', { status: 503, code: 'search_off', retryable: false });
     // 네이버·카카오 장소 API 키가 있으면 먼저 공식 데이터 조회 → Claude 조사에 근거로 제공
     const st = providerStatus();
     const official = st.naverSearch || st.kakaoLocal ? await findPlaces(name, address) : null;
-    const { data, searchResults, usage } = await callClaude(P.researchTask({ name, address, places: official?.places || [], userFacts: (userFacts || '').slice(0, 3000) }));
+    progress('🌐 웹에서 영업시간·주차·예약 정보 찾는 중');
+    const { data, searchResults, usage } = await callClaude({ ...P.researchTask({ name, address, places: official?.places || [], userFacts: (userFacts || '').slice(0, 3000) }), onProgress: progress });
+    progress('✅ 정리 중');
     // 검색 도구가 실제로 반환한 URL만 출처 목록에 남김 (모델이 만든 URL 검증)
     const seen = new Set(searchResults.map((r) => r.url));
     const sources = (data.sources || []).map((s) => ({ ...s, verifiedBySearch: seen.has(s.url) }));
@@ -180,6 +184,18 @@ app.post(
     };
   }),
 );
+
+// 오래 걸리는 작업의 진행 상황 (화면에서 1.5초마다 확인)
+const progressMap = new Map();
+function setProgress(jobId, message) {
+  const cur = progressMap.get(jobId) || { steps: [] };
+  cur.message = message;
+  cur.steps = [...cur.steps, message].slice(-8);
+  cur.at = Date.now();
+  progressMap.set(jobId, cur);
+  for (const [k, v] of progressMap) if (Date.now() - v.at > 30 * 60 * 1000) progressMap.delete(k);
+}
+app.get('/api/progress/:jobId', (req, res) => res.json({ ok: true, ...(progressMap.get(req.params.jobId) || { message: '', steps: [] }) }));
 
 // 1-1. 네이버·카카오 장소 API만으로 조회 (Claude 없이도 동작)
 app.post(

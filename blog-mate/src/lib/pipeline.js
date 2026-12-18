@@ -44,7 +44,36 @@ function ctx(post, style, extra = {}) {
 }
 
 // 1단계 매장 정보 조사
-export async function runResearch(post) {
+const RESEARCH_TTL = 7 * 24 * 3600 * 1000; // 같은 매장은 7일 동안 저장된 조사 결과 사용
+const researchKey = (i) => `research:${(i.name || '').trim()}|${(i.address || '').trim()}`;
+
+/** 서버 진행 상황을 1.5초마다 받아서 화면에 표시 */
+async function withProgress(onProgress, fn) {
+  const jobId = uid('job');
+  let timer = null;
+  if (onProgress) {
+    timer = setInterval(() => {
+      fetch(`/api/progress/${jobId}`)
+        .then((r) => r.json())
+        .then((j) => j.message && onProgress(j.message))
+        .catch(() => {});
+    }, 1500);
+  }
+  try {
+    return await fn(jobId);
+  } finally {
+    clearInterval(timer);
+  }
+}
+
+export async function runResearch(post, { force = false, onProgress } = {}) {
+  if (!force) {
+    const cached = await kvGet(researchKey(post.input)).catch(() => null);
+    if (cached?.checkedAt && Date.now() - new Date(cached.checkedAt).getTime() < RESEARCH_TTL) {
+      onProgress?.('최근에 조사한 결과를 불러왔어요');
+      return { ...post, research: { ...cached, fromCache: true }, researchMode: 'web', category: cached.category || post.category };
+    }
+  }
   // 깨비가 직접 적은 방문 정보(경험·메모·추가 요청)도 조사 근거로 함께 보냄
   const i = post.input;
   const userFacts = [
@@ -55,7 +84,8 @@ export async function runResearch(post) {
     i.etc && `추가 메모: ${i.etc}`,
     ...(post.photos || []).filter((p) => p.memo).map((p) => `사진 메모: ${p.memo}`),
   ].filter(Boolean).join('\n');
-  const { research } = await api('research', { name: i.name, address: i.address, userFacts });
+  const { research } = await withProgress(onProgress, (jobId) => api('research', { name: i.name, address: i.address, userFacts, jobId }));
+  kvSet(researchKey(i), research).catch(() => {});
   return { ...post, research, researchMode: 'web', category: research.category || post.category };
 }
 
@@ -261,17 +291,18 @@ export async function runAll(post, style, { onProgress, onStep } = {}) {
     p = await fn(p);
     onStep?.(p);
   };
-  if (!p.research) {
-    await step('1/6 매장 정보 조사 중 (웹 검색)', async (x) => {
-      try {
-        return await runResearch(x);
-      } catch (e) {
-        // 검색 실패 시 사용자 입력만으로 진행하고 알림
-        return { ...x, research: emptyResearch(x), researchMode: 'manual', researchError: e.message };
-      }
-    });
-  }
-  await step('2/6 사진 분석 중', (x) => runPhotos(x, { onProgress }));
+  // 매장 정보 조사와 사진 분석은 서로 기다릴 필요가 없어서 동시에 진행
+  await step('1~2/6 매장 정보 조사 + 사진 분석 동시에 진행 중', async (x) => {
+    let researchMsg = '';
+    let photoMsg = '';
+    const show = () => onProgress?.(['1~2/6', researchMsg, photoMsg].filter(Boolean).join(' · '));
+    const researchJob = x.research
+      ? Promise.resolve(x)
+      : runResearch(x, { onProgress: (m) => ((researchMsg = m), show()) }).catch((e) => ({ ...x, research: emptyResearch(x), researchMode: 'manual', researchError: e.message }));
+    const photoJob = runPhotos(x, { onProgress: (m) => ((photoMsg = m), show()) });
+    const [r, ph] = await Promise.all([researchJob, photoJob]);
+    return { ...x, research: r.research, researchMode: r.researchMode, researchError: r.researchError, category: r.category || x.category, photos: ph.photos };
+  });
   await step('3/6 제목 후보 만드는 중', (x) => runTitles(x, style));
   await step('4/6 소제목 구성 중', (x) => runOutline(x, style));
   await step('5/6 본문 작성 중 (1~3분 정도 걸려요)', (x) => runBody(x, style));

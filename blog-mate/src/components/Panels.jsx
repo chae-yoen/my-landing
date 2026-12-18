@@ -195,8 +195,8 @@ export function ResearchPanel({ post, setPost }) {
   const r = post.research;
   const setField = (k, value) =>
     setPost((p) => ({ ...p, research: { ...p.research, [k]: { value, source: p.research[k]?.source === '사용자 직접 입력' || !p.research[k]?.source ? '사용자 직접 입력' : `${p.research[k].source} (사용자 수정)` } } }));
-  const run = () => t.run('매장 정보 조사 중 (웹 검색, 30초~2분)', async () => {
-    const next = await PL.runResearch(post);
+  const run = () => t.run('매장 정보 조사 중 (웹 검색)', async (progress) => {
+    const next = await PL.runResearch(post, { force: true, onProgress: progress });
     setPost((p) => ({ ...p, research: next.research, researchMode: 'web', category: next.category, researchError: null }));
   });
   return (

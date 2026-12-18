@@ -51,7 +51,7 @@ function translateApiError(err) {
  * @param {string} [o.effort]
  * @param {number} [o.maxTokens]
  */
-export async function callClaude({ system, content, schema, tools, effort = 'medium', maxTokens = 32000 }) {
+export async function callClaude({ system, content, schema, tools, effort = 'medium', maxTokens = 32000, onProgress }) {
   if (!isConfigured()) {
     throw new AppError('Claude API 키가 설정되지 않았어요. 서버 .env 파일에 ANTHROPIC_API_KEY를 넣고 서버를 다시 실행해 주세요', {
       status: 503,
@@ -76,7 +76,15 @@ export async function callClaude({ system, content, schema, tools, effort = 'med
   const searchResults = [];
   try {
     for (let i = 0; i < 6; i++) {
-      msg = await getClient().beta.messages.stream(params).finalMessage();
+      const stream = getClient().beta.messages.stream(params);
+      // 검색어·여는 페이지를 화면에 보여주기 위한 진행 상황
+      if (onProgress) {
+        stream.on('contentBlock', (b) => {
+          if (b.type === 'server_tool_use' && b.name === 'web_search' && b.input?.query) onProgress(`🔍 검색: ${b.input.query}`);
+          if (b.type === 'server_tool_use' && b.name === 'web_fetch' && b.input?.url) onProgress(`📄 페이지 확인: ${String(b.input.url).replace(/^https?:\/\//, '').slice(0, 60)}`);
+        });
+      }
+      msg = await stream.finalMessage();
       for (const b of msg.content) {
         if (b.type === 'web_search_tool_result' && Array.isArray(b.content)) {
           for (const r of b.content) if (r.url) searchResults.push({ title: r.title, url: r.url });
