@@ -57,9 +57,13 @@ export function buildInfoLines(post) {
   lines.push(L(`${labeled('라스트오더', r.lastOrder)}${timeCheck ? ' (방문 전 확인 권장)' : ''}`));
   if (has(r.closedDays) && !/없음|매일/.test(clean(r.closedDays))) lines.push(L(`정기휴무 ${clean(r.closedDays)}`));
   lines.push(L('🚗 주차:'));
-  for (const l of (info.parkingLines?.length ? info.parkingLines : [show(r.parking)]).slice(0, 2)) lines.push(L(l.replace(CHECK_NOTE, '')));
+  // 요약 문장(소제목 구성 때 만든 것)이 없거나 조사 표를 직접 고친 경우에는 조사 표 값으로 바로 보여줌
+  const known = (...fs) => fs.filter((f) => has(f)).map(clean);
+  const parkingFallback = [show(r.parking), known(r.parkingLocation, r.parkingSupport).join(' · ')].filter(Boolean);
+  const reservationFallback = [show(r.reservation), known(r.reservationMethod).join(' · ')].filter(Boolean);
+  for (const l of (info.parkingLines?.length ? info.parkingLines : parkingFallback).slice(0, 2)) lines.push(L(l.replace(CHECK_NOTE, '')));
   lines.push(L('🗓️ 예약 정보:'));
-  for (const l of (info.reservationLines?.length ? info.reservationLines : [show(r.reservation)]).slice(0, 2)) lines.push(L(l.replace(CHECK_NOTE, '')));
+  for (const l of (info.reservationLines?.length ? info.reservationLines : reservationFallback).slice(0, 2)) lines.push(L(l.replace(CHECK_NOTE, '')));
   lines.push(L(''), L(''));
   lines.push(L(`${info.placeEmoji || '🥩'} 장소 특징:`, true), L(''));
   for (const f of (info.features || []).filter((f) => f && f.text).slice(0, 5)) {
@@ -127,13 +131,20 @@ export function buildDocument(post, style = DEFAULT_STYLE) {
   if (sponsor && design.sponsorPosition === 'top') doc.push({ type: 'sponsor', text: sponsor });
   const hasInfo = !!(post.research || post.info);
   const infoPos = style.infoPosition || 'afterFirstSection';
-  const sections = post.sections || [];
+  // 본문 전이면 소제목 구성안을, 그것도 없으면 올린 사진만이라도 미리보기에 보여줌
+  const sections = post.sections?.length ? post.sections : post.outline?.length ? post.outline : [];
   let mapPending = hasInfo && design.mapAfterInfo;
   const pushInfo = () => {
     sep();
     doc.push({ type: 'info', lines: buildInfoLines(post) });
   };
   if (hasInfo && infoPos === 'top') pushInfo();
+  if (!sections.length) {
+    const ids = sortIds((post.photos || []).map((p) => p.id));
+    if (ids.length) doc.push({ type: 'photos', ids, rows: photoRows(ids, design.photoLayout) });
+    if (design.sticker && ids.length) doc.push({ type: 'sticker' });
+    if (hasInfo && infoPos !== 'top') pushInfo();
+  }
   sections.forEach((s, i) => {
     const intro = isIntro(s, i);
     const ids = sortIds(s.photoIds);

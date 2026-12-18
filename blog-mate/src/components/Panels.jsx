@@ -194,7 +194,17 @@ export function ResearchPanel({ post, setPost }) {
   const t = useTask();
   const r = post.research;
   const setField = (k, value) =>
-    setPost((p) => ({ ...p, research: { ...p.research, [k]: { value, source: p.research[k]?.source === '사용자 직접 입력' || !p.research[k]?.source ? '사용자 직접 입력' : `${p.research[k].source} (사용자 수정)` } } }));
+    setPost((p) => {
+      // 주차·예약을 직접 고치면 미리보기에서도 바로 그 값이 보이게 요약 문장을 지움 (기본 정보 카드에서 다시 쓸 수 있어요)
+      const info = p.info
+        ? {
+            ...p.info,
+            ...(['parking', 'parkingLocation', 'parkingSupport'].includes(k) ? { parkingLines: [] } : {}),
+            ...(['reservation', 'reservationMethod'].includes(k) ? { reservationLines: [] } : {}),
+          }
+        : p.info;
+      return { ...p, info, research: { ...p.research, [k]: { value, source: p.research[k]?.source === '사용자 직접 입력' || !p.research[k]?.source ? '사용자 직접 입력' : `${p.research[k].source} (사용자 수정)` } } };
+    });
   const run = () => t.run('매장 정보 조사 중 (웹 검색)', async (progress) => {
     const next = await PL.runResearch(post, { force: true, onProgress: progress });
     setPost((p) => ({ ...p, research: next.research, researchMode: 'web', category: next.category, researchError: null }));
@@ -825,11 +835,11 @@ export function HashtagPanel({ post, setPost, style }) {
         <>
           <AutoTextarea
             value={draft ?? line}
-            onChange={setDraft}
-            onBlur={() => {
-              if (draft !== null) setPost((p) => ({ ...p, hashtags: { ...p.hashtags, items: normalizeHashtags(draft.split(/\s+/)) } }));
-              setDraft(null);
+            onChange={(v) => {
+              setDraft(v);
+              setPost((p) => ({ ...p, hashtags: { ...p.hashtags, items: normalizeHashtags(v.split(/\s+/)) } }));
             }}
+            onBlur={() => setDraft(null)}
           />
           <p className="small">{style.hashtagsInBody ? '본문 맨 끝에 들어가요' : '실제 글처럼 네이버 발행 화면의 태그 칸에 붙여넣어요 (태그는 글당 최대 30개)'} · 검색량 데이터는 연결되어 있지 않아서 태그별 유입 효과는 알 수 없어요</p>
         </>

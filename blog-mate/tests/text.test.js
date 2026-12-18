@@ -290,3 +290,22 @@ test('기본 정보: "(방문 전 확인 권장)"은 영업시간 쪽에 출처�
   post.research.breakTime = { value: '별도 브레이크타임 없음' };
   assert.ok(!buildInfoBlock(post).includes('방문 전 확인 권장'));
 });
+
+test('미리보기: 본문 전에도 사진·기본 정보, 소제목 구성안이 보임', async () => {
+  const { buildDocument } = await import('../src/lib/compose.js');
+  const base = { ...samplePost(), sections: [], outline: [], info: null };
+  const t1 = buildDocument(base, DEFAULT_STYLE).map((b) => b.type);
+  assert.deepEqual(t1.slice(0, 5), ['photos', 'sticker', 'divider', 'sticker', 'info']);
+  const withOutline = { ...base, outline: [{ id: 'o0', kind: 'intro', heading: '도입부', photoIds: ['a'] }, { id: 'o1', kind: 'section', emoji: '📍', heading: '위치', photoIds: ['b'] }] };
+  const t2 = buildDocument(withOutline, DEFAULT_STYLE);
+  assert.ok(t2.some((b) => b.type === 'heading' && b.text === '📍 위치'));
+  assert.ok(t2.some((b) => b.type === 'info'));
+});
+
+test('기본 정보: 주차·예약 요약이 없으면 조사 표 값 그대로', async () => {
+  const { buildInfoBlock } = await import('../src/lib/compose.js');
+  const post = { ...samplePost(), info: { ...samplePost().info, parkingLines: [], reservationLines: [] } };
+  post.research = { ...post.research, parking: { value: '건물 지하 주차' }, parkingSupport: { value: '2시간 무료' }, reservation: { value: '예약 가능' }, reservationMethod: { value: '캐치테이블' } };
+  const b = buildInfoBlock(post);
+  assert.ok(b.includes('🚗 주차:\n건물 지하 주차\n2시간 무료\n🗓️ 예약 정보:\n예약 가능\n캐치테이블'), b);
+});

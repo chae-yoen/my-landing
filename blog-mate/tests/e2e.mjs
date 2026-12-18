@@ -116,6 +116,11 @@ await step('API 키 없을 때 조사 요청 → 구체적인 오류 표시 (가
 await step('매장 정보 직접 입력 → 승인하면 사진 분석 탭으로', async () => {
   await page.getByRole('button', { name: /직접 입력할게요/ }).click();
   await page.locator('tr', { hasText: '전화번호' }).locator('input').fill('02-123-4567');
+  await page.locator('tr', { hasText: '주차 가능 여부' }).locator('input').fill('건물 지하 주차 가능');
+  // 미리보기에 바로 반영 (본문을 만들기 전에도)
+  await page.waitForFunction(() => document.querySelector('[data-testid="phone-preview"]').innerText.includes('02-123-4567'));
+  assert.ok((await page.getByTestId('phone-preview').innerText()).includes('건물 지하 주차 가능'));
+  assert.ok((await page.locator('[data-testid="phone-preview"] img').count()) >= 4, '본문 전에도 사진이 보임');
   await page.getByTestId('approve').click();
   await page.getByText('2단계 · 사진 분석').waitFor();
   await page.getByRole('button', { name: /^🔍 사진 분석$/ }).waitFor();
@@ -222,6 +227,20 @@ await step('키워드 현황 실시간 집계 + 글자 수', async () => {
   await para.fill((await para.inputValue()) + '\n강남역 맛집 강남역 맛집');
   await page.waitForFunction(() => document.querySelector('[data-testid="kw-table"] tbody tr td:nth-child(3)').innerText === '3');
   assert.match(await page.getByTestId('count-table').innerText(), /본문 공백 제외\s+\d+자/);
+});
+
+await step('편집하면 미리보기에 실시간 반영 (제목·본문·소제목·장소 특징)', async () => {
+  const preview = () => page.getByTestId('phone-preview').innerText();
+  await page.getByTestId('final-title').fill('실시간 반영 확인 제목');
+  assert.ok((await preview()).includes('실시간 반영 확인 제목'));
+  const p1 = page.getByTestId('para-1-0');
+  await p1.fill((await p1.inputValue()) + '\n방금 고친 문장이에요');
+  assert.ok((await preview()).includes('방금 고친 문장이에요'));
+  const heading = page.locator('[data-testid="section"]').nth(1).locator('input.grow').first();
+  await heading.fill('바뀐 소제목');
+  assert.ok((await preview()).includes('바뀐 소제목'));
+  await page.locator('#info input.grow').first().fill('새로 쓴 장소 특징');
+  assert.ok((await preview()).includes('새로 쓴 장소 특징'));
 });
 
 await step('부분 재생성: 한 소제목만 바뀌고 나머지 유지', async () => {
