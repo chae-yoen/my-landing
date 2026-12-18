@@ -5,7 +5,7 @@ import { buildHashtagLine, buildNaverBlocks } from '../lib/compose.js';
 
 /** 네이버 블로그로 보내기: 깨비 PC에서 브라우저를 띄워 글쓰기 화면에 자동 입력 → 임시저장 (발행은 직접) */
 export default function NaverPublish({ post, setPost, style }) {
-  const { settings, setSettings, toast } = useApp();
+  const { settings, setSettings, toast, health } = useApp();
   const t = useTask();
   const [live, setLive] = useState('');
   const [report, setReport] = useState(post.naverReport || null);
@@ -46,6 +46,17 @@ export default function NaverPublish({ post, setPost, style }) {
     toast('열린 창에서 네이버에 로그인해 주세요. 다음부터는 로그인이 기억돼요');
   });
 
+  if (health && health.naverAutomation === false) {
+    return (
+      <Card title="🟢 네이버 블로그로 보내기" id="naver">
+        <p className="small">
+          네이버 자동 입력은 크롬 창을 띄워야 해서 <b>깨비 PC에서 켠 버전</b>에서만 돼요. PC 버전에서도 클라우드에 쓴 글을 그대로 불러올 수 있어요 (환경 설정 → 클라우드 연결).
+          폰에서는 위의 <b>전체 원고 복사</b> → 네이버 블로그 앱에 붙여넣기로 옮겨 주세요
+        </p>
+        <CopyButton className="btn" text={buildHashtagLine(post)} label="태그 복사" />
+      </Card>
+    );
+  }
   const a = report?.after;
   const e = report?.expected;
   return (

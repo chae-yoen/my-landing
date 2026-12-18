@@ -11,6 +11,8 @@ import * as P from './prompts.js';
 import { fetchNaverPost } from './naver.js';
 import { getStatus, openLogin, publishDraft } from './naverPublisher.js';
 import { findPlaces, keywordVolumes, providerStatus } from './providers.js';
+import * as store from './store.js';
+import { authRequired, checkPassword, clearCookie, sessionCookie, tooManyAttempts, userFromRequest } from './auth.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '..');
@@ -18,8 +20,42 @@ const isDev = process.argv.includes('--dev');
 const PORT = Number(process.env.PORT || 5173);
 const HOST = process.env.HOST || '127.0.0.1';
 
+// CLOUD=1: Render 같은 클라우드 서버 (네이버 자동 입력 끔, 로그인 필수, 서버에 저장)
+const CLOUD = process.env.CLOUD === '1';
+const REMOTE_URL = (process.env.REMOTE_URL || '').replace(/\/+$/, ''); // PC 버전이 클라우드 데이터를 쓸 때
+if (CLOUD && !authRequired()) {
+  console.error('클라우드 모드에서는 USERS 환경 변수(이름:비밀번호)를 꼭 설정해야 해요. 아무나 접속해서 API 비용이 나가지 않게 막기 위해서예요');
+  process.exit(1);
+}
+if (CLOUD && !store.DATA_DIR) {
+  console.error('클라우드 모드에서는 DATA_DIR(저장 디스크 경로)을 설정해야 해요');
+  process.exit(1);
+}
+
 const app = express();
+app.set('trust proxy', 1);
 app.use(express.json({ limit: '80mb' }));
+
+// ── 로그인 확인 (USERS 가 설정된 경우만)
+const PUBLIC_API = ['/api/health', '/api/login', '/api/logout'];
+app.use('/api', (req, res, next) => {
+  req.user = userFromRequest(req) || (authRequired() ? null : 'local');
+  if (!authRequired() || req.user || PUBLIC_API.includes(req.originalUrl.split('?')[0]) || req.originalUrl.startsWith('/api/public/')) return next();
+  res.status(401).json({ ok: false, error: { message: '로그인이 필요해요', code: 'login_required', retryable: false } });
+});
+
+app.post('/api/login', (req, res) => {
+  const ip = req.ip || 'unknown';
+  if (tooManyAttempts(ip)) return res.status(429).json({ ok: false, error: { message: '로그인 시도가 너무 많아요. 10분 뒤에 다시 해 주세요', code: 'rate_limit' } });
+  const user = checkPassword((req.body?.name || '').trim(), req.body?.password || '');
+  if (!user) return res.status(401).json({ ok: false, error: { message: '이름이나 비밀번호가 맞지 않아요', code: 'bad_login', retryable: false } });
+  res.setHeader('Set-Cookie', sessionCookie(user, req.secure));
+  res.json({ ok: true, user });
+});
+app.post('/api/logout', (req, res) => {
+  res.setHeader('Set-Cookie', clearCookie(req.secure));
+  res.json({ ok: true });
+});
 
 const route = (fn) => async (req, res) => {
   const started = Date.now();
@@ -48,16 +84,67 @@ const need = (cond, msg) => {
   if (!cond) throw new AppError(msg, { status: 400, code: 'invalid_input', retryable: false });
 };
 
-app.get('/api/health', (_req, res) => {
+app.get('/api/health', (req, res) => {
   res.json({
     ok: true,
     configured: isConfigured(),
     model: MODEL,
     webSearch: isConfigured() && (process.env.WEB_SEARCH || 'on') !== 'off',
-    storage: 'browser',
+    storage: store.storageMode() === 'browser' ? 'browser' : 'server',
+    remote: REMOTE_URL || null,
+    cloud: CLOUD,
+    authRequired: authRequired(),
+    user: req.user && req.user !== 'local' ? req.user : null,
+    naverAutomation: !CLOUD,
     providers: providerStatus(),
   });
 });
+
+// ── 서버 저장소 (클라우드) / 원격 저장소 연결 (PC 버전 → 클라우드)
+if (REMOTE_URL) {
+  // 한글 이름도 보낼 수 있게 URL 인코딩
+  const remoteAuth = `Bearer ${encodeURIComponent(`${process.env.REMOTE_USER || ''}:${process.env.REMOTE_PASSWORD || ''}`)}`;
+  const forward = async (req, res) => {
+    try {
+      const r = await fetch(`${REMOTE_URL}${req.originalUrl}`, {
+        method: req.method,
+        headers: { 'Content-Type': 'application/json', Authorization: remoteAuth },
+        body: ['GET', 'HEAD'].includes(req.method) ? undefined : JSON.stringify(req.body || {}),
+      });
+      res.status(r.status).type('application/json').send(await r.text());
+    } catch (e) {
+      res.status(502).json({ ok: false, error: { message: `클라우드 서버(${REMOTE_URL})에 연결하지 못했어요: ${e.cause?.code || e.message}`, code: 'remote' } });
+    }
+  };
+  app.all(['/api/store/*', '/api/share', '/api/share/*'], forward);
+}
+const needStore = () => {
+  if (!store.DATA_DIR) throw new AppError('이 서버는 브라우저 저장 모드예요', { status: 400, code: 'no_store', retryable: false });
+};
+app.get('/api/store/posts', route(async (_b, req) => (needStore(), { posts: store.listPosts(req.user, { full: req.query.full === '1' }) })));
+app.get('/api/store/posts/:id', route(async (_b, req) => (needStore(), { post: store.getPost(req.user, req.params.id) })));
+app.put('/api/store/posts/:id', route(async (body, req) => (needStore(), store.savePost(req.user, { ...body.post, id: req.params.id }), {})));
+app.delete('/api/store/posts/:id', route(async (_b, req) => (needStore(), store.deletePost(req.user, req.params.id), {})));
+app.delete('/api/store/posts', route(async (_b, req) => (needStore(), store.clearPosts(req.user), {})));
+app.get('/api/store/kv/:key', route(async (_b, req) => (needStore(), { value: store.kvGet(req.user, req.params.key) ?? null })));
+app.put('/api/store/kv/:key', route(async (body, req) => (needStore(), store.kvSet(req.user, req.params.key, body.value), {})));
+app.delete('/api/store/kv/:key', route(async (_b, req) => (needStore(), store.kvDel(req.user, req.params.key), {})));
+app.get('/api/store/usage', route(async (_b, req) => (needStore(), { bytes: store.usageBytes(req.user) })));
+
+// ── 공유 링크 (미리보기 전용)
+app.post('/api/share', route(async ({ postId }, req) => {
+  needStore();
+  need(postId && store.getPost(req.user, postId), '공유할 글을 찾지 못했어요');
+  return { token: store.createShare(req.user, postId) };
+}));
+app.get('/api/share/:postId', route(async (_b, req) => (needStore(), { token: store.findShareToken(req.user, req.params.postId) })));
+app.delete('/api/share/:postId', route(async (_b, req) => (needStore(), store.revokeShare(req.user, req.params.postId), {})));
+app.get('/api/public/share/:token', route(async (_b, req) => {
+  needStore();
+  const data = store.getShared(req.params.token);
+  if (!data) throw new AppError('공유가 취소됐거나 없는 링크예요', { status: 404, code: 'not_found', retryable: false });
+  return data;
+}));
 
 // 연결 진단: 실제로 API에 키 확인 요청 (비용 없음)
 app.get(
@@ -179,6 +266,7 @@ app.post(
 app.post(
   '/api/naver/publish',
   route(async ({ blogId, title, blocks, withPhotos, saveAsDraft }) => {
+    if (CLOUD) throw new AppError('네이버 자동 입력은 깨비 PC에서 켠 버전에서만 할 수 있어요 (클라우드 서버에는 크롬 창이 없어요)', { status: 400, code: 'cloud', retryable: false });
     need(blogId && /^[\w-]+$/.test(blogId), '네이버 블로그 아이디를 확인해 주세요');
     need(Array.isArray(blocks) && blocks.length, '올릴 내용이 없어요');
     try {

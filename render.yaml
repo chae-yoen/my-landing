@@ -1,0 +1,46 @@
+# 깨비의 AI 블로그 메이트 - Render 클라우드 배포 설정 (Blueprint)
+# GitHub 브랜치에 새 커밋이 올라가면 자동으로 다시 배포돼요
+services:
+  - type: web
+    name: ggaebi-blog-mate
+    runtime: node
+    rootDir: blog-mate
+    plan: starter # 저장 디스크를 쓰려면 유료 플랜이 필요해요
+    region: singapore # 한국과 가장 가까운 지역
+    branch: claude/hopeful-carson-nq3t9r
+    autoDeploy: true
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    disk:
+      name: blog-mate-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: CLOUD
+        value: "1"
+      - key: HOST
+        value: 0.0.0.0
+      - key: DATA_DIR
+        value: /var/data
+      - key: SESSION_SECRET
+        generateValue: true
+      # 아래 값은 Render 화면에서 직접 입력해요 (GitHub에 올라가지 않게)
+      - key: USERS # 예: 깨비:비밀번호,친구:비밀번호2
+        sync: false
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: NAVER_CLIENT_ID
+        sync: false
+      - key: NAVER_CLIENT_SECRET
+        sync: false
+      - key: KAKAO_REST_API_KEY
+        sync: false
+      - key: NAVER_AD_API_KEY
+        sync: false
+      - key: NAVER_AD_SECRET
+        sync: false
+      - key: NAVER_AD_CUSTOMER_ID
+        sync: false

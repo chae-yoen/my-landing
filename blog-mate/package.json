@@ -9,6 +9,7 @@
     "build": "vite build",
     "start": "node server/index.js",
     "test": "node --test tests/text.test.js tests/providers.test.js",
+    "test:cloud": "node --test tests/cloud.test.js && node tests/e2e-cloud.mjs",
     "test:e2e": "node tests/e2e.mjs",
     "test:naver": "node tests/naver-fake.mjs"
   },

@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { AppCtx } from './components/common.jsx';
 import { DEFAULT_SETTINGS, migrateStyle, newPost } from './lib/defaults.js';
-import { kvGet, kvSet, listPosts, savePost } from './lib/db.js';
+import { kvGet, kvSet, listPosts, savePost, setStorageMode } from './lib/db.js';
+import LoginPage from './pages/LoginPage.jsx';
+import SharePage from './pages/SharePage.jsx';
 import { api } from './lib/api.js';
 import Editor from './pages/Editor.jsx';
 import PostList from './pages/PostList.jsx';
@@ -32,7 +34,16 @@ function parseHash() {
 }
 
 export default function App() {
+  // 공유 링크(/share/토큰)는 로그인 없이 미리보기만
+  const m = window.location.pathname.match(/^\/share\/([\w-]+)/);
+  if (m) return <SharePage token={m[1]} />;
+  return <Main />;
+}
+
+function Main() {
   const [route, setRoute] = useState(parseHash());
+  const [needLogin, setNeedLogin] = useState(false);
+  const [loadKey, setLoadKey] = useState(0);
   const [style, setStyleState] = useState(null);
   const [settings, setSettingsState] = useState(null);
   const [health, setHealth] = useState(null);
@@ -47,21 +58,46 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    (async () => {
-      const [s, st] = await Promise.all([kvGet('style'), kvGet('settings')]);
-      const migrated = migrateStyle(s);
-      setStyleState(migrated);
-      if (!s || (s.version || 1) < migrated.version) kvSet('style', migrated).catch(() => {});
-      setSettingsState({ ...DEFAULT_SETTINGS, ...(st || {}) });
-    })();
-    api('health')
-      .then(setHealth)
-      .catch((e) => setHealth({ ok: false, configured: false, error: e.message }));
+    const on = () => setNeedLogin(true);
+    window.addEventListener('login-required', on);
+    return () => window.removeEventListener('login-required', on);
   }, []);
 
+  useEffect(() => {
+    (async () => {
+      // 서버 상태 먼저 확인 → 클라우드면 서버 저장소, 로그인 필요하면 로그인 화면
+      let h;
+      try {
+        h = await api('health');
+      } catch (e) {
+        h = { ok: false, configured: false, error: e.message };
+      }
+      setHealth(h);
+      setStorageMode(h.storage);
+      if (h.authRequired && !h.user) {
+        setNeedLogin(true);
+        return;
+      }
+      setNeedLogin(false);
+      try {
+        const [s, st] = await Promise.all([kvGet('style'), kvGet('settings')]);
+        const migrated = migrateStyle(s);
+        setStyleState(migrated);
+        if (!s || (s.version || 1) < migrated.version) kvSet('style', migrated).catch(() => {});
+        setSettingsState({ ...DEFAULT_SETTINGS, ...(st || {}) });
+      } catch (e) {
+        setHealth({ ...h, error: e.message });
+      }
+    })();
+  }, [loadKey]);
+
   const refreshCounts = useCallback(async () => {
-    const all = await listPosts();
-    setCounts({ drafts: all.filter((p) => p.status !== 'done').length, done: all.filter((p) => p.status === 'done').length });
+    try {
+      const all = await listPosts();
+      setCounts({ drafts: all.filter((p) => p.status !== 'done').length, done: all.filter((p) => p.status === 'done').length });
+    } catch {
+      /* 로그인 전 등 */
+    }
   }, []);
   useEffect(() => {
     refreshCounts();
@@ -103,7 +139,8 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [route.page, settings]);
 
-  if (!style || !settings) return <div className="empty">불러오는 중…</div>;
+  if (needLogin) return <LoginPage onLogin={() => { setStyleState(null); setSettingsState(null); setLoadKey((k) => k + 1); }} />;
+  if (!style || !settings) return <div className="empty">{health?.error ? `불러오지 못했어요: ${health.error}` : '불러오는 중…'}</div>;
 
   const activeKey = route.page === 'edit' ? (route.tab && route.tab !== 'input' ? `tab:${route.tab}` : 'new') : route.page;
 
@@ -155,6 +192,12 @@ export default function App() {
               {n.key === 'history' && <span className="count">{counts.done}</span>}
             </button>
           ))}
+          {health?.user && (
+            <div className="small" style={{ padding: '6px 10px' }}>
+              👤 {health.user}{' '}
+              <button className="btn sm" onClick={async () => { await fetch('/api/logout', { method: 'POST' }); location.reload(); }}>로그아웃</button>
+            </div>
+          )}
           <div className="api-state">
             <span className={`dot ${health?.configured ? 'on' : ''}`} />
             {health == null

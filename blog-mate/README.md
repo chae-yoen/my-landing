@@ -23,6 +23,31 @@
 개발용으로 직접 실행할 때: `npm install` → `npm run dev`
 서버 기록: `C:\Users\이름\.ggaebi-blog-mate\server.log`
 
+## 1-1. 클라우드 버전 (폰·노트북 어디서나, 노트북이 꺼져도)
+
+[Render](https://render.com)에 올리면 24시간 켜져 있는 주소가 생기고, **GitHub에 새 버전이 올라가면 자동으로 업데이트**돼요 (zip 다운로드 필요 없음)
+
+1. https://dashboard.render.com 가입 (GitHub 계정으로 가입하면 편해요)
+2. **New + → Blueprint** → GitHub 레포 `chae-yoen/my-landing` 선택 → 레포 맨 위의 `render.yaml`을 읽어서 설정이 자동으로 채워져요
+3. 빈칸으로 나오는 값만 직접 입력:
+   - `USERS`: 로그인 이름과 비밀번호 (예: `깨비:아주긴비밀번호,친구:친구비밀번호`) → 사람마다 글이 따로 저장돼요
+   - `ANTHROPIC_API_KEY`: Claude API 키
+   - 네이버·카카오 키 (선택, 없으면 비워 두기)
+4. **Apply** → 몇 분 뒤 `https://ggaebi-blog-mate.onrender.com` 같은 주소가 생겨요
+5. 폰에서 그 주소를 열고 로그인 → 브라우저 메뉴의 **홈 화면에 추가**를 누르면 앱처럼 쓸 수 있어요
+
+- 요금: 글·사진을 저장하는 디스크 때문에 무료 플랜이 아니라 **Starter 플랜**이 필요해요 (내가 알기로 월 7달러 정도 + 디스크 1GB 소액, 가입할 때 Render 요금 화면에서 꼭 확인해 주세요). Claude API 비용은 따로예요
+- 키는 Render 화면에만 저장되고 GitHub에는 올라가지 않아요
+- **공유**: 미리보기·검수 탭의 🔗 글 공유 링크 → 받은 사람은 로그인 없이 보기만 해요 (공유 취소 가능). 앱을 같이 쓰려면 `USERS`에 그 사람 이름:비밀번호를 추가해요 (그 사람이 쓴 Claude 비용도 같은 키로 나가요)
+- **네이버 자동 입력은 PC 버전에서만** 돼요 (클라우드 서버에는 크롬 창이 없어서). PC 버전의 `.env`에 아래를 넣으면 PC에서도 클라우드 글을 그대로 쓰고, 거기서 네이버로 보내요
+  ```
+  REMOTE_URL=https://ggaebi-blog-mate.onrender.com  ← 내 Render 주소
+  REMOTE_USER=깨비
+  REMOTE_PASSWORD=클라우드 비밀번호
+  ```
+- 예전에 PC 브라우저에 저장한 글은 **환경 설정 → ☁️ 클라우드로 옮기기** 버튼으로 옮겨요
+- 테스트: `npm run test:cloud` (로그인·저장·공유·PC 연결)
+
 ## 2. API 키 (환경 변수 `.env`)
 
 | 이름 | 필수 | 하는 일 | 발급 |
@@ -79,7 +104,8 @@ Claude(분석·생성·웹 검색) / 네이버 검색·카카오 로컬(장소 �
 |---|---|---|
 | 화면 | React + Vite | 편집·미리보기가 실시간으로 함께 바뀌는 화면에 적합, 설치 없이 브라우저로 사용 |
 | 서버 | Node.js + Express | API 키를 서버에만 두고, 네이버 자동 입력용 브라우저를 같은 PC에서 띄울 수 있음 |
-| 데이터 | 브라우저 IndexedDB | 사진·원고를 외부 서버에 올리지 않고 깨비 PC에만 보관, 별도 DB 설치 불필요 |
+| 데이터 | PC 버전: 브라우저 IndexedDB / 클라우드: 서버 디스크(사용자별 JSON·사진 파일) | PC만 쓸 때는 외부에 안 올리고, 클라우드에서는 별도 DB 없이 Render 디스크 하나로 여러 기기에서 같은 글 |
+| 배포 | Render Blueprint (`render.yaml`) | GitHub에 올리면 자동 배포, 한국과 가까운 싱가포르 지역, 저장 디스크 지원 |
 | AI | Claude (`claude-opus-5-5`) | 이미지와 텍스트를 함께 분석, 웹 검색 도구 내장, 한국어 문체 재현 |
 | 네이버 입력 | Playwright(크롬·엣지 조작) | 공식 API가 없어서 사용자가 로그인한 브라우저를 보조하는 방식 |
 | 테스트 | node:test + Playwright | 텍스트 엔진·조립·API 연동 단위 테스트, 실제 화면 E2E 테스트 |

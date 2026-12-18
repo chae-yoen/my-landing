@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Card, downloadText, useApp } from '../components/common.jsx';
-import { clearPosts, listPosts, savePost, storageEstimate, kvDel } from '../lib/db.js';
+import { clearPosts, listPosts, savePost, storageEstimate, kvDel, browserPostCount, migrateBrowserToServer, getStorageMode } from '../lib/db.js';
 import { api } from '../lib/api.js';
 import { formatUSD, getUsage, resetUsage, PRICES, WEB_SEARCH_PER_1000 } from '../lib/usage.js';
 
@@ -34,7 +34,7 @@ export default function SettingsPage() {
   }, []);
 
   const exportAll = async () => {
-    const posts = await listPosts();
+    const posts = await listPosts({ full: true });
     downloadText(`blog-mate-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), style, settings, posts }));
   };
   const importAll = async (file) => {
@@ -144,9 +144,11 @@ export default function SettingsPage() {
         </div>
       </Card>
 
+      <CloudCard health={h} toast={toast} refreshCounts={refreshCounts} />
+
       <Card title="🔒 데이터 저장과 개인정보 안내">
         <ul style={{ paddingLeft: 18, margin: 0, lineHeight: 1.8 }}>
-          <li><b>저장 위치</b>: 포스팅, 사진, 스타일 설정은 모두 <b>지금 쓰는 브라우저(IndexedDB)</b>에만 저장돼요. 앱 서버에는 저장하지 않아요</li>
+          <li><b>저장 위치</b>: {getStorageMode() === 'server' ? <>포스팅·사진·스타일은 <b>클라우드 서버 디스크</b>에 사용자별로 저장돼요 (비밀번호로 로그인한 사람만 볼 수 있어요)</> : <>포스팅·사진·스타일은 <b>지금 쓰는 브라우저(IndexedDB)</b>에만 저장돼요</>}</li>
           <li><b>외부 전송</b>: AI 기능을 쓸 때만 해당 작업에 필요한 데이터가 Anthropic의 Claude API로 전송돼요
             <ul style={{ paddingLeft: 18 }}>
               <li>사진 분석: 사진 (축소된 JPEG)</li>
@@ -159,7 +161,7 @@ export default function SettingsPage() {
           <li>사진 속 다른 손님 얼굴, 차량 번호판 등 개인정보는 올리기 전에 가려 주세요</li>
           <li>브라우저 데이터를 지우면 저장된 포스팅도 지워져요. 중요한 글은 백업해 두세요</li>
         </ul>
-        {est && <p className="small">현재 사용량: 약 {mb(est.usage)}MB / 가능 {mb(est.quota)}MB</p>}
+        {est && <p className="small">현재 사용량: 약 {mb(est.usage)}MB{est.quota ? ` / 가능 ${mb(est.quota)}MB` : ' (서버 디스크)'}</p>}
       </Card>
 
       <Card title="💾 백업 · 삭제">
@@ -207,5 +209,53 @@ export default function SettingsPage() {
         </div>
       </Card>
     </div>
+  );
+}
+
+function CloudCard({ health, toast, refreshCounts }) {
+  const [count, setCount] = useState(0);
+  const [busy, setBusy] = useState('');
+  const server = health?.storage === 'server';
+  useEffect(() => {
+    if (server) browserPostCount().then(setCount).catch(() => setCount(0));
+  }, [server]);
+  return (
+    <Card title="☁️ 클라우드 · 여러 기기에서 쓰기">
+      {health?.cloud ? (
+        <p className="small">지금 <b>클라우드 버전</b>이에요. 폰·노트북 어디서든 이 주소로 열 수 있고, GitHub에 새 버전이 올라가면 자동으로 업데이트돼요. 네이버 자동 입력은 PC 버전에서만 돼요</p>
+      ) : health?.remote ? (
+        <p className="small">이 PC 버전은 <b>클라우드({health.remote})</b>의 글을 그대로 불러와서 쓰고 있어요. 여기서 네이버 자동 입력을 하면 돼요</p>
+      ) : (
+        <p className="small">
+          지금은 <b>PC 버전</b>이라 글이 이 브라우저에만 있어요. Render에 클라우드 버전을 올리면 폰에서도 쓰고 공유 링크도 만들 수 있어요 (README의 '클라우드 버전' 참고).
+          클라우드를 만든 뒤 이 PC의 .env 에 REMOTE_URL, REMOTE_USER, REMOTE_PASSWORD 를 넣으면 PC 버전도 클라우드 글을 같이 써요
+        </p>
+      )}
+      {server && count > 0 && (
+        <div className="alert info">
+          이 브라우저에 예전 PC 버전으로 쓴 글이 {count}개 있어요.
+          <button
+            className="btn sm primary"
+            style={{ marginLeft: 8 }}
+            disabled={!!busy}
+            onClick={async () => {
+              if (!confirm(`이 브라우저의 글 ${count}개와 스타일 설정을 클라우드로 복사할까요? (같은 글은 덮어써요)`)) return;
+              setBusy('옮기는 중');
+              try {
+                const n = await migrateBrowserToServer((i, total) => setBusy(`옮기는 중 ${i}/${total}`));
+                toast(`글 ${n}개를 클라우드로 옮겼어요`);
+                refreshCounts();
+              } catch (e) {
+                toast(`옮기지 못했어요: ${e.message}`);
+              } finally {
+                setBusy('');
+              }
+            }}
+          >
+            {busy || '클라우드로 옮기기'}
+          </button>
+        </div>
+      )}
+    </Card>
   );
 }

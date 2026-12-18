@@ -4,6 +4,7 @@ import PhonePreview from '../components/PhonePreview.jsx';
 import NaverPublish from '../components/NaverPublish.jsx';
 import QAPanel from '../components/QAPanel.jsx';
 import { PlacesCard, VolumeCard } from '../components/DataPanels.jsx';
+import ShareCard from '../components/ShareCard.jsx';
 import * as P from '../components/Panels.jsx';
 import { getPost, savePost, deletePost, kvSet } from '../lib/db.js';
 import { STATUS_LABEL, STEPS, styleFor } from '../lib/defaults.js';
@@ -241,6 +242,7 @@ export default function Editor({ postId, tab = 'input' }) {
               </div>
             </Card>
             <NaverPublish post={post} setPost={setPost} style={style} />
+            <ShareCard post={post} />
           </div>
           {previewSide}
         </div>
