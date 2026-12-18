@@ -15,7 +15,10 @@ const has = (field) => {
   const s = v(field);
   return s && s !== UNKNOWN && !/^(정보 없음|미확인|알 수 없음|null|undefined)$/i.test(s);
 };
-const show = (field) => (has(field) ? v(field) : UNKNOWN);
+const CHECK_NOTE = /\s*\(방문 전 확인 권장\)/g;
+const clean = (field) => v(field).replace(CHECK_NOTE, '').trim();
+const needsCheck = (field) => field && typeof field === 'object' && (field.confidence === '확인 권장' || /방문 전 확인 권장/.test(field.value || ''));
+const show = (field) => (has(field) ? clean(field) : UNKNOWN);
 
 export function photoNumberMap(photos) {
   const m = new Map();
@@ -38,23 +41,25 @@ export const headingText = (s) => `${s.emoji ? `${s.emoji} ` : ''}${s.heading ||
 export function buildInfoLines(post) {
   const r = post.research || {};
   const info = post.info || {};
-  const name = has(r.exactName) ? v(r.exactName) : post.input?.name || UNKNOWN;
-  const addr = has(r.roadAddress) ? v(r.roadAddress) : post.input?.address || UNKNOWN;
-  const building = [v(r.building), v(r.floor)].filter((x) => x && x !== UNKNOWN).join(' ');
+  const name = has(r.exactName) ? clean(r.exactName) : post.input?.name || UNKNOWN;
+  const addr = has(r.roadAddress) ? clean(r.roadAddress) : post.input?.address || UNKNOWN;
+  const building = [clean(r.building), clean(r.floor)].filter((x) => x && x !== UNKNOWN).join(' ');
   const L = (text, bold = false) => ({ text, bold });
   const lines = [L('📋 기본 정보', true), L(''), L(`🏢 장소명: ${name}`), L(`📍 위치: ${addr}`)];
   lines.push(L(building || UNKNOWN));
   lines.push(L(`📞 연락처: ${show(r.phone)}`));
   lines.push(L('🕒 영업시간:'));
   lines.push(L(show(r.hours)));
-  const labeled = (label, f) => (has(f) ? (v(f).includes(label) ? v(f) : `${label} ${v(f)}`) : `${label} ${UNKNOWN}`);
+  const labeled = (label, f) => (has(f) ? (clean(f).includes(label) ? clean(f) : `${label} ${clean(f)}`) : `${label} ${UNKNOWN}`);
+  // 영업시간 쪽에 출처끼리 다른 값이 있으면 실제 글처럼 라스트오더 줄에 한 번만 "(방문 전 확인 권장)"
+  const timeCheck = [r.hours, r.breakTime, r.lastOrder].some(needsCheck);
   lines.push(L(labeled('브레이크타임', r.breakTime)));
-  lines.push(L(labeled('라스트오더', r.lastOrder)));
-  if (has(r.closedDays)) lines.push(L(`정기휴무 ${v(r.closedDays)}`));
+  lines.push(L(`${labeled('라스트오더', r.lastOrder)}${timeCheck ? ' (방문 전 확인 권장)' : ''}`));
+  if (has(r.closedDays) && !/없음|매일/.test(clean(r.closedDays))) lines.push(L(`정기휴무 ${clean(r.closedDays)}`));
   lines.push(L('🚗 주차:'));
-  for (const l of (info.parkingLines?.length ? info.parkingLines : [show(r.parking)]).slice(0, 2)) lines.push(L(l));
+  for (const l of (info.parkingLines?.length ? info.parkingLines : [show(r.parking)]).slice(0, 2)) lines.push(L(l.replace(CHECK_NOTE, '')));
   lines.push(L('🗓️ 예약 정보:'));
-  for (const l of (info.reservationLines?.length ? info.reservationLines : [show(r.reservation)]).slice(0, 2)) lines.push(L(l));
+  for (const l of (info.reservationLines?.length ? info.reservationLines : [show(r.reservation)]).slice(0, 2)) lines.push(L(l.replace(CHECK_NOTE, '')));
   lines.push(L(''), L(''));
   lines.push(L(`${info.placeEmoji || '🥩'} 장소 특징:`, true), L(''));
   for (const f of (info.features || []).filter((f) => f && f.text).slice(0, 5)) {

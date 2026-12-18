@@ -241,17 +241,19 @@ export function ResearchPanel({ post, setPost }) {
               {RESEARCH_FIELDS.map(([k, label]) => {
                 const f = r[k] || {};
                 const unknown = !f.value || f.value === UNKNOWN;
+                // 세부 항목은 못 찾아도 글에 문제 없어서 경고 대신 '정보 없음'
+                const optional = ['parkingLocation', 'parkingSupport', 'reservationMethod', 'building', 'floor', 'closedDays'].includes(k);
                 return (
                   <tr key={k}>
                     <td>{label}</td>
                     <td>
-                      <input className="input" value={f.value || ''} onChange={(e) => setField(k, e.target.value)} style={unknown ? { borderColor: 'var(--warn)' } : null} />
+                      <input className="input" value={f.value || ''} onChange={(e) => setField(k, e.target.value)} style={unknown && !optional ? { borderColor: 'var(--warn)' } : null} />
                     </td>
                     <td className="small" style={{ wordBreak: 'break-all' }}>
-                      {unknown ? <span className="badge warn">확인 필요</span> : (
+                      {unknown ? <span className={`badge ${optional ? '' : 'warn'}`}>{optional ? '정보 없음 (선택 항목)' : '확인 필요'}</span> : (
                         <>
                           {f.source}
-                          {(f.confidence === '확인 권장' || /방문 전 확인/.test(f.value || '')) && <span className="badge" style={{ marginLeft: 4 }}>방문 전 확인 권장</span>}
+                          {f.confidence === '확인 권장' && <span className="badge" style={{ marginLeft: 4 }} title="출처끼리 값이 달라요">출처마다 다름</span>}
                         </>
                       )}
                     </td>

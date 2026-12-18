@@ -268,6 +268,25 @@ test('기본 정보: "별도 브레이크타임 없음" 같은 값은 이름을 
   const post = samplePost();
   post.research = { ...post.research, breakTime: { value: '별도 브레이크타임 없음 (방문 전 확인 권장)' }, lastOrder: { value: '라스트오더 22:00' } };
   const b = buildInfoBlock(post);
-  assert.ok(b.includes('\n별도 브레이크타임 없음 (방문 전 확인 권장)\n'), b);
-  assert.ok(b.includes('\n라스트오더 22:00\n') && !b.includes('라스트오더 라스트오더'));
+  assert.ok(b.includes('\n별도 브레이크타임 없음\n'), b);
+  assert.ok(b.includes('\n라스트오더 22:00 (방문 전 확인 권장)\n') && !b.includes('라스트오더 라스트오더'), b);
+});
+
+test('기본 정보: "(방문 전 확인 권장)"은 영업시간 쪽에 출처끼리 다를 때 라스트오더 줄에 한 번만', async () => {
+  const { buildInfoBlock } = await import('../src/lib/compose.js');
+  const post = samplePost();
+  post.research = {
+    ...post.research,
+    hours: { value: '매일 12:00 - 23:00 (방문 전 확인 권장)', confidence: '확인 권장' },
+    breakTime: { value: '별도 브레이크타임 없음 (방문 전 확인 권장)' },
+    lastOrder: { value: '22:00' },
+    closedDays: { value: '정기 휴무 표기 없음, 매일 영업' },
+  };
+  const b = buildInfoBlock(post);
+  assert.equal((b.match(/방문 전 확인 권장/g) || []).length, 1, b);
+  assert.ok(b.includes('\n매일 12:00 - 23:00\n별도 브레이크타임 없음\n라스트오더 22:00 (방문 전 확인 권장)\n'), b);
+  assert.ok(!b.includes('정기휴무'));
+  post.research.hours = { value: '매일 12:00 - 23:00', confidence: '확인됨' };
+  post.research.breakTime = { value: '별도 브레이크타임 없음' };
+  assert.ok(!buildInfoBlock(post).includes('방문 전 확인 권장'));
 });
