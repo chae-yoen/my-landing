@@ -32,7 +32,10 @@ let pending = null; // { win, origin, payload, onStatus }
 let listening = false;
 function onMessage(ev) {
   if (!pending || ev.source !== pending.win || ev.origin !== pending.origin || !ev.data?.ggaebi) return;
-  if (ev.data.ggaebi === 'ready') pending.win.postMessage({ ggaebi: 'payload', payload: pending.payload }, pending.origin);
+  if (ev.data.ggaebi === 'ready') {
+    pending.win.postMessage({ ggaebi: 'payload', payload: pending.payload }, pending.origin);
+    pending.onStatus?.({ state: 'working', message: '북마크 연결됐어요! 네이버 탭에서 넣는 중…' });
+  }
   else if (ev.data.ggaebi === 'status') pending.onStatus?.(ev.data);
 }
 
@@ -52,9 +55,51 @@ export const setBridgeStatusHandler = (fn) => pending && (pending.onStatus = fn)
 /** 네이버 탭을 이미 열어뒀을 때: 원고를 클립보드에 넣어두면 북마크가 읽어감 */
 export const bridgeClipboardText = (payload) => CLIP_PREFIX + JSON.stringify(payload);
 
-/** 북마크 주소 (javascript:...) */
+/** 북마크 주소: 짧은 불러오기 코드 (실제 코드는 블로그 메이트 서버에서 받아서 업데이트가 바로 반영됨) */
 export function bookmarkletHref(appOrigin) {
+  const src = `${appOrigin}/api/public/naver-bridge.js?app=${encodeURIComponent(appOrigin)}`;
+  const code =
+    `(function(){var s=document.createElement('script');s.src=${JSON.stringify(src)}+'&t='+Date.now();` +
+    `s.onerror=function(){alert('깨비 자동입력을 불러오지 못했어요. 인터넷 연결과 블로그 메이트 주소를 확인해 주세요')};` +
+    `(document.head||document.documentElement).appendChild(s)})();void 0`;
+  return 'javascript:' + code.replace(/ /g, '%20');
+}
+/** 예비용: 코드 전체가 들어간 북마크 (네이버가 외부 코드 불러오기를 막을 때) */
+export function bookmarkletFullHref(appOrigin) {
   return 'javascript:' + encodeURIComponent(`(${bridgeMain.toString()})(${JSON.stringify(appOrigin)});void 0`);
+}
+
+/** 연습용 원고 (짧은 글 + 구분선 + 분홍 사진 1장, 임시저장 안 함) */
+export function practicePayload() {
+  let dataUrl = '';
+  try {
+    const c = document.createElement('canvas');
+    c.width = 480;
+    c.height = 320;
+    const g = c.getContext('2d');
+    g.fillStyle = '#f6c9d6';
+    g.fillRect(0, 0, 480, 320);
+    g.fillStyle = '#7a3e52';
+    g.font = 'bold 34px sans-serif';
+    g.textAlign = 'center';
+    g.fillText('🐰 깨비 자동입력 연습', 240, 170);
+    dataUrl = c.toDataURL('image/jpeg', 0.9);
+  } catch {
+    /* 캔버스 없음 */
+  }
+  const c = 'text-align:center';
+  return {
+    v: 1,
+    practice: true,
+    title: '[연습] 깨비 자동입력 테스트',
+    saveAsDraft: false,
+    blocks: [
+      { type: 'text', text: '✨ 자동입력 연습 중\n\n이 글은 연습용이라\n저장하지 말고 닫아 주세요', html: `<p style="${c}"><b>✨ 자동입력 연습 중</b></p><p style="${c}"><br></p><p style="${c}">이 글은 연습용이라</p><p style="${c}">저장하지 말고 닫아 주세요</p>` },
+      { type: 'divider' },
+      ...(dataUrl ? [{ type: 'photos', rows: [['p']], files: [{ name: 'ggaebi-test.jpg', dataUrl }] }] : []),
+      { type: 'text', text: '사진이랑 구분선까지\n들어갔으면 성공이에요 💗', html: `<p style="${c}">사진이랑 구분선까지</p><p style="${c}">들어갔으면 성공이에요 💗</p>` },
+    ],
+  };
 }
 
 /**
@@ -63,6 +108,11 @@ export function bookmarkletHref(appOrigin) {
  */
 export function bridgeMain(APP) {
   const W = window;
+  if (location.origin === APP) {
+    W.postMessage({ ggaebi: 'installed' }, APP);
+    alert('✅ 깨비 자동입력 북마크 설치 완료!\n\n이제 [🟢 네이버 자동입력 시작]을 누르고, 열린 네이버 글쓰기 탭에서 이 북마크를 눌러 주세요');
+    return;
+  }
   if (W.__ggaebiRunning) {
     alert('깨비 자동입력이 이미 진행 중이에요');
     return;
@@ -271,6 +321,7 @@ export function bridgeMain(APP) {
         }
       });
     const fromClipboard = async () => {
+      say('클립보드에서 원고 읽는 중…\n(클립보드 허용 창이 뜨면 [허용]을 눌러 주세요)');
       let t = '';
       try {
         t = await navigator.clipboard.readText();
@@ -341,7 +392,7 @@ export function bridgeMain(APP) {
           await sleep(1200);
         }
       }
-      const report = { after, expected, manual, saved, methods, via: 'bookmarklet' };
+      const report = { after, expected, manual, saved, methods, via: 'bookmarklet', practice: !!payload.practice };
       const lines = [
         '다 넣었어요! 확인하고 직접 발행해 주세요 💗',
         `사진 ${after.images}장 / 구분선 ${after.dividers}개`,

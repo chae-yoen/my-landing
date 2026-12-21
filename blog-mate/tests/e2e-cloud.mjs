@@ -183,6 +183,29 @@ await step('네이버 탭을 따로 열어둔 경우: 자동입력 데이터 복
   await tab.close();
 });
 
+let savedHref = '';
+await step('북마크 설치 확인: 블로그 메이트 화면에서 북마크 누르면 "설치 완료"', async () => {
+  savedHref = await page.getByTestId('naver-bookmarklet').getAttribute('href');
+  assert.ok(savedHref.length < 600, '짧은 불러오기 북마크');
+  page.once('dialog', (d) => d.accept());
+  await page.evaluate(decodeURIComponent(savedHref.slice('javascript:'.length)));
+  await page.getByText('북마크 설치 확인됨').waitFor();
+  assert.equal(await page.getByTestId('naver-install-guide').count(), 0);
+});
+
+await step('🧪 연습으로 먼저 해보기 → 연습 글·구분선·사진 들어가고 성공 표시 (임시저장 안 함)', async () => {
+  const [popup] = await Promise.all([page.waitForEvent('popup'), page.getByTestId('naver-practice').click()]);
+  await popup.waitForLoadState();
+  await popup.frame({ name: 'mainFrame' }).waitForSelector('.se-components-wrap');
+  await popup.evaluate(decodeURIComponent(savedHref.slice('javascript:'.length)));
+  await page.getByTestId('naver-practice-report').getByText('연습 성공').waitFor({ timeout: 15000 });
+  const f = popup.frame({ name: 'mainFrame' });
+  assert.equal((await f.locator('.se-documentTitle').innerText()).trim(), '[연습] 깨비 자동입력 테스트');
+  assert.equal(await f.locator('.se-image-resource').count(), 1);
+  assert.notEqual(await f.evaluate(() => window.__saved), true, '연습은 임시저장 안 함');
+  await popup.close();
+});
+
 await step('페이지 런타임 오류 없음', async () => assert.deepEqual(errors, []));
 await browser.close();
 server.kill();

@@ -10,6 +10,7 @@ import { AppError, callClaude, checkConnection, isConfigured, MODEL } from './cl
 import * as P from './prompts.js';
 import { fetchNaverPost } from './naver.js';
 import { getStatus, openLogin, publishDraft } from './naverPublisher.js';
+import { bridgeMain } from '../src/lib/naverBridge.js';
 import { findPlaces, keywordVolumes, providerStatus } from './providers.js';
 import { callGpt, listGptModels, openaiConfigured } from './openai.js';
 import * as store from './store.js';
@@ -141,6 +142,18 @@ app.post('/api/share', route(async ({ postId }, req) => {
 }));
 app.get('/api/share/:postId', route(async (_b, req) => (needStore(), { token: store.findShareToken(req.user, req.params.postId) })));
 app.delete('/api/share/:postId', route(async (_b, req) => (needStore(), store.revokeShare(req.user, req.params.postId), {})));
+// 네이버 자동입력 북마크가 불러가는 코드 (로그인 불필요: 원고는 들어있지 않고, 원고는 깨비 브라우저의 블로그 메이트 탭에서 받아요)
+app.get('/api/public/naver-bridge.js', (req, res) => {
+  let app = '';
+  try {
+    app = new URL(String(req.query.app || '')).origin;
+  } catch {
+    /* 잘못된 주소 */
+  }
+  res.type('application/javascript').set('Cache-Control', 'no-store').set('Access-Control-Allow-Origin', '*');
+  if (!app || app === 'null') return res.send("alert('깨비 자동입력 북마크 주소가 올바르지 않아요. 블로그 메이트에서 다시 설치해 주세요')");
+  res.send(`(${bridgeMain.toString()})(${JSON.stringify(app)});`);
+});
 app.get('/api/public/share/:token', route(async (_b, req) => {
   needStore();
   const data = store.getShared(req.params.token);
