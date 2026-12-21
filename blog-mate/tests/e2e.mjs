@@ -378,6 +378,21 @@ await step('자동 저장 → 새로고침 후에도 유지, 작성 이력', asy
   assert.ok((await page.locator('#versions').innerText()).includes('직접 임시 저장'));
 });
 
+await step('소제목 합치기: 음식 단락을 내부 단락에 합침 (사진·글 같이), AI로 자연스럽게 다시 쓰기', async () => {
+  await page.getByTestId('tab-edit').click();
+  assert.equal(await page.locator('[data-testid="section"]').count(), 4);
+  await page.getByTestId('body-merge-3').click(); // 확인 창 2개(합치기, AI 다시 쓰기)는 자동으로 '확인'
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="section"]').length === 3);
+  await page.waitForFunction(() => document.querySelector('[data-testid="para-2-0"]').value.includes('다시 쓴 문단이에요'));
+  const rows = await page.locator('.phone .p-row').evaluateAll((r) => r.map((x) => x.querySelectorAll('img').length));
+  assert.deepEqual(rows, [1, 2, 1], '합친 단락에 사진 3장 (2장 나란히 + 1장)');
+  assert.equal(await page.locator('[data-testid="section"]').nth(2).locator('[data-testid="rows-2-row"]').count(), 2);
+  // 직접 고친 문단 (스타일 학습 비교용)
+  const p01 = page.getByTestId('para-0-1');
+  await p01.fill((await p01.inputValue()) + '\n직접 덧붙인 문장이에요');
+  await page.waitForTimeout(1000);
+});
+
 await step('텍스트 파일 내보내기', async () => {
   await tab('preview');
   const [dl] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: /텍스트 파일/ }).click()]);

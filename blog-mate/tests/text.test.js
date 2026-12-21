@@ -361,3 +361,23 @@ test('문서: 단락 이름 스티커, 지도는 위치정보 단락 맨 앞', a
   const marked = buildFullText(post, { photoMarkers: true, style: DEFAULT_STYLE });
   assert.ok(marked.includes('[스티커: 위치정보]\n\n[지도: 깨비식당 강남점]\n\n📍 위치'), marked);
 });
+
+test('소제목 합치기: 사진·글을 위 소제목에 합치고 사진은 2장씩 나란히', async () => {
+  const { mergeSectionUp, moveParagraph } = await import('../src/lib/pipeline.js');
+  const list = [
+    { id: 'i', kind: 'intro', photoIds: ['a'], paragraphs: [{ id: 'p0', text: '안녕하세요~!' }] },
+    { id: 't', kind: 'section', role: 'interior', heading: '창가 테이블석', description: '홀', photoIds: ['b'], paragraphs: [{ id: 'p1', text: '테이블' }] },
+    { id: 'r', kind: 'section', role: 'interior', heading: '좌식 룸', description: '룸', photoIds: ['c'], paragraphs: [{ id: 'p2', text: '룸' }] },
+  ];
+  const m = mergeSectionUp(list, 2);
+  assert.equal(m.length, 2);
+  assert.equal(m[1].heading, '창가 테이블석');
+  assert.deepEqual(m[1].photoIds, ['b', 'c']);
+  assert.deepEqual(m[1].photoRows, [['b', 'c']]);
+  assert.deepEqual(m[1].paragraphs.map((p) => p.text), ['테이블', '룸']);
+  assert.equal(m[1].description, '홀 / 룸');
+  assert.equal(mergeSectionUp(list, 0), list, '맨 위는 합칠 수 없음');
+  const moved = moveParagraph(list, 2, 0, -1);
+  assert.deepEqual(moved[1].paragraphs.map((p) => p.text), ['테이블', '룸']);
+  assert.equal(moved[2].paragraphs.length, 0);
+});

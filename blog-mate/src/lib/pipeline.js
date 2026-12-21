@@ -177,6 +177,40 @@ export function orderSections(list) {
   return list;
 }
 
+/**
+ * 소제목 합치기: idx 단락을 바로 위 단락에 합침 (사진·글 모두)
+ * - 사진은 위 단락 사진 뒤에 이어 붙이고 2장씩 나란히 묶음 (사진 자리 편집기에서 바꿀 수 있음)
+ * - 글은 위 단락 문단 뒤에 이어 붙임 (원하면 '이 소제목만 다시 쓰기'로 자연스럽게 다듬기)
+ */
+export function mergeSectionUp(list, idx) {
+  if (idx <= 0 || idx >= list.length) return list;
+  const a = list[idx - 1];
+  const b = list[idx];
+  const ids = [...(a.photoIds || []), ...(b.photoIds || []).filter((id) => !(a.photoIds || []).includes(id))];
+  const rows = [];
+  for (let i = 0; i < ids.length; i += 2) rows.push(ids.slice(i, i + 2));
+  const merged = {
+    ...a,
+    photoIds: ids,
+    photoRows: rows,
+    description: [a.description, b.description].filter(Boolean).join(' / '),
+    paragraphs: [...(a.paragraphs || []), ...(b.paragraphs || [])],
+  };
+  return [...list.slice(0, idx - 1), merged, ...list.slice(idx + 1)];
+}
+
+/** 문단을 위/아래 소제목으로 옮기기 (dir: -1 위, +1 아래) */
+export function moveParagraph(sections, sIdx, pIdx, dir) {
+  const t = sIdx + dir;
+  if (t < 0 || t >= sections.length) return sections;
+  const para = sections[sIdx].paragraphs[pIdx];
+  return sections.map((s, i) => {
+    if (i === sIdx) return { ...s, paragraphs: s.paragraphs.filter((_, j) => j !== pIdx) };
+    if (i === t) return { ...s, paragraphs: dir < 0 ? [...s.paragraphs, para] : [para, ...s.paragraphs] };
+    return s;
+  });
+}
+
 // 4단계 소제목 구성
 export async function runOutline(post, style) {
   const { result } = await api('outline', ctx(post, style));

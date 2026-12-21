@@ -565,6 +565,19 @@ export function OutlinePanel({ post, setPost, style }) {
                 구분선
               </label>
             )}
+            {i > 0 && s.kind !== 'intro' && list[i - 1]?.kind !== 'intro' && (
+              <button
+                className="btn sm soft"
+                title="이 소제목을 바로 위 소제목과 하나로 합쳐요 (사진·글 모두)"
+                onClick={() => {
+                  if (!confirm(`'${s.heading}'을(를) 위의 '${list[i - 1].heading}'과(와) 하나의 소제목으로 합칠까요?`)) return;
+                  setList((l) => PL.mergeSectionUp(l, i));
+                }}
+                data-testid={`merge-up-${i}`}
+              >
+                ⤴ 위 소제목과 합치기
+              </button>
+            )}
             <button className="btn sm danger" onClick={() => confirm('이 소제목을 삭제할까요?') && setList((l) => l.filter((x) => x.id !== s.id))}>
               삭제
             </button>
@@ -632,6 +645,16 @@ function ParagraphEditor({ p, sIdx, pIdx, post, setPost, style, onRegen, busy })
         <button className="btn sm" onClick={() => set(polishParagraph(p.text, polishOpts(style)))}>
           ↩️ 줄바꿈 정리
         </button>
+        {sIdx > 0 && (
+          <button className="btn sm" title="위 소제목 맨 끝으로 옮기기" onClick={() => setPost((cur) => ({ ...cur, sections: PL.moveParagraph(cur.sections, sIdx, pIdx, -1) }))}>
+            ⤴ 위 소제목으로
+          </button>
+        )}
+        {sIdx < post.sections.length - 1 && (
+          <button className="btn sm" title="아래 소제목 맨 앞으로 옮기기" onClick={() => setPost((cur) => ({ ...cur, sections: PL.moveParagraph(cur.sections, sIdx, pIdx, 1) }))}>
+            ⤵ 아래 소제목으로
+          </button>
+        )}
         <button className="btn sm danger" onClick={remove}>
           삭제
         </button>
@@ -658,6 +681,20 @@ export function BodyPanel({ post, setPost, style }) {
   const pick = (sec) => {
     setPost((cur) => ({ ...cur, sections: cur.sections.map((s, i) => (i === compare.sIdx ? { ...sec, id: s.id, photoIds: s.photoIds, kind: s.kind, major: s.major } : s)) }));
     setCompare(null);
+  };
+  const mergeUp = (sIdx) => {
+    const top = post.sections[sIdx - 1];
+    if (!confirm(`'${post.sections[sIdx].heading}'을(를) 위의 '${top.heading}'과(와) 하나의 소제목으로 합칠까요? (사진·글 모두)`)) return;
+    const merged = PL.mergeSectionUp(post.sections, sIdx);
+    setPost((cur) => ({ ...cur, sections: PL.mergeSectionUp(cur.sections, sIdx) }));
+    if (health?.configured && confirm('합친 글을 AI가 하나의 단락으로 자연스럽게 다시 쓸까요? (취소하면 문단을 그대로 이어 붙인 상태로 둬요)')) {
+      const next = { ...post, sections: merged };
+      t.run('합친 소제목을 자연스럽게 다시 쓰는 중', async () => {
+        const r = await PL.regenerateSection(next, style, sIdx - 1, '앞뒤 두 단락이 하나의 소제목으로 합쳐졌어요. 같은 내용을 빠짐없이 담아 하나의 흐름으로 자연스럽게 다시 쓰고, 소제목도 합쳐진 내용에 맞게 바꿔 주세요');
+        const target = r.sections[sIdx - 1];
+        setPost((cur) => ({ ...cur, sections: cur.sections.map((x) => (x.id === target.id ? { ...target, photoIds: x.photoIds, photoRows: x.photoRows, role: x.role, kind: x.kind, major: x.major } : x)) }));
+      });
+    }
   };
   const regenSection = (sIdx) => {
     const instruction = prompt('어떻게 바꿀까요? (비워두면 자연스럽게 다시 써요)\n예: 더 짧게 / 인테리어 설명을 더 자세히', '');
@@ -723,6 +760,11 @@ export function BodyPanel({ post, setPost, style }) {
             <button className="btn sm soft" disabled={!!t.busy} onClick={() => regenSection(i)}>
               🔄 이 소제목만 다시 쓰기
             </button>
+            {i > 0 && s.kind !== 'intro' && post.sections[i - 1]?.kind !== 'intro' && (
+              <button className="btn sm" disabled={!!t.busy} onClick={() => mergeUp(i)} data-testid={`body-merge-${i}`} title="바로 위 소제목과 하나로 합치기 (사진·글 모두)">
+                ⤴ 위 소제목과 합치기
+              </button>
+            )}
             {canCompare && (
               <button className="btn sm" disabled={!!t.busy} onClick={() => runCompare(i)} data-testid={`compare-${i}`}>
                 ⚖️ Claude·GPT 비교
