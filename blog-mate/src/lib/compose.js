@@ -145,6 +145,22 @@ export function sectionPhotoRows(section, photos, layout, { cover = false } = {}
 }
 
 /**
+ * 대표 사진 (글 맨 위)
+ * 깨비가 ★로 고른 사진 → AI가 찾은 '제목 글자를 넣어 편집한 썸네일' → 도입부 첫 사진 → 대표 후보 → 첫 사진
+ */
+export function coverPhotoId(post) {
+  const photos = post.photos || [];
+  const ok = (id) => !!id && photos.some((p) => p.id === id);
+  if (ok(post.coverPhotoId)) return post.coverPhotoId;
+  const thumb = photos.find((p) => p.analysis?.titleOverlay);
+  if (thumb) return thumb.id;
+  const secs = post.sections?.length ? post.sections : post.outline || [];
+  const introId = secs.find((x) => x.kind === 'intro')?.photoIds?.find(ok);
+  if (introId) return introId;
+  return (photos.find((p) => p.analysis?.coverCandidate) || photos[0])?.id || null;
+}
+
+/**
  * 문서 블록 목록
  * type: sponsor | photos | sticker | divider | map | heading | text | info | recommend | outro | hashtags
  */
@@ -159,7 +175,7 @@ export function buildDocument(post, style = DEFAULT_STYLE) {
   };
   const sponsor = sponsorNoticeFor(post.input, style.sponsorTemplates);
   if (sponsor && design.sponsorPosition === 'top') doc.push({ type: 'sponsor', text: sponsor });
-  const hasInfo = !!(post.research || post.info);
+  const hasInfo = !!(post.research || post.info || post.input?.name);
   const infoPos = style.infoPosition || 'afterFirstSection';
   // 본문 전이면 소제목 구성안을, 그것도 없으면 올린 사진만이라도 미리보기에 보여줌
   const sections = post.sections?.length ? post.sections : post.outline?.length ? post.outline : [];
@@ -177,26 +193,38 @@ export function buildDocument(post, style = DEFAULT_STYLE) {
     if (design.sticker && ids.length) doc.push({ type: 'sticker' });
     if (hasInfo && infoPos !== 'top') pushInfo();
   }
-  sections.forEach((s, i) => {
-    const intro = isIntro(s, i);
-    const rows = sectionPhotoRows(s, post.photos, design.photoLayout, { cover: intro && i === 0 });
-    const ids = rows.flat();
-    if (intro) {
-      if (ids.length) doc.push({ type: 'photos', ids, rows, sectionId: s.id });
-      if (design.sticker) doc.push({ type: 'sticker', label: '' });
-    } else {
+  // 깨비 글 순서: 대표 사진 → 스티커 → 도입부 인사 → 상세정보 → 위치(지도) → 외부 → 내부 → 메뉴 → …
+  if (sections.length) {
+    const cid = coverPhotoId(post);
+    const intros = sections.filter((s, i) => isIntro(s, i));
+    const rest = sections.filter((s, i) => !isIntro(s, i));
+    const without = (s) => ({ ...s, photoIds: (s.photoIds || []).filter((id) => id !== cid), photoRows: s.photoRows?.map((r) => r.filter((id) => id !== cid)) });
+    if (cid) doc.push({ type: 'photos', ids: [cid], rows: [[cid]], sectionId: intros[0]?.id || 'cover' });
+    if (design.sticker && (cid || intros.length)) doc.push({ type: 'sticker', label: '' });
+    intros.forEach((s0) => {
+      const s = without(s0);
+      const rows = sectionPhotoRows(s, post.photos, design.photoLayout);
+      if (rows.length) doc.push({ type: 'photos', ids: rows.flat(), rows, sectionId: s.id });
+      if (style.introHeading !== false) doc.push({ type: 'heading', text: headingText(s), sectionId: s.id });
+      const body = sectionText(s);
+      if (body) doc.push({ type: 'text', text: body, sectionId: s.id });
+    });
+    if (hasInfo && infoPos !== 'top' && infoPos !== 'bottom') pushInfo();
+    rest.forEach((s0) => {
+      const s = without(s0);
+      const rows = sectionPhotoRows(s, post.photos, design.photoLayout);
+      const ids = rows.flat();
       if (s.major !== false) sep(STICKER_LABELS[s.role] || '');
       if (mapPending && infoPos !== 'bottom' && (!hasLocation || s.role === 'location')) {
         doc.push({ type: 'map', name: v(post.research?.exactName) || post.input?.name || '' });
         mapPending = false;
       }
       if (ids.length) doc.push({ type: 'photos', ids, rows, sectionId: s.id });
-    }
-    if (headingVisible(s, i, style)) doc.push({ type: 'heading', text: headingText(s), sectionId: s.id });
-    const body = sectionText(s);
-    if (body) doc.push({ type: 'text', text: body, sectionId: s.id });
-    if (i === 0 && hasInfo && infoPos === 'afterFirstSection') pushInfo();
-  });
+      doc.push({ type: 'heading', text: headingText(s), sectionId: s.id });
+      const body = sectionText(s);
+      if (body) doc.push({ type: 'text', text: body, sectionId: s.id });
+    });
+  }
   if (hasInfo && infoPos === 'bottom') pushInfo();
   if (post.closing?.include !== false && post.closing?.text) {
     sep(STICKER_LABELS.closing);

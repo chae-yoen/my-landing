@@ -6,7 +6,7 @@ import { uid } from '../lib/defaults.js';
  * 사진 업로드 / 순서 변경 / 삭제
  * - 업로드 순서대로 번호 부여, 사용자가 직접 바꾸기 전에는 순서를 바꾸지 않음
  */
-export default function PhotoUploader({ photos, onChange: rawChange, maxSize = 1568, onError, coverId, onSetCover }) {
+export default function PhotoUploader({ photos, onChange: rawChange, maxSize = 1568, onError, coverId, coverAuto, onSetCover }) {
   // 순서가 바뀌거나 사진이 추가·삭제될 때마다 중복·흐림 표시 다시 계산
   const onChange = (next) => rawChange(markPhotoQuality(next));
   const setMemo = (id, memo) => rawChange(photos.map((p) => (p.id === id ? { ...p, memo } : p)));
@@ -124,7 +124,11 @@ export default function PhotoUploader({ photos, onChange: rawChange, maxSize = 1
                 <img src={p.dataUrl} alt={`사진 ${i + 1}`} />
                 <span className="num">{i + 1}</span>
                 <div className="flags">
-                  {coverId === p.id && <span className="badge pink">대표</span>}
+                  {coverId === p.id && (
+                    <span className="badge pink" data-testid="cover-badge" title={coverAuto ? '자동으로 고른 대표 사진이에요. ★로 바꿀 수 있어요' : '깨비가 고른 대표 사진'}>
+                      {coverAuto ? '대표(자동)' : '★ 대표'}
+                    </span>
+                  )}
                   {p.dupOf && <span className="badge warn" title={`사진 ${photos.findIndex((x) => x.id === p.dupOf) + 1}번과 비슷해요`}>중복?</span>}
                   {p.blurry && <span className="badge warn">흐림</span>}
                 </div>
@@ -136,7 +140,7 @@ export default function PhotoUploader({ photos, onChange: rawChange, maxSize = 1
                     ▶
                   </button>
                   {onSetCover && (
-                    <button title="대표 사진으로" aria-label={`사진 ${i + 1} 대표 사진`} onClick={() => onSetCover(p.id)}>
+                    <button title={coverId === p.id && !coverAuto ? '대표 사진 고르기 취소 (자동으로)' : '대표 사진으로'} aria-label={`사진 ${i + 1} 대표 사진`} onClick={() => onSetCover(p.id)}>
                       ★
                     </button>
                   )}

@@ -174,6 +174,11 @@ const NEW_SECTION = {
  * @param {object[]} photos 사진 (analysis.category 로 종류 판단)
  */
 export function orderSections(list, photos = []) {
+  // 도입부(인사)는 항상 맨 앞에 (대표 사진 → 인사 → 상세정보 순서로 들어감)
+  for (const s of list) if (s.kind === 'intro') s.role = 'intro';
+  if (list.length && !list.some((s) => s.kind === 'intro')) {
+    list.unshift({ id: uid('sec'), kind: 'intro', role: 'intro', major: false, emoji: '', heading: '도입부', description: '인사, 방문 계기, 매장 소개', photoIds: [], paragraphs: [] });
+  }
   // 위치정보 단락이 없으면 추가 (지도가 들어가는 자리, 본문은 본문 작성 때 채워짐)
   if (list.length && !list.some((s) => s.role === 'location')) {
     list.push({ id: uid('sec'), kind: 'section', role: 'location', major: true, emoji: '📍', heading: '찾아가는 길과 주차 정보', description: '역에서 가는 길, 주차 정보', photoIds: [], paragraphs: [] });
@@ -222,6 +227,7 @@ export function orderSections(list, photos = []) {
 /** 깨비 글 순서와 다른 점 (소제목 구성 화면 안내용) */
 export function sectionOrderIssues(list = [], photos = []) {
   const issues = [];
+  if (list.length && !list.some((s) => s.kind === 'intro')) issues.push('👋 도입부(대표 사진·인사)가 없어요');
   const loc = list.find((s) => s.role === 'location');
   if (list.length && !loc) issues.push('📍 위치정보 소제목이 없어요');
   if (loc?.photoIds?.length) issues.push('📍 위치정보에 사진이 들어가 있어요 (깨비 글은 지도만)');

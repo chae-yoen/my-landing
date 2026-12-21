@@ -130,7 +130,7 @@ export function photoSummary(photos) {
       const txt = (a.visibleText || []).map((t) => `${t.text}${t.certain ? '' : '(확인 필요)'}`).join(', ');
       const menu = (a.menuItems || []).map((m) => `${m.name}${m.price ? ` ${m.price}` : ''}${m.certain ? '' : '(확인 필요)'}`).join(', ');
       const memo = p.memo?.trim() ? ` / 깨비 메모(실제 경험): ${p.memo.trim()}` : '';
-      const flags = [a.coverCandidate && '대표 이미지 후보', p.dupOf && '중복 사진', p.blurry && '흐린 사진'].filter(Boolean).join(', ');
+      const flags = [a.titleOverlay && '제목 글자를 넣은 대표 썸네일 (반드시 대표 사진)', a.coverCandidate && '대표 이미지 후보', p.dupOf && '중복 사진', p.blurry && '흐린 사진'].filter(Boolean).join(', ');
       return `사진 ${i + 1} [${a.category}] ${a.description}${txt ? ` / 보이는 글자: ${txt}` : ''}${menu ? ` / 메뉴·가격: ${menu}` : ''}${a.features?.length ? ` / 특징: ${a.features.join(', ')}` : ''}${flags ? ` / ${flags}` : ''}${memo}`;
     })
     .join('\n');
@@ -249,6 +249,7 @@ const photoSchema = obj({
       features: arr(S),
       foodDetail: S,
       coverCandidate: B,
+      titleOverlay: B,
       blurry: B,
       suggestedHeading: S,
     }),
@@ -272,6 +273,7 @@ export function photosTask({ photos, startNumber, storeName, memos = [] }) {
 - features: 블로그에 쓸 만한 시각적 특징 (예: 원목 테이블, 창가 좌석, 개별 룸)
 - foodDetail: 음식 사진이면 보이는 구성·재료·담음새, 아니면 ""
 - coverCandidate: 대표 이미지(글 맨 위)로 쓰기 좋은 사진이면 true (선명하고 대표 메뉴·매장이 잘 보이는 사진)
+- titleOverlay: 블로거가 사진 위에 제목 글자(예: '대구 막창 맛집 침산동 맛집 / 걸리버막창'처럼 큰 글씨·테두리 상자)를 직접 편집해 넣은 대표 썸네일이면 true. 간판·메뉴판처럼 원래 찍힌 글자는 false. true면 coverCandidate 도 true
 - blurry: 초점이 나가거나 흔들려 흐린 사진이면 true
 - suggestedHeading: 이 사진이 들어가기 알맞은 소제목 주제 한 줄 (예: 매장 외관, 메뉴판과 가격, 어복쟁반)
 - 사진에서 확인되는 사실만 적고, 추측은 하지 않기`,
@@ -328,7 +330,7 @@ export function outlineTask(ctx) {
         text: `# 매장 정보\n${researchSummary(post.research)}\n\n# 사진 분석 (현재 순서, 총 ${n}장)\n${photoSummary(post.photos)}\n\n# 사용자 입력\n${userInputSummary(post.input)}${answeredQuestions(post.questions)}
 
 할 일 1) 블로그 소제목 구성
-- 첫 항목은 반드시 도입부: kind "intro", heading "도입부", emoji "", 대표 사진(coverCandidate 우선, 없으면 첫 사진) 1장만 배정. ${style?.introHeading === false ? '도입부 소제목은 글에 표시되지 않음' : '도입부에도 소제목을 붙임 (heading을 실제 소제목으로)'}
+- 첫 항목은 반드시 도입부: kind "intro", role "intro", heading "도입부", emoji "", 대표 사진 1장만 배정 (제목 글자를 넣은 대표 썸네일 > coverCandidate > 첫 사진). 도입부 다음에는 상세정보(기본 정보 블록)가 자동으로 들어가니 소제목으로 만들지 않기. ${style?.introHeading === false ? '도입부 소제목은 글에 표시되지 않음' : '도입부에도 소제목을 붙임 (heading을 실제 소제목으로)'}
 - 나머지는 kind "section"이고 role 로 단락 종류를 표시. 깨비 글은 반드시 이 순서:
   1) role "location" 위치정보: **항상 1개**, **사진 배정 금지 (photoNumbers 빈 배열, 지도만 들어감)**. 역·출구에서 가는 길, 주변, 주차·발렛 정보만. 외관 이야기 금지. 이모지 📍 (예: 📍 압구정역 인근의 편리한 접근성과 발렛파킹 / 📍 북구청역 인근에 위치한 매장 및 주차)
   2) role "exterior" 외부모습: 외관·간판·입구·주차장 사진은 모두 여기. 외관 사진이 있으면 반드시 1개 (이모지 🏠) (예: 🏠 평일 저녁에도 웨이팅이 있었던 동네 노포 맛집)
@@ -448,7 +450,7 @@ ${sectionsDump(post.sections)}
 
 # 다시 쓸 소제목: [${sectionIndex}] ${s.emoji} ${s.heading} (사진 ${nums.join(', ') || '없음'})
 ${instruction ? `깨비의 요청: ${instruction}` : '같은 내용을 더 자연스럽고 깨비 말투에 가깝게 다시 써 주세요'}
-${sectionIndex === 0 ? `- 첫 문단은 반드시 "${style?.greeting || '안녕하세요~!'}" 로 시작` : ''}
+${s.kind === 'intro' || sectionIndex === 0 ? `- 도입부예요. 첫 문단은 반드시 "${style?.greeting || '안녕하세요~!'}" 한 줄로 시작하고, 방문 계기·매장 소개·기대한 점을 3~5개 문단으로` : ''}
 - 다른 소제목과 내용이 겹치지 않게
 - 현재 이 소제목에 들어있는 필수 키워드 개수를 유지 (${(post.input?.bodyKeywords || []).map((k) => k.kw).filter(Boolean).join(', ') || '키워드 없음'})
 - 소제목 문구도 더 어울리는 게 있으면 heading/emoji 로 제안 (그대로 둬도 됨). 소제목은 한 줄에 끝나는 한 구절 (이모지 빼고 공백 포함 18~26자, 마침표·쉼표·두 문장 금지)`,

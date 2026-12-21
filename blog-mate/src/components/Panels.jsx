@@ -4,7 +4,7 @@ import PhotoUploader from './PhotoUploader.jsx';
 import PhotoRowsEditor from './PhotoRowsEditor.jsx';
 import { PHOTO_CATEGORIES, POST_TYPES, uid } from '../lib/defaults.js';
 import {
-  bodyCharCount, buildBodyText, buildHashtagLine, buildInfoBlock, buildRecommendBlock, keywordReport, photoMarker, sectionText, UNKNOWN,
+  bodyCharCount, buildBodyText, buildHashtagLine, coverPhotoId, buildInfoBlock, buildRecommendBlock, keywordReport, photoMarker, sectionText, UNKNOWN,
 } from '../lib/compose.js';
 import { cleanTitle, countChars, countKeyword, headingLength, HEADING_MAX, lintText, normalizeHashtags, polishParagraph } from '../lib/text.js';
 import * as PL from '../lib/pipeline.js';
@@ -172,18 +172,13 @@ export function InputForm({ post, setPost, onError }) {
           </div>
         </details>
       </Card>
-      <Card title="📷 방문 사진" id="photos-upload" hint="필수 · 업로드 순서가 기본 순서예요 · ★ 대표 사진 · 아래 칸에 사진별 메모" badge={<span className="badge">{post.photos.length}장</span>}>
+      <Card title="📷 방문 사진" id="photos-upload" hint="필수 · 업로드 순서가 기본 순서예요 · ★ 대표 사진 고르기 (안 고르면 제목 글자 넣은 썸네일을 AI가 찾아요) · 아래 칸에 사진별 메모" badge={<span className="badge">{post.photos.length}장</span>}>
         <PhotoUploader
           photos={post.photos}
           maxSize={settings.imageMaxSize}
-          coverId={post.coverPhotoId || post.sections?.[0]?.photoIds?.[0]}
-          onSetCover={(id) =>
-            setPost((p) => {
-              // 대표 사진은 도입부 맨 앞으로 (다른 단락에서는 빼기)
-              const move = (list) => list.map((s, i) => (i === 0 ? { ...s, photoIds: [id, ...(s.photoIds || []).filter((x) => x !== id)] } : { ...s, photoIds: (s.photoIds || []).filter((x) => x !== id) }));
-              return { ...p, coverPhotoId: id, sections: p.sections?.length ? move(p.sections) : p.sections, outline: p.outline?.length ? move(p.outline) : p.outline };
-            })
-          }
+          coverId={coverPhotoId(post)}
+          coverAuto={!post.coverPhotoId}
+          onSetCover={(id) => setPost((p) => ({ ...p, coverPhotoId: p.coverPhotoId === id ? null : id }))}
           onChange={(photos) => setPost((p) => ({ ...p, photos }))}
           onError={onError}
         />

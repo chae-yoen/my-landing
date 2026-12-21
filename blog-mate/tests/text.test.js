@@ -424,3 +424,37 @@ test('깨비 순서 정리: 위치 단락 사진은 외부로, 위치 소제목�
   assert.equal(list[3].emoji, '🪑');
   assert.deepEqual(sectionOrderIssues(list, photos), []);
 });
+
+test('문서 순서: 대표 사진 → 도입 인사 → 상세정보 → 위치(지도) → 외부, 대표 사진은 한 번만', async () => {
+  const { buildDocument, coverPhotoId } = await import('../src/lib/compose.js');
+  const photos = [{ id: 'f1', analysis: { category: '주문한 음식' } }, { id: 'ex', analysis: { category: '매장 외관' } }, { id: 'th', analysis: { category: '대표 이미지 후보', titleOverlay: true } }];
+  const post = {
+    input: { name: '걸리버막창' }, research: { exactName: { value: '걸리버막창 본점' } }, photos,
+    sections: [
+      { id: 'i', kind: 'intro', role: 'intro', heading: '도입부', photoIds: ['f1'], paragraphs: [{ id: 'a', text: '안녕하세요~!' }] },
+      { id: 'l', kind: 'section', role: 'location', major: true, emoji: '📍', heading: '북구청역 인근에 위치한 매장 및 주차', photoIds: [], paragraphs: [{ id: 'b', text: '역에서 가까워요' }] },
+      { id: 'e', kind: 'section', role: 'exterior', major: true, emoji: '🏠', heading: '동네 노포 맛집', photoIds: ['ex', 'th'], paragraphs: [{ id: 'c', text: '외관이에요' }] },
+    ],
+  };
+  assert.equal(coverPhotoId(post), 'th', '제목 글자 넣은 썸네일을 자동으로 대표 사진');
+  assert.equal(coverPhotoId({ ...post, coverPhotoId: 'ex' }), 'ex', '깨비가 고른 사진이 우선');
+  const doc = buildDocument(post);
+  const seq = doc.map((b) => (b.type === 'photos' ? `photos:${b.ids.join(',')}` : b.type === 'sticker' ? `sticker:${b.label || ''}` : b.type === 'heading' ? `h:${b.text}` : b.type)).filter((x) => x !== 'divider');
+  assert.deepEqual(seq.slice(0, 13), [
+    'photos:th', 'sticker:', 'photos:f1', 'text', 'sticker:상세정보', 'info',
+    'sticker:위치정보', 'map', 'h:📍 북구청역 인근에 위치한 매장 및 주차', 'text',
+    'sticker:외부모습', 'photos:ex', 'h:🏠 동네 노포 맛집',
+  ]);
+  assert.equal(doc.filter((b) => b.type === 'photos' && b.ids.includes('th')).length, 1);
+});
+
+test('도입부가 없으면 맨 앞에 만들어 줌, 위치가 첫 단락이어도 상세정보는 위치 앞', async () => {
+  const { orderSections } = await import('../src/lib/pipeline.js');
+  const { buildDocument } = await import('../src/lib/compose.js');
+  const list = [{ id: 'l', kind: 'section', role: 'location', heading: '주차 정보', photoIds: [] }];
+  orderSections(list, []);
+  assert.equal(list[0].kind, 'intro');
+  const doc = buildDocument({ input: { name: '골드참치' }, photos: [], sections: [{ id: 'l', kind: 'section', role: 'location', major: true, emoji: '📍', heading: '주차 정보', photoIds: [], paragraphs: [] }] });
+  const types = doc.map((b) => b.type);
+  assert.ok(types.indexOf('info') < types.indexOf('map'), types.join(','));
+});
