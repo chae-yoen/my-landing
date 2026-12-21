@@ -2,6 +2,26 @@ import React, { useRef, useState } from 'react';
 import { ACCEPT, imageFingerprint, markPhotoQuality, processImage, sha256 } from '../lib/image.js';
 import { uid } from '../lib/defaults.js';
 
+/** 고른 파일 → 앱 사진 목록 항목 (크기 줄이기, HEIC 변환, 중복·흐림 판별용 지문) */
+export async function filesToPhotos(fileList, maxSize = 1568, onProgress) {
+  const files = [...fileList].filter((f) => /^image\//.test(f.type) || /\.(heic|heif|jpe?g|png|webp|gif|bmp)$/i.test(f.name));
+  if (!files.length) return { added: [], errors: ['사진 파일(JPG, PNG, WEBP, HEIC)만 올릴 수 있어요'] };
+  const added = [];
+  const errors = [];
+  for (let i = 0; i < files.length; i++) {
+    onProgress?.(`사진 처리 중 ${i + 1}/${files.length}`);
+    try {
+      const r = await processImage(files[i], maxSize);
+      const fp = await imageFingerprint(r.dataUrl).catch(() => ({}));
+      const hash = await sha256(r.dataUrl).catch(() => null);
+      added.push({ id: uid('ph'), name: files[i].name, ...r, ...fp, hash, memo: '', analysis: null, addedAt: new Date().toISOString() });
+    } catch (e) {
+      errors.push(e.message);
+    }
+  }
+  return { added, errors };
+}
+
 /**
  * 사진 업로드 / 순서 변경 / 삭제
  * - 업로드 순서대로 번호 부여, 사용자가 직접 바꾸기 전에는 순서를 바꾸지 않음
@@ -17,24 +37,7 @@ export default function PhotoUploader({ photos, onChange: rawChange, maxSize = 1
   const [dropIdx, setDropIdx] = useState(null);
 
   const addFiles = async (fileList) => {
-    const files = [...fileList].filter((f) => /^image\//.test(f.type) || /\.(heic|heif|jpe?g|png|webp|gif|bmp)$/i.test(f.name));
-    if (!files.length) {
-      onError?.('사진 파일(JPG, PNG, WEBP, HEIC)만 올릴 수 있어요');
-      return;
-    }
-    const added = [];
-    const errors = [];
-    for (let i = 0; i < files.length; i++) {
-      setBusy(`사진 처리 중 ${i + 1}/${files.length}`);
-      try {
-        const r = await processImage(files[i], maxSize);
-        const fp = await imageFingerprint(r.dataUrl).catch(() => ({}));
-        const hash = await sha256(r.dataUrl).catch(() => null);
-        added.push({ id: uid('ph'), name: files[i].name, ...r, ...fp, hash, memo: '', analysis: null, addedAt: new Date().toISOString() });
-      } catch (e) {
-        errors.push(e.message);
-      }
-    }
+    const { added, errors } = await filesToPhotos(fileList, maxSize, setBusy);
     setBusy('');
     if (added.length) onChange([...photos, ...added]);
     if (errors.length) onError?.(errors.join('\n'));

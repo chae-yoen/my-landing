@@ -393,6 +393,27 @@ await step('소제목 합치기: 음식 단락을 내부 단락에 합침 (사�
   await page.waitForTimeout(1000);
 });
 
+await step('원고 편집: 소제목에 사진 더 넣기(다른 소제목에서 옮겨오기)·새 사진 올려서 넣기·빼기', async () => {
+  const imgs = (i) => page.locator('[data-testid="section"]').nth(i).locator('.photo-row-img').count();
+  assert.equal(await imgs(1), 0, '위치정보는 사진 없음');
+  assert.equal(await imgs(2), 3);
+  await page.getByTestId('add-1-toggle').click();
+  const fromOther = page.getByTestId('add-1-pick').filter({ hasNotText: '대표' }).first();
+  await fromOther.click();
+  assert.equal(await imgs(1), 1, '위치정보에 1장 들어감');
+  assert.equal(await imgs(2), 2, '원래 있던 소제목에서는 빠짐');
+  // 다시 원래 소제목으로
+  await page.getByTestId('add-2-toggle').click();
+  await page.getByTestId('add-2-pick').filter({ hasText: '📍' }).first().click();
+  assert.equal(await imgs(1), 0);
+  assert.equal(await imgs(2), 3);
+  // 새 사진 올려서 바로 넣기 → 빼기
+  await page.getByTestId('add-1-file').setInputFiles(files[1]);
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="section"]')[1].querySelectorAll('.photo-row-img').length === 1);
+  await page.getByTestId('rows-1-row').getByLabel('사진 5 빼기').click();
+  assert.equal(await imgs(1), 0);
+});
+
 await step('텍스트 파일 내보내기', async () => {
   await tab('preview');
   const [dl] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: /텍스트 파일/ }).click()]);

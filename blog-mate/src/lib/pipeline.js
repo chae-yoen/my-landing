@@ -224,6 +224,16 @@ export function orderSections(list, photos = []) {
   return list;
 }
 
+/** 소제목에 사진 넣기: 다른 소제목에 있던 사진은 빼서 이 소제목 맨 뒤로 */
+export function addPhotosToSection(list, secId, ids) {
+  const set = new Set(ids);
+  return list.map((s) => {
+    if (s.id === secId) return { ...s, photoIds: [...(s.photoIds || []).filter((id) => !set.has(id)), ...ids] };
+    if (!(s.photoIds || []).some((id) => set.has(id))) return s;
+    return { ...s, photoIds: s.photoIds.filter((id) => !set.has(id)), photoRows: s.photoRows?.map((r) => r.filter((id) => !set.has(id))).filter((r) => r.length) };
+  });
+}
+
 /** 깨비 글 순서와 다른 점 (소제목 구성 화면 안내용) */
 export function sectionOrderIssues(list = [], photos = []) {
   const issues = [];

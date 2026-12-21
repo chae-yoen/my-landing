@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
 import { AutoTextarea, Busy, Card, CopyButton, ErrorBox, PreviewSyncButton, TagInput, useApp, useTask } from './common.jsx';
 import PhotoUploader from './PhotoUploader.jsx';
-import PhotoRowsEditor from './PhotoRowsEditor.jsx';
+import PhotoRowsEditor, { SectionPhotoAdder } from './PhotoRowsEditor.jsx';
+import { filesToPhotos } from './PhotoUploader.jsx';
+import { markPhotoQuality } from '../lib/image.js';
 import { PHOTO_CATEGORIES, POST_TYPES, uid } from '../lib/defaults.js';
 import {
   bodyCharCount, buildBodyText, buildHashtagLine, coverPhotoId, buildInfoBlock, buildRecommendBlock, keywordReport, photoMarker, sectionText, UNKNOWN,
@@ -497,8 +499,21 @@ export function InfoPanel({ post, setPost }) {
 }
 
 // ─────────────────────────────── 소제목 구성
+/** 새 사진을 올려서 바로 그 소제목에 넣기 (사진 목록 맨 뒤에도 추가) */
+function useUploadInto(setPost) {
+  const { settings, toast } = useApp();
+  return async (key, secId, files, progress) => {
+    const { added, errors } = await filesToPhotos(files, settings.imageMaxSize, progress);
+    if (added.length)
+      setPost((cur) => ({ ...cur, photos: markPhotoQuality([...cur.photos, ...added]), [key]: PL.addPhotosToSection(cur[key] || [], secId, added.map((p) => p.id)) }));
+    if (errors.length) toast(errors.join(' / '));
+    else if (added.length) toast(`사진 ${added.length}장을 넣었어요`);
+  };
+}
+
 export function OutlinePanel({ post, setPost, style }) {
   const t = useTask();
+  const uploadInto = useUploadInto(setPost);
   const useSections = post.sections?.length > 0;
   const list = useSections ? post.sections : post.outline || [];
   const key = useSections ? 'sections' : 'outline';
@@ -633,6 +648,15 @@ export function OutlinePanel({ post, setPost, style }) {
             testid={`orows-${i}`}
             onChange={(rows) => setList((l) => l.map((x) => (x.id === s.id ? { ...x, photoRows: rows, photoIds: rows.flat() } : x)))}
           />
+          <SectionPhotoAdder
+            section={s}
+            sections={list}
+            photos={post.photos}
+            coverId={coverPhotoId(post)}
+            testid={`oadd-${i}`}
+            onAdd={(ids) => setList((l) => PL.addPhotosToSection(l, s.id, ids))}
+            onUpload={(files, progress) => uploadInto(key, s.id, files, progress)}
+          />
         </div>
       ))}
       {(list.length > 0 || useSections) && (
@@ -696,6 +720,7 @@ function ParagraphEditor({ p, sIdx, pIdx, post, setPost, style, onRegen, busy })
 
 export function BodyPanel({ post, setPost, style }) {
   const t = useTask();
+  const uploadInto = useUploadInto(setPost);
   const { health, settings } = useApp();
   const [compare, setCompare] = useState(null); // {sIdx, claude, gpt}
   const canCompare = health?.configured && health?.providers?.openai && settings.gptModel;
@@ -773,6 +798,15 @@ export function BodyPanel({ post, setPost, style }) {
             cover={i === 0 && s.kind === 'intro'}
             testid={`rows-${i}`}
             onChange={(rows) => setPost((cur) => ({ ...cur, sections: cur.sections.map((x) => (x.id === s.id ? { ...x, photoRows: rows, photoIds: rows.flat() } : x)) }))}
+          />
+          <SectionPhotoAdder
+            section={s}
+            sections={post.sections}
+            photos={post.photos}
+            coverId={coverPhotoId(post)}
+            testid={`add-${i}`}
+            onAdd={(ids) => setPost((cur) => ({ ...cur, sections: PL.addPhotosToSection(cur.sections, s.id, ids) }))}
+            onUpload={(files, progress) => uploadInto('sections', s.id, files, progress)}
           />
           {s.kind === 'intro' && style.introHeading === false ? (
             <div className="small" style={{ marginBottom: 4 }}>📝 도입부 (실제 글처럼 소제목 없이 시작해요)</div>
