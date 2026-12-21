@@ -154,11 +154,53 @@ export async function runTitles(post, style) {
 
 // 깨비 글 단락 순서: 도입부 → 위치정보(항상) → 외부 → 내부 → 메뉴 → 기본 찬 → 음식 → 기타
 export const ROLE_ORDER = ['intro', 'location', 'exterior', 'interior', 'menu', 'sides', 'food', 'other'];
-export function orderSections(list) {
+export const ROLE_EMOJI = { location: '📍', exterior: '🏠', interior: '🪑', menu: '📖', sides: '🥢' };
+const CATEGORY_ROLE = {
+  '매장 외관': 'exterior', 간판: 'exterior', 입구: 'exterior', 주차장: 'exterior',
+  '매장 내부': 'interior', '테이블 및 좌석': 'interior', '개별 룸': 'interior',
+  메뉴판: 'menu', '기본 반찬': 'sides', '기본 안주': 'sides',
+};
+const NEW_SECTION = {
+  exterior: { heading: '첫인상이 느껴지는 매장 외관', description: '가게 외관·간판·입구 모습' },
+  interior: { heading: '편하게 머물 수 있는 매장 내부', description: '매장 내부·좌석·룸' },
+  menu: { heading: '한눈에 보는 메뉴 구성과 가격', description: '메뉴판과 가격' },
+  sides: { heading: '함께 나온 기본 찬과 기본 세팅', description: '기본 찬' },
+};
+
+/**
+ * 깨비 글 순서로 정리: 도입 → 📍위치(지도만, 사진 없음) → 🏠외부 → 🪑내부 → 📖메뉴 → 🥢기본찬 → 음식
+ * - 위치 단락에 들어간 사진은 종류에 맞는 단락(없으면 새로 만듦)으로 옮기고, 위치 소제목에서 '외관' 표현을 뺌
+ * @param {object[]} list 소제목 목록 (바뀜)
+ * @param {object[]} photos 사진 (analysis.category 로 종류 판단)
+ */
+export function orderSections(list, photos = []) {
   // 위치정보 단락이 없으면 추가 (지도가 들어가는 자리, 본문은 본문 작성 때 채워짐)
   if (list.length && !list.some((s) => s.role === 'location')) {
-    list.push({ id: uid('sec'), kind: 'section', role: 'location', major: true, emoji: '📍', heading: '찾아가는 길과 주차 정보', description: '역에서 가는 길, 주차 정보', photoIds: [] });
+    list.push({ id: uid('sec'), kind: 'section', role: 'location', major: true, emoji: '📍', heading: '찾아가는 길과 주차 정보', description: '역에서 가는 길, 주차 정보', photoIds: [], paragraphs: [] });
   }
+  const loc = list.find((s) => s.role === 'location');
+  const catOf = (id) => photos.find((p) => p.id === id)?.analysis?.category;
+  if (loc && loc.photoIds?.length) {
+    for (const id of loc.photoIds) {
+      const role = CATEGORY_ROLE[catOf(id)] || 'exterior';
+      let target = list.find((s) => s.role === role);
+      if (!target) {
+        target = { id: uid('sec'), kind: 'section', role, major: true, emoji: ROLE_EMOJI[role], ...NEW_SECTION[role], photoIds: [], paragraphs: [] };
+        list.push(target);
+      }
+      target.photoIds = [...(target.photoIds || []), id];
+      if (target.photoRows) target.photoRows = [...target.photoRows, [id]];
+    }
+    loc.photoIds = [];
+    delete loc.photoRows;
+    loc.heading = String(loc.heading || '')
+      .replace(/\s*(외관|외부|간판|입구)\s*(과|와|이랑|및|,|·)\s*/g, ' ')
+      .replace(/\s*(과|와|및|·)\s*(외관|외부|간판|입구)/g, '')
+      .replace(/\s+/g, ' ')
+      .trim() || '찾아가는 길과 주차 정보';
+  }
+  // 위치·외부·내부·메뉴·기본찬은 깨비 이모지로 통일
+  for (const s of list) if (ROLE_EMOJI[s.role]) s.emoji = ROLE_EMOJI[s.role];
   const rank = (s) => {
     const r = ROLE_ORDER.indexOf(s.role);
     return r < 0 ? ROLE_ORDER.length : r;
@@ -175,6 +217,18 @@ export function orderSections(list) {
   }
   list.splice(0, list.length, ...sorted);
   return list;
+}
+
+/** 깨비 글 순서와 다른 점 (소제목 구성 화면 안내용) */
+export function sectionOrderIssues(list = [], photos = []) {
+  const issues = [];
+  const loc = list.find((s) => s.role === 'location');
+  if (list.length && !loc) issues.push('📍 위치정보 소제목이 없어요');
+  if (loc?.photoIds?.length) issues.push('📍 위치정보에 사진이 들어가 있어요 (깨비 글은 지도만)');
+  if (loc && /외관|외부|간판|입구/.test(loc.heading || '')) issues.push('📍 위치정보 소제목에 외관 이야기가 섞여 있어요');
+  const rank = (s) => (ROLE_ORDER.indexOf(s.role) < 0 ? ROLE_ORDER.length : ROLE_ORDER.indexOf(s.role));
+  if (list.some((s, i) => i > 0 && rank(s) < rank(list[i - 1]))) issues.push('순서가 위치 → 외부 → 내부 → 메뉴 → 기본 찬 → 음식이 아니에요');
+  return issues;
 }
 
 /**
@@ -223,7 +277,6 @@ export async function runOutline(post, style) {
     const role = kind === 'intro' ? 'intro' : s.role || 'other';
     return { id: uid('sec'), kind, role, major: kind === 'intro' ? false : s.major !== false, emoji: kind === 'intro' ? '' : s.emoji, heading: kind === 'intro' && style.introHeading === false ? '도입부' : cleanHeading(s.heading), description: s.description, photoIds };
   });
-  orderSections(outline);
   // 배정 안 된 사진은 바로 앞 사진이 속한 소제목에 붙임
   post.photos.forEach((p, i) => {
     if (assigned.has(p.id) || !outline.length) return;
@@ -238,6 +291,7 @@ export async function runOutline(post, style) {
     target.photoIds.push(p.id);
     assigned.add(p.id);
   });
+  orderSections(outline, post.photos);
   const order = (result.suggestedOrder || []).map(idOf).filter(Boolean);
   const isDifferent = order.length === post.photos.length && order.some((id, i) => id !== post.photos[i].id);
   return {

@@ -325,7 +325,7 @@ export function analyzeReferenceLocally(texts) {
   };
 }
 
-export const HEADING_MAX = 20; // 네이버 모바일 한 줄 기준 (이모지 빼고 공백 포함)
+export const HEADING_MAX = 26; // 깨비 실제 소제목 길이(17~27자) 기준 · 이모지 빼고 공백 포함
 
 /** 소제목 길이 (앞의 이모지 제외) */
 export function headingLength(text) {

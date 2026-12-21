@@ -401,3 +401,26 @@ test('네이버 문서용 문단 변환: 정렬·굵게·빈 줄·특수문자',
     { text: '<가나>', bold: false, align: 'left', color: '' },
   ]);
 });
+
+test('깨비 순서 정리: 위치 단락 사진은 외부로, 위치 소제목에서 외관 표현 빼기, 순서·이모지', async () => {
+  const { orderSections, sectionOrderIssues } = await import('../src/lib/pipeline.js');
+  const photos = [{ id: 'p1', analysis: { category: '매장 외관' } }, { id: 'p2', analysis: { category: '주차장' } }, { id: 'p3', analysis: { category: '메뉴판' } }, { id: 'p4', analysis: { category: '매장 내부' } }];
+  const list = [
+    { id: 'i', kind: 'intro', role: 'intro', heading: '도입부', photoIds: [] },
+    { id: 'l', kind: 'section', role: 'location', emoji: '🚇', heading: '길동역에서 도보 3분 거리의 골드참치 외관과 주차 정보', photoIds: ['p1', 'p2', 'p3'] },
+    { id: 'in', kind: 'section', role: 'interior', emoji: '✨', heading: '원목 인테리어의 아늑한 홀과 좌식 개별룸', photoIds: ['p4'] },
+    { id: 'f', kind: 'section', role: 'food', emoji: '🍣', heading: '두툼했던 참치', photoIds: [] },
+  ];
+  assert.ok(sectionOrderIssues(list, photos).length >= 2);
+  orderSections(list, photos);
+  assert.deepEqual(list.map((s) => s.role), ['intro', 'location', 'exterior', 'interior', 'menu', 'food']);
+  const loc = list[1];
+  assert.deepEqual(loc.photoIds, []);
+  assert.equal(loc.heading, '길동역에서 도보 3분 거리의 골드참치 주차 정보');
+  assert.equal(loc.emoji, '📍');
+  assert.deepEqual(list[2].photoIds, ['p1', 'p2']);
+  assert.equal(list[2].emoji, '🏠');
+  assert.deepEqual(list[4].photoIds, ['p3']);
+  assert.equal(list[3].emoji, '🪑');
+  assert.deepEqual(sectionOrderIssues(list, photos), []);
+});

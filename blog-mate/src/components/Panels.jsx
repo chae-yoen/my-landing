@@ -533,15 +533,40 @@ export function OutlinePanel({ post, setPost, style }) {
       return { ...p, photos: photos.length === p.photos.length ? photos : p.photos, suggestedOrder: null };
     });
   const num = (id) => post.photos.findIndex((p) => p.id === id) + 1;
+  const issues = PL.sectionOrderIssues(list, post.photos);
+  const fixOrder = () => setList((l) => PL.orderSections(l.map((x) => ({ ...x })), post.photos));
   return (
     <Card
       title="🧩 소제목 구성"
       id="outline"
       hint={useSections ? '본문과 연결된 소제목이에요 (최종 본문에서는 번호 없이 들어가요)' : '번호는 확인용이에요. 최종 본문에는 번호가 빠져요'}
-      actions={!useSections && <RegenBtn onClick={run} disabled={!!t.busy} label={list.length ? '구성 다시 만들기' : '소제목 구성'} />}
+      actions={
+        <>
+          {list.length > 0 && (
+            <button className="btn sm" onClick={fixOrder} data-testid="outline-fix-order" title="도입 → 📍위치(지도만) → 🏠외부 → 🪑내부 → 📖메뉴 → 🥢기본 찬 → 음식">
+              🔧 깨비 순서로 정리
+            </button>
+          )}
+          {!useSections && <RegenBtn onClick={run} disabled={!!t.busy} label={list.length ? '구성 다시 만들기' : '소제목 구성'} />}
+        </>
+      }
     >
       <Busy label={t.busy} />
       <ErrorBox error={t.error} onRetry={t.retry} onClose={t.clearError} />
+      {issues.length > 0 && (
+        <div className="alert warn" data-testid="outline-order-issues">
+          <b>깨비 글 순서와 달라요</b>
+          <ul style={{ margin: '4px 0 6px', paddingLeft: 18 }}>
+            {issues.map((x) => (
+              <li key={x}>{x}</li>
+            ))}
+          </ul>
+          <button className="btn sm primary" onClick={fixOrder}>
+            🔧 깨비 순서로 정리
+          </button>
+          {useSections && <span className="small"> 사진이 옮겨진 소제목은 본문에서 '이 소제목만 다시 쓰기'로 글을 채워 주세요</span>}
+        </div>
+      )}
       {post.suggestedOrder && (
         <div className="alert info">
           💡 AI 추천 사진 순서: {post.suggestedOrder.ids.map(num).join(' → ')}
