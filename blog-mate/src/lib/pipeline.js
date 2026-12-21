@@ -2,7 +2,7 @@
 import { api, slimPost, slimStyle } from './api.js';
 import { dataUrlToPayload, sha256 } from './image.js';
 import { kvGet, kvSet } from './db.js';
-import { cleanTitle, normalizeHashtags, polishParagraph } from './text.js';
+import { cleanHeading, cleanTitle, normalizeHashtags, polishParagraph } from './text.js';
 import { keywordReport } from './compose.js';
 import { uid } from './defaults.js';
 
@@ -221,7 +221,7 @@ export async function runOutline(post, style) {
     photoIds.forEach((id) => assigned.add(id));
     const kind = s.kind === 'intro' || (i === 0 && s.kind !== 'section') ? 'intro' : 'section';
     const role = kind === 'intro' ? 'intro' : s.role || 'other';
-    return { id: uid('sec'), kind, role, major: kind === 'intro' ? false : s.major !== false, emoji: kind === 'intro' ? '' : s.emoji, heading: kind === 'intro' && style.introHeading === false ? '도입부' : s.heading, description: s.description, photoIds };
+    return { id: uid('sec'), kind, role, major: kind === 'intro' ? false : s.major !== false, emoji: kind === 'intro' ? '' : s.emoji, heading: kind === 'intro' && style.introHeading === false ? '도입부' : cleanHeading(s.heading), description: s.description, photoIds };
   });
   orderSections(outline);
   // 배정 안 된 사진은 바로 앞 사진이 속한 소제목에 붙임
@@ -318,7 +318,7 @@ export async function regenerateSection(post, style, sectionIndex, instruction =
   let next = {
     ...old,
     emoji: result.emoji || old.emoji,
-    heading: result.heading || old.heading,
+    heading: result.heading ? cleanHeading(result.heading) : old.heading,
     paragraphs: (result.paragraphs || []).map((p) => makeParagraph(p, style)),
   };
   sections[sectionIndex] = next;

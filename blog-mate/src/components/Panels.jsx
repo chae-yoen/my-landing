@@ -6,10 +6,19 @@ import { PHOTO_CATEGORIES, POST_TYPES, uid } from '../lib/defaults.js';
 import {
   bodyCharCount, buildBodyText, buildHashtagLine, buildInfoBlock, buildRecommendBlock, keywordReport, photoMarker, sectionText, UNKNOWN,
 } from '../lib/compose.js';
-import { cleanTitle, countChars, countKeyword, lintText, normalizeHashtags, polishParagraph } from '../lib/text.js';
+import { cleanTitle, countChars, countKeyword, headingLength, HEADING_MAX, lintText, normalizeHashtags, polishParagraph } from '../lib/text.js';
 import * as PL from '../lib/pipeline.js';
 
 const polishOpts = (style) => ({ min: style.lineMin, max: style.lineMax, paraMax: style.paraMax });
+/** 소제목 글자 수 (모바일 한 줄 기준) */
+const HeadingCount = ({ text }) => {
+  const n = headingLength(text);
+  return (
+    <span className={`badge ${n > HEADING_MAX ? 'danger' : ''}`} title="이모지 빼고 공백 포함 · 넘으면 모바일에서 두 줄로 넘어가요" data-testid="heading-count">
+      {n}/{HEADING_MAX}
+    </span>
+  );
+};
 const RegenBtn = ({ onClick, disabled, label = '다시 생성' }) => (
   <button className="btn sm" onClick={onClick} disabled={disabled}>
     🔄 {label}
@@ -553,6 +562,7 @@ export function OutlinePanel({ post, setPost, style }) {
             <b>{i + 1}.</b>
             <input className="input" style={{ width: 56 }} value={s.emoji} onChange={(e) => setList((l) => l.map((x) => (x.id === s.id ? { ...x, emoji: e.target.value } : x)))} />
             <input className="input grow" value={s.heading} onChange={(e) => setList((l) => l.map((x) => (x.id === s.id ? { ...x, heading: e.target.value } : x)))} />
+            {s.kind !== 'intro' && <HeadingCount text={s.heading} />}
             <button className="btn sm" onClick={() => move(i, -1)} aria-label="위로">
               ▲
             </button>
@@ -751,6 +761,7 @@ export function BodyPanel({ post, setPost, style }) {
             {s.major === false && <span className="badge" title="구분선 없이 앞 단락에 이어짐">이어짐</span>}
             <input className="input" style={{ width: 56 }} value={s.emoji} onChange={(e) => setPost((cur) => ({ ...cur, sections: cur.sections.map((x) => (x.id === s.id ? { ...x, emoji: e.target.value } : x)) }))} />
             <input className="input grow" style={{ fontWeight: 700 }} value={s.heading} onChange={(e) => setPost((cur) => ({ ...cur, sections: cur.sections.map((x) => (x.id === s.id ? { ...x, heading: e.target.value } : x)) }))} />
+            <HeadingCount text={s.heading} />
           </div>
           )}
           {s.paragraphs.map((p, j) => (

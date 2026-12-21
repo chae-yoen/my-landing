@@ -324,3 +324,18 @@ export function analyzeReferenceLocally(texts) {
     charCount: all.reduce((s, t) => s + countChars(t).withoutSpaces, 0) / all.length,
   };
 }
+
+export const HEADING_MAX = 20; // 네이버 모바일 한 줄 기준 (이모지 빼고 공백 포함)
+
+/** 소제목 길이 (앞의 이모지 제외) */
+export function headingLength(text) {
+  return lineLength((text || '').replace(/^[\p{Extended_Pictographic}\uFE0F\u200D\s]+/u, '').trim());
+}
+
+/** AI가 만든 소제목 정리: 줄바꿈·마침표 제거, 두 문장이면 첫 구절만 */
+export function cleanHeading(text) {
+  let t = (text || '').replace(/[\r\n]+/g, ' ').replace(/\*\*/g, '').replace(/\s+/g, ' ').trim();
+  const firstSentence = t.split(/(?<=[가-힣a-zA-Z0-9)])[.!?]\s+/)[0];
+  t = firstSentence.replace(/[.。]+$/, '').trim();
+  return t;
+}

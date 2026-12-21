@@ -381,3 +381,13 @@ test('소제목 합치기: 사진·글을 위 소제목에 합치고 사진은 2
   assert.deepEqual(moved[1].paragraphs.map((p) => p.text), ['테이블', '룸']);
   assert.equal(moved[2].paragraphs.length, 0);
 });
+
+test('소제목: 한 줄 한 구절로 정리, 길이는 이모지 빼고 계산', async () => {
+  const { cleanHeading, headingLength } = await import('../src/lib/text.js');
+  assert.equal(cleanHeading('넓고 쾌적한 내부. 룸도 있어요'), '넓고 쾌적한 내부');
+  assert.equal(cleanHeading('창가 테이블석\n좌식 룸까지'), '창가 테이블석 좌식 룸까지');
+  assert.equal(cleanHeading('**제일 맛있던 배꼽살.**'), '제일 맛있던 배꼽살');
+  assert.equal(cleanHeading('가격은 3.5만원대 코스'), '가격은 3.5만원대 코스');
+  assert.equal(headingLength('📍 압구정역 근처 발렛파킹'), 12);
+  assert.equal(headingLength('🪑 담금주 병이 진열된 아늑한 창가 테이블석'), 22);
+});

@@ -1,7 +1,7 @@
 import React from 'react';
 import { Card } from './common.jsx';
 import { bodyCharCount, buildBodyText, buildDocument, keywordReport, sponsorNoticeFor } from '../lib/compose.js';
-import { countKeyword, findOddLines, findRepeatedLines, findSplitKeywords, lintText } from '../lib/text.js';
+import { countKeyword, findOddLines, findRepeatedLines, findSplitKeywords, headingLength, HEADING_MAX, lintText } from '../lib/text.js';
 
 const PRICE = /(\d{1,3}(?:,\d{3})+|\d{4,6})\s*원/g;
 const normPrice = (s) => s.replace(/[^\d]/g, '');
@@ -45,6 +45,10 @@ export function runQA(post, style) {
   const odd = findOddLines(allText, { max: style.lineHardMax || 15 });
   const split = findSplitKeywords(allText, kws);
   add('lines', '부자연스러운 줄바꿈', !odd.length && !split.length, [...split.map((s) => `키워드 '${s.kw}'가 줄바꿈으로 나뉨`), ...odd.slice(0, 3).map((o) => o.why)].join(', ') || '없음', 'edit', 'body');
+
+  // 6-1. 소제목 길이 (모바일 한 줄)
+  const longHeads = sections.filter((x, i) => !(x.kind === 'intro' && style.introHeading === false) && headingLength(x.heading) > HEADING_MAX);
+  add('headings', '소제목 한 줄', !longHeads.length, longHeads.length ? `두 줄로 넘어가는 소제목: ${longHeads.map((x) => `${x.heading}(${headingLength(x.heading)}자)`).slice(0, 3).join(', ')}` : `모두 ${HEADING_MAX}자 이내`, 'edit', 'body');
 
   // 7. 확인되지 않은 경험
   const unconfirmed = sections.reduce((a, s) => a + (s.paragraphs || []).filter((p) => p.needsConfirm).length, 0) + (post.closing?.needsConfirm ? 1 : 0);
