@@ -178,8 +178,13 @@ export function bridgeMain(APP) {
     }
     return fn();
   };
-  const contentLen = () => ((q(SEL.content) || {}).innerText || '').replace(/\s/g, '').length;
-  const imgCount = () => doc.querySelectorAll(SEL.images).length;
+  // 제목칸은 빼고 본문만 셈
+  const bodyParas = () => [...doc.querySelectorAll('.se-components-wrap .se-text-paragraph')].filter((p) => !p.closest('.se-documentTitle'));
+  const contentLen = () => bodyParas().reduce((n, p) => n + p.textContent.replace(/\s/g, '').length, 0);
+  const imgCount = () =>
+    [...doc.querySelectorAll('.se-components-wrap img')].filter(
+      (img) => !img.closest('.se-documentTitle') && (img.classList.contains('se-image-resource') || /image/i.test((img.closest('.se-component') || {}).className || '')),
+    ).length;
   const click = (el) => {
     for (const t of ['mousedown', 'mouseup', 'click']) el.dispatchEvent(new V.MouseEvent(t, { bubbles: true, cancelable: true, view: V }));
   };
@@ -191,37 +196,56 @@ export function bridgeMain(APP) {
     s.removeAllRanges();
     s.addRange(r);
   };
+  const diagBtn = document.createElement('button');
+  diagBtn.textContent = '🔍 진단 정보 복사';
+  diagBtn.style.cssText = 'display:none;margin:8px 0 0 6px;padding:4px 12px;border-radius:8px;border:1px solid #e8a5b8;background:#fff;cursor:pointer';
+  box.append(diagBtn);
+  const showDiag = (d) => {
+    diagBtn.style.display = 'inline-block';
+    diagBtn.onclick = () => {
+      const t = 'GGAEBI-DIAG ' + JSON.stringify(d);
+      (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject())
+        .then(() => (diagBtn.textContent = '✅ 복사했어요! 블로그 메이트 채팅에 붙여넣어 주세요'))
+        .catch(() => prompt('아래 내용을 복사해서 보내 주세요', t));
+    };
+  };
   const focusOn = (el) => {
     click(el);
     if (el.focus) el.focus();
     caretEnd(el);
   };
   const lastParagraph = () => {
-    const all = doc.querySelectorAll('.se-components-wrap .se-text-paragraph');
+    const all = bodyParas();
     return all[all.length - 1] || null;
   };
-  const pasteEvent = (dt) => {
-    const target = doc.activeElement && doc.activeElement !== doc.body ? doc.activeElement : q(SEL.content);
-    target.dispatchEvent(new V.ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+  // 붙여넣기는 넣을 자리(본문 마지막 줄)에 직접 보냄. 포커스가 제목에 남아 있으면 사진이 제목 배경으로 들어가 버림
+  const bodyTarget = () => {
+    const p = lastParagraph();
+    if (p) {
+      click(p);
+      caretEnd(p);
+    }
+    return p || q(SEL.content);
   };
+  const pasteTo = (el, dt) => el.dispatchEvent(new V.ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
   const methods = {};
+  const log = [];
 
   async function insertText(text, html) {
     const before = contentLen();
     const want = Math.min(text.replace(/\s/g, '').length, 10) * 0.8;
     const dt = new V.DataTransfer();
     dt.setData('text/plain', text);
-    dt.setData('text/html', html || '');
-    pasteEvent(dt);
-    if (await waitFor(() => contentLen() - before >= want, 1500)) return (methods.paste = (methods.paste || 0) + 1);
-    // 붙여넣기가 안 먹으면 한 줄씩 입력 (서식은 빠짐)
-    const lines = text.split('\n');
-    for (let i = 0; i < lines.length; i++) {
-      if (lines[i]) doc.execCommand('insertText', false, lines[i]);
-      if (i < lines.length - 1) doc.execCommand('insertParagraph', false);
-    }
-    await sleep(200);
-    methods.typing = (methods.typing || 0) + 1;
+    if (html) dt.setData('text/html', html);
+    pasteTo(bodyTarget(), dt);
+    if (await waitFor(() => contentLen() - before >= want, 2500)) return (methods.paste = (methods.paste || 0) + 1);
+    // 서식 붙여넣기가 안 먹으면 글자만 붙여넣기 (서식은 빠짐)
+    const plain = new V.DataTransfer();
+    plain.setData('text/plain', text);
+    pasteTo(bodyTarget(), plain);
+    if (await waitFor(() => contentLen() - before >= want, 2500)) return (methods.typing = (methods.typing || 0) + 1);
+    methods.textFailed = (methods.textFailed || 0) + 1;
+    log.push('본문 붙여넣기 실패: ' + text.slice(0, 12));
   }
 
   async function insertDivider() {
@@ -268,14 +292,14 @@ export function bridgeMain(APP) {
         else (still = 0), (last = imgCount());
       }
     };
-    pasteEvent(make());
+    pasteTo(bodyTarget(), make());
     await sleep(600);
     pickSingle();
     if (await waitFor(() => imgCount() > before, 4000)) {
       await settle();
       methods.photoPaste = (methods.photoPaste || 0) + 1;
     } else {
-      const zone = q(SEL.content);
+      const zone = bodyTarget();
       const dt = make();
       for (const t of ['dragenter', 'dragover', 'drop']) zone.dispatchEvent(new V.DragEvent(t, { dataTransfer: dt, bubbles: true, cancelable: true }));
       await sleep(600);
@@ -285,9 +309,40 @@ export function bridgeMain(APP) {
         methods.photoDrop = (methods.photoDrop || 0) + 1;
       }
     }
-    const p = lastParagraph();
-    if (p) focusOn(p);
     return imgCount() - before;
+  }
+
+  // 문제가 생겼을 때 고치기 위한 진단 정보 (글 내용은 넣지 않음)
+  function diag() {
+    const d = { path: location.pathname, inFrame: doc !== document, log };
+    try {
+      const eds = V.SmartEditor && V.SmartEditor._editors;
+      if (eds) {
+        const keys = Object.keys(eds);
+        d.editors = keys;
+        const ed = eds[keys[0]];
+        const names = new Set();
+        for (let o = ed; o && o !== Object.prototype; o = Object.getPrototypeOf(o)) Object.getOwnPropertyNames(o).forEach((n) => names.add(n));
+        d.editorMethods = [...names].filter((n) => { try { return typeof ed[n] === 'function'; } catch (e) { return false; } }).slice(0, 150);
+        if (typeof ed.getDocumentData === 'function') {
+          const dd = ed.getDocumentData();
+          const comps = ((dd && dd.document) || dd || {}).components || [];
+          const hide = (k, v) => (typeof v === 'string' && (k === 'value' || /^https?:|^blob:|^data:/.test(v)) ? '[' + k + ']' : v);
+          d.topKeys = Object.keys(dd || {});
+          d.components = comps.map((c) => c['@ctype'] + (c.layout ? ':' + c.layout : ''));
+          for (const t of ['documentTitle', 'text', 'image', 'imageGroup', 'imageStrip', 'horizontalLine', 'sticker']) {
+            const c = comps.find((x) => x['@ctype'] === t);
+            if (c) d['sample_' + t] = JSON.stringify(c, hide).slice(0, 2500);
+          }
+        }
+      } else d.editors = 'none';
+    } catch (e) {
+      d.diagError = String(e && e.message);
+    }
+    d.dom = [...doc.querySelectorAll('.se-components-wrap .se-component')].slice(0, 40).map((c) => c.className.replace(/\s+/g, ' ').slice(0, 90));
+    d.active = doc.activeElement ? doc.activeElement.tagName + '.' + String(doc.activeElement.className).slice(0, 60) : '';
+    d.titleText = !!(q(SEL.title) && q(SEL.title).textContent.trim());
+    return d;
   }
 
   function readBack() {
@@ -351,17 +406,23 @@ export function bridgeMain(APP) {
       const titleEl = q(SEL.title);
       if (!titleEl) throw new Error('제목 입력칸을 찾지 못했어요');
       focusOn(titleEl);
-      if (!titleEl.textContent.trim()) doc.execCommand('insertText', false, payload.title || '');
-      if (!titleEl.textContent.trim() && payload.title) {
+      const titleOk = () => (q(SEL.title) || titleEl).textContent.trim().length > 0;
+      if (payload.title && !titleOk()) {
         const dt = new V.DataTransfer();
         dt.setData('text/plain', payload.title);
-        pasteEvent(dt);
-        await sleep(300);
+        pasteTo(titleEl, dt);
+        await sleep(800);
+      }
+      if (payload.title && !titleOk()) {
+        doc.execCommand('insertText', false, payload.title);
+        await sleep(800);
+      }
+      if (payload.title && !titleOk()) {
+        manual.title = true;
+        log.push('제목 넣기 실패');
       }
 
-      const bodyEl = q(SEL.body) || lastParagraph();
-      if (!bodyEl) throw new Error('본문 입력칸을 찾지 못했어요');
-      focusOn(bodyEl);
+      if (!lastParagraph()) throw new Error('본문 입력칸을 찾지 못했어요');
       const n = payload.blocks.length;
       for (let i = 0; i < n; i++) {
         const b = payload.blocks[i];
@@ -392,9 +453,13 @@ export function bridgeMain(APP) {
           await sleep(1200);
         }
       }
-      const report = { after, expected, manual, saved, methods, via: 'bookmarklet', practice: !!payload.practice };
+      const d = diag();
+      const report = { after, expected, manual, saved, methods, via: 'bookmarklet', practice: !!payload.practice, diag: d };
+      const trouble = manual.title || methods.textFailed || manual.photosFailed;
       const lines = [
-        '다 넣었어요! 확인하고 직접 발행해 주세요 💗',
+        trouble ? '일부만 들어갔어요 🥲 아래 [진단 정보 복사]를 눌러서 보내주면 고칠게요' : '다 넣었어요! 확인하고 직접 발행해 주세요 💗',
+        manual.title ? '⚠️ 제목은 직접 써 주세요' : '',
+        methods.textFailed ? `⚠️ 본문 ${methods.textFailed}덩어리가 안 들어갔어요` : '',
         `사진 ${after.images}장 / 구분선 ${after.dividers}개`,
         manual.photosFailed ? `⚠️ 사진 ${manual.photosFailed}장은 직접 넣어 주세요` : '',
         methods.typing ? '⚠️ 일부 문단은 서식 없이 들어갔어요 (가운데 정렬·굵게 확인)' : '',
@@ -403,11 +468,14 @@ export function bridgeMain(APP) {
       ].filter(Boolean);
       msg.textContent = '🐰 깨비 자동입력\n' + lines.join('\n');
       close.style.display = 'inline-block';
-      tell({ state: 'done', message: lines[0], report });
+      showDiag(d);
+      tell({ state: trouble ? 'partial' : 'done', message: lines[0], report });
     } catch (e) {
       msg.textContent = '🐰 깨비 자동입력\n⚠️ ' + e.message;
       close.style.display = 'inline-block';
-      tell({ state: 'error', message: e.message });
+      const d = diag();
+      showDiag(d);
+      tell({ state: 'error', message: e.message, diag: d });
     } finally {
       W.__ggaebiRunning = false;
     }

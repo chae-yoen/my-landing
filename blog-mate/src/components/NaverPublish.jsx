@@ -124,6 +124,7 @@ function BridgePublish({ post, setPost, style }) {
   const [live, setLive] = useState(null);
   const [report, setReport] = useState(post.naverReport || null);
   const [showGuide, setShowGuide] = useState(false);
+  const [diag, setDiag] = useState(null);
   const linkRef = useRef(null);
   const waitTimer = useRef(null);
   const settingsRef = useRef(settings);
@@ -159,7 +160,8 @@ function BridgePublish({ post, setPost, style }) {
   const onStatus = (d) => {
     clearTimeout(waitTimer.current);
     setLive(d);
-    if (d.state === 'done' && d.report) {
+    if (d.diag || d.report?.diag) setDiag(d.diag || d.report.diag);
+    if ((d.state === 'done' || d.state === 'partial') && d.report) {
       if (!d.report.practice) {
         setReport(d.report);
         setPost((p) => ({ ...p, naverSentAt: new Date().toISOString(), naverReport: d.report }));
@@ -303,9 +305,17 @@ function BridgePublish({ post, setPost, style }) {
       </div>
       {why && <p className="small" style={{ color: 'var(--danger, #b3261e)' }}>⚠️ {why}</p>}
       {live && (
-        <div className={`alert ${live.state === 'error' ? 'error' : 'info'}`} style={{ marginTop: 10 }} data-testid="naver-bridge-status">
-          {live.state === 'working' ? '⏳ ' : live.state === 'done' ? '✅ ' : live.state === 'error' ? '⚠️ ' : '👉 '}
+        <div className={`alert ${live.state === 'error' ? 'error' : live.state === 'partial' ? 'warn' : 'info'}`} style={{ marginTop: 10 }} data-testid="naver-bridge-status">
+          {live.state === 'working' ? '⏳ ' : live.state === 'done' ? '✅ ' : live.state === 'error' || live.state === 'partial' ? '⚠️ ' : '👉 '}
           {live.message}
+        </div>
+      )}
+      {diag && (
+        <div className="row small" style={{ marginTop: 6 }}>
+          고치는 데 필요한 정보예요 (글 내용은 안 들어가요)
+          <button className="btn sm" data-testid="naver-diag-copy" onClick={async () => toast((await copyRaw('GGAEBI-DIAG ' + JSON.stringify(diag))) ? '진단 정보를 복사했어요! 채팅에 붙여넣어 주세요' : '복사에 실패했어요')}>
+            🔍 진단 정보 복사
+          </button>
         </div>
       )}
       {report && (report.practice ? <PracticeReport report={report} /> : <NaverReport report={report} post={post} style={style} />)}
@@ -334,16 +344,17 @@ function BridgePublish({ post, setPost, style }) {
 
 function PracticeReport({ report }) {
   const a = report.after || {};
-  const ok = (a.images || 0) >= 1 && (a.dividers || 0) >= 1 && !report.methods?.typing;
+  const ok = (a.images || 0) >= 1 && (a.dividers || 0) >= 1 && !report.methods?.typing && !report.methods?.textFailed && !report.manual?.title;
   return (
     <div className={`alert ${ok ? 'info' : 'warn'}`} style={{ marginTop: 10 }} data-testid="naver-practice-report">
       <b>{ok ? '🎉 연습 성공! 진짜 글도 자동입력할 수 있어요' : '연습 결과: 일부만 들어갔어요'}</b>
       <ul style={{ margin: '6px 0 0', paddingLeft: 18 }}>
-        <li>글: {report.methods?.typing ? '⚠️ 서식 없이 들어감 (가운데 정렬·굵게는 직접)' : '✅ 서식 그대로'}</li>
+        <li>제목: {report.manual?.title ? '⚠️ 안 들어감' : '✅'}</li>
+        <li>글: {report.methods?.textFailed ? '⚠️ 안 들어감' : report.methods?.typing ? '⚠️ 서식 없이 들어감 (가운데 정렬·굵게는 직접)' : '✅ 서식 그대로'}</li>
         <li>구분선: {a.dividers >= 1 ? '✅' : '⚠️ 안 들어감'}</li>
         <li>사진: {a.images >= 1 ? '✅' : '⚠️ 안 들어감 → 사진은 직접 넣어야 해요'}</li>
       </ul>
-      {!ok && <p className="small" style={{ margin: '6px 0 0' }}>네이버 탭 화면을 캡처해서 보내주면 고쳐볼게요</p>}
+      {!ok && <p className="small" style={{ margin: '6px 0 0' }}>아래 [🔍 진단 정보 복사]를 눌러서 채팅에 붙여넣어 주면 고쳐볼게요</p>}
     </div>
   );
 }

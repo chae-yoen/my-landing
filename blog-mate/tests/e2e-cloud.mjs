@@ -18,21 +18,41 @@ const fakeEditor = `<!doctype html><meta charset="utf-8"><body>
  <div class="se-popup-button-cancel">취소</div>
 </div>
 <script>
+ // 실제 네이버에서 본 동작을 흉내: 붙여넣기는 이벤트가 온 자리(제목/본문)에 들어가고, 제목에 사진을 붙이면 제목 배경이 됨,
+ // 제목칸에 execCommand 로 쓴 글자는 에디터가 다시 그려서 지워짐
  const wrap = document.querySelector('.se-components-wrap');
+ const title = document.querySelector('.se-documentTitle .se-text-paragraph');
+ let titleModel = '';
+ title.addEventListener('input', () => setTimeout(() => { title.textContent = titleModel; }, 50));
  document.querySelector('.se-popup-button-cancel').onclick = (e) => e.target.remove();
  document.getElementById('save').onclick = () => { window.__saved = true; };
  document.querySelector('.se-insert-horizontal-line-default-toolbar-button').onclick = () => {
    const hr = document.createElement('div'); hr.className = 'se-component se-horizontalLine'; hr.innerHTML = '<hr>'; wrap.appendChild(hr);
-   const p = document.createElement('p'); p.className = 'se-text-paragraph'; p.innerHTML = '<br>'; wrap.appendChild(p);
+   const p = document.createElement('div'); p.className = 'se-component se-text'; p.innerHTML = '<p class="se-text-paragraph"><br></p>'; wrap.appendChild(p);
  };
- wrap.addEventListener('paste', (e) => {
+ document.addEventListener('paste', (e) => {
    e.preventDefault();
    const files = [...e.clipboardData.files];
-   if (files.length) { for (const f of files) { const img = document.createElement('img'); img.className = 'se-image-resource'; img.alt = f.name; wrap.appendChild(img); } return; }
-   const box = document.createElement('div'); box.className = 'se-component se-text'; box.innerHTML = e.clipboardData.getData('text/html');
-   box.querySelectorAll('p').forEach((p) => p.classList.add('se-text-paragraph'));
-   wrap.appendChild(box);
- });
+   const inTitle = e.target.closest && e.target.closest('.se-documentTitle');
+   if (inTitle) {
+     if (files.length) { window.__cover = files[0].name; return; }
+     const t = e.clipboardData.getData('text/plain');
+     if (!t.includes('\\n')) { titleModel = t; title.textContent = t; }
+     return;
+   }
+   const at = (e.target.closest && e.target.closest('.se-components-wrap .se-component')) || wrap.lastElementChild;
+   const add = (el) => { at.after(el); return el; };
+   let last = at;
+   const put = (el) => { last.after(el); last = el; };
+   if (files.length) {
+     for (const f of files) { const c = document.createElement('div'); c.className = 'se-component se-image'; c.innerHTML = '<img class="se-image-resource">'; c.querySelector('img').alt = f.name; put(c); }
+   } else {
+     const box = document.createElement('div'); box.className = 'se-component se-text'; box.innerHTML = e.clipboardData.getData('text/html') || e.clipboardData.getData('text/plain');
+     box.querySelectorAll('p').forEach((p) => p.classList.add('se-text-paragraph'));
+     put(box);
+   }
+   const blank = document.createElement('div'); blank.className = 'se-component se-text'; blank.innerHTML = '<p class="se-text-paragraph"><br></p>'; put(blank);
+ }, true);
 </script>`;
 const naverSrv = http.createServer((req, res) => {
   res.setHeader('content-type', 'text/html; charset=utf-8');
@@ -164,6 +184,7 @@ await step('클라우드: 네이버 자동입력 시작 → 북마크 클릭 →
   });
   assert.match(seq, /\[a\.jpg\].*안녕하세요~!.*---.*\[b\.jpg\]\|\[c\.jpg\].*두툼했던 참치 코스.*두툼했구요/, seq);
   assert.equal(await f.evaluate(() => window.__saved), true, '임시저장 눌러야 함');
+  assert.equal(await f.evaluate(() => window.__cover || ''), '', '사진이 제목 배경으로 들어가면 안 됨');
   assert.equal(await f.locator('.se-popup-button-cancel').count(), 0, '이어쓰기 팝업 닫기');
   await page.getByTestId('naver-report').getByText('사진: 3장 / 3장').waitFor();
   await popup.close();
