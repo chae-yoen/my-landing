@@ -391,3 +391,13 @@ test('소제목: 한 줄 한 구절로 정리, 길이는 이모지 빼고 계산
   assert.equal(headingLength('📍 압구정역 근처 발렛파킹'), 12);
   assert.equal(headingLength('🪑 담금주 병이 진열된 아늑한 창가 테이블석'), 22);
 });
+
+test('네이버 문서용 문단 변환: 정렬·굵게·빈 줄·특수문자', async () => {
+  const { htmlToParas } = await import('../src/lib/naverBridge.js');
+  const paras = htmlToParas('<p style="text-align:center;color:#555555;"><b>✨ A &amp; B</b></p><p style="text-align:center"><br></p><p style="text-align:left">&lt;가나&gt;</p>');
+  assert.deepEqual(paras, [
+    { text: '✨ A & B', bold: true, align: 'center', color: '#555555' },
+    { text: '', bold: false, align: 'center', color: '' },
+    { text: '<가나>', bold: false, align: 'left', color: '' },
+  ]);
+});

@@ -24,8 +24,23 @@ export function buildBridgePayload(post, style, { withPhotos = true, saveAsDraft
         }
       : b,
   );
-  return { v: 1, title: post.title || '', blocks, saveAsDraft };
+  const design = style?.design || {};
+  return { v: 2, title: post.title || '', blocks: blocks.map(withParas), saveAsDraft, design: { divider: design.divider === false ? '' : design.dividerStyle || 'default', fontSize: Number(design.fontSize) || 15, align: design.align || 'center' } };
 }
+
+const unesc = (t) => t.replace(/<br\s*\/?>/g, '').replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
+/** 우리가 만든 HTML(<p style="text-align:..;color:.."><b>..</b></p>)을 에디터 문단 정보로 */
+export function htmlToParas(html) {
+  const out = [];
+  for (const m of String(html || '').matchAll(/<p([^>]*)>([\s\S]*?)<\/p>/g)) {
+    const st = m[1];
+    const align = (st.match(/text-align:\s*(left|center|right|justify)/) || [])[1] || 'left';
+    const color = (st.match(/(?:^|[;"\s])color:\s*(#[0-9a-fA-F]{3,8})/) || [])[1] || '';
+    out.push({ text: unesc(m[2]), bold: /<(b|strong)>/.test(m[2]), align, color });
+  }
+  return out;
+}
+const withParas = (b) => (b.type === 'text' ? { ...b, paras: htmlToParas(b.html) } : b);
 
 // ── 블로그 메이트 쪽: 열어둔 네이버 탭이 원고를 달라고 하면 보내줌
 let pending = null; // { win, origin, payload, onStatus }
@@ -89,7 +104,8 @@ export function practicePayload() {
   }
   const c = 'text-align:center';
   return {
-    v: 1,
+    v: 2,
+    design: { divider: 'line2', fontSize: 15, align: 'center' },
     practice: true,
     title: '[연습] 깨비 자동입력 테스트',
     saveAsDraft: false,
@@ -98,7 +114,7 @@ export function practicePayload() {
       { type: 'divider' },
       ...(dataUrl ? [{ type: 'photos', rows: [['p']], files: [{ name: 'ggaebi-test.jpg', dataUrl }] }] : []),
       { type: 'text', text: '사진이랑 구분선까지\n들어갔으면 성공이에요 💗', html: `<p style="${c}">사진이랑 구분선까지</p><p style="${c}">들어갔으면 성공이에요 💗</p>` },
-    ],
+    ].map(withParas),
   };
 }
 
@@ -312,6 +328,119 @@ export function bridgeMain(APP) {
     return imgCount() - before;
   }
 
+  // ── 에디터 문서 방식: 사진은 붙여넣기로 네이버에 올리고, 글·구분선은 에디터 문서(getDocumentData/setDocumentData)에 직접 넣음
+  function editorApi() {
+    try {
+      const eds = V.SmartEditor && V.SmartEditor._editors;
+      const ed = eds && eds[Object.keys(eds)[0]];
+      return ed && typeof ed.getDocumentData === 'function' && typeof ed.setDocumentData === 'function' ? ed : null;
+    } catch (e) {
+      return null;
+    }
+  }
+  const uid = () => 'SE-' + (V.crypto && V.crypto.randomUUID ? V.crypto.randomUUID() : Date.now().toString(16) + '-' + Math.random().toString(16).slice(2));
+  const comps = (dd) => ((dd && dd.document) || {}).components || [];
+  const flatImages = (list) => {
+    const out = [];
+    for (const c of list) {
+      if (c['@ctype'] === 'image') out.push(c);
+      else if (Array.isArray(c.images)) c.images.forEach((x) => x && x['@ctype'] === 'image' && out.push(x));
+    }
+    return out;
+  };
+  const isEmptyText = (c) => c['@ctype'] === 'text' && !(c.value || []).some((p) => (p.nodes || []).some((nd) => String(nd.value || '').trim()));
+  function textComponent(paras, design) {
+    return {
+      id: uid(),
+      layout: 'default',
+      value: paras.map((p) => {
+        const node = { id: uid(), value: p.text || '', '@ctype': 'textNode' };
+        const ns = {};
+        if (p.bold) ns.bold = true;
+        if (p.color) ns.fontColor = p.color;
+        if (design.fontSize && design.fontSize !== 15) ns.fontSizeCode = 'fs' + design.fontSize;
+        if (Object.keys(ns).length) node.style = Object.assign(ns, { '@ctype': 'nodeStyle' });
+        const para = { id: uid(), nodes: [node], '@ctype': 'paragraph' };
+        if (p.align && p.align !== 'left') para.style = { align: p.align, '@ctype': 'paragraphStyle' };
+        return para;
+      }),
+      '@ctype': 'text',
+    };
+  }
+  async function modelFlow(ed, payload, expected, manual) {
+    const design = payload.design || {};
+    const files = [];
+    payload.blocks.forEach((b) => b.type === 'photos' && (b.files || []).forEach((f) => files.push(f)));
+    const before = flatImages(comps(ed.getDocumentData())).length;
+    // 1) 사진 올리기 (10장씩)
+    for (let i = 0; i < files.length; i += 10) {
+      say(`사진 올리는 중 (${Math.min(i + 10, files.length)}/${files.length})`);
+      await insertPhotos(files.slice(i, i + 10));
+    }
+    await waitFor(() => flatImages(comps(ed.getDocumentData())).length >= before + files.length, 3000);
+    say('글이랑 구분선 넣는 중…');
+    const dd = ed.getDocumentData();
+    const existing = comps(dd);
+    const uploaded = flatImages(existing).slice(before);
+    const used = new Set();
+    const takeImage = (f) => {
+      let c = uploaded.find((x) => !used.has(x) && x.fileName === f.name);
+      if (!c) c = uploaded.find((x) => !used.has(x));
+      if (c) used.add(c);
+      return c;
+    };
+    const titleComp = existing.find((c) => c['@ctype'] === 'documentTitle');
+    // 원래 있던 내용(빈 줄·방금 올린 사진 제외)은 앞에 그대로 둠
+    const uploadedSet = new Set(uploaded);
+    const keep = existing.filter((c) => c !== titleComp && !isEmptyText(c) && !uploadedSet.has(c) && !(Array.isArray(c.images) && c.images.some((x) => uploadedSet.has(x))));
+    const out = titleComp ? [titleComp] : [];
+    out.push(...keep);
+    let lastWasText = false;
+    for (const b of payload.blocks) {
+      if (b.type === 'text') {
+        const paras = b.paras && b.paras.length ? b.paras : String(b.text || '').split('\n').map((t) => ({ text: t, align: 'center' }));
+        expected.headings += paras.filter((p) => p.bold).length;
+        out.push(textComponent(paras, design));
+        lastWasText = true;
+      } else if (b.type === 'divider') {
+        expected.dividers++;
+        out.push({ id: uid(), layout: design.divider || 'default', '@ctype': 'horizontalLine' });
+        lastWasText = false;
+      } else if (b.type === 'sticker') manual.stickers++;
+      else if (b.type === 'map') manual.maps++;
+      else if (b.type === 'photos' && b.files && b.files.length) {
+        expected.images += b.files.length;
+        manual.pairs += (b.rows || []).filter((r) => r.length > 1).length;
+        for (const f of b.files) {
+          const c = takeImage(f);
+          if (c) out.push(c);
+          else manual.photosFailed++;
+        }
+        lastWasText = false;
+      }
+    }
+    if (!lastWasText) out.push(textComponent([{ text: '', align: design.align || 'center' }], design));
+    ed.setDocumentData(Object.assign({}, dd, { document: Object.assign({}, dd.document, { components: out }) }));
+    await sleep(1000);
+    // 확인: 넣은 글이 문서에 들어갔는지
+    const now = comps(ed.getDocumentData());
+    const texts = now.filter((c) => c['@ctype'] === 'text' && !isEmptyText(c)).length;
+    const wanted = payload.blocks.filter((b) => b.type === 'text').length;
+    methods.model = texts;
+    if (texts < wanted) {
+      methods.textFailed = wanted - texts;
+      log.push(`문서 방식: 글 ${texts}/${wanted}`);
+    }
+    if (typeof ed.focusFirstText === 'function') {
+      try {
+        ed.focusFirstText();
+      } catch (e) {
+        /* 괜찮음 */
+      }
+    }
+    return true;
+  }
+
   // 문제가 생겼을 때 고치기 위한 진단 정보 (글 내용은 넣지 않음)
   function diag() {
     const d = { path: location.pathname, inFrame: doc !== document, log };
@@ -407,6 +536,15 @@ export function bridgeMain(APP) {
       if (!titleEl) throw new Error('제목 입력칸을 찾지 못했어요');
       focusOn(titleEl);
       const titleOk = () => (q(SEL.title) || titleEl).textContent.trim().length > 0;
+      const api0 = editorApi();
+      if (payload.title && api0 && typeof api0.setDocumentTitle === 'function') {
+        try {
+          api0.setDocumentTitle(payload.title);
+          await sleep(500);
+        } catch (e) {
+          log.push('제목 API 실패');
+        }
+      }
       if (payload.title && !titleOk()) {
         const dt = new V.DataTransfer();
         dt.setData('text/plain', payload.title);
@@ -424,7 +562,16 @@ export function bridgeMain(APP) {
 
       if (!lastParagraph()) throw new Error('본문 입력칸을 찾지 못했어요');
       const n = payload.blocks.length;
-      for (let i = 0; i < n; i++) {
+      const ed = editorApi();
+      let modelDone = false;
+      if (ed) {
+        try {
+          modelDone = await modelFlow(ed, payload, expected, manual);
+        } catch (e) {
+          log.push('문서 방식 실패: ' + String(e && e.message).slice(0, 120));
+        }
+      }
+      for (let i = 0; i < n && !modelDone; i++) {
         const b = payload.blocks[i];
         if (b.type === 'text') {
           say(`본문 넣는 중 (${i + 1}/${n})`);

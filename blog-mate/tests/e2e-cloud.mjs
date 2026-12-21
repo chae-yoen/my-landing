@@ -11,47 +11,54 @@ import http from 'node:http';
 // 실제 네이버 에디터가 같은 방식으로 받는지는 이 테스트로 검증되지 않아요. 북마크↔블로그 메이트 연결과 넣는 순서만 확인해요.
 const fakeEditor = `<!doctype html><meta charset="utf-8"><body>
 <div class="se-content">
- <div class="se-documentTitle"><p class="se-text-paragraph" contenteditable="true"></p></div>
  <button class="se-insert-horizontal-line-default-toolbar-button">구분선</button>
  <button id="save">저장</button>
- <div class="se-components-wrap" contenteditable="true"><div class="se-component se-text"><p class="se-text-paragraph"><br></p></div></div>
+ <div class="se-components-wrap"></div>
  <div class="se-popup-button-cancel">취소</div>
 </div>
 <script>
- // 실제 네이버에서 본 동작을 흉내: 붙여넣기는 이벤트가 온 자리(제목/본문)에 들어가고, 제목에 사진을 붙이면 제목 배경이 됨,
- // 제목칸에 execCommand 로 쓴 글자는 에디터가 다시 그려서 지워짐
+ // 진단 정보로 확인한 실제 에디터 동작 흉내:
+ //  - 문서는 components 모델(documentTitle/text/image/horizontalLine)로 관리, SmartEditor._editors.blogpc001 에 getDocumentData/setDocumentData/setDocumentTitle
+ //  - 사진 붙여넣기는 이벤트가 온 자리 뒤에 image 컴포넌트로 들어감 (제목에 붙이면 제목 배경)
+ //  - 본문 글자 붙여넣기 이벤트는 무시됨 (실제로 실패했음)
  const wrap = document.querySelector('.se-components-wrap');
- const title = document.querySelector('.se-documentTitle .se-text-paragraph');
- let titleModel = '';
- title.addEventListener('input', () => setTimeout(() => { title.textContent = titleModel; }, 50));
+ let n = 0; const id = () => 'SE-' + (++n);
+ const textComp = (t) => ({ id: id(), layout: 'default', value: [{ id: id(), nodes: [{ id: id(), value: t, '@ctype': 'textNode' }], '@ctype': 'paragraph' }], '@ctype': 'text' });
+ let model = [{ id: id(), layout: 'default', title: [{ id: id(), nodes: [{ id: id(), value: '', '@ctype': 'textNode' }], '@ctype': 'paragraph' }], subTitle: null, align: 'left', '@ctype': 'documentTitle' }, textComp('')];
+ const esc = (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+ function render() {
+   wrap.innerHTML = '';
+   for (const c of model) {
+     const el = document.createElement('div'); el.dataset.id = c.id;
+     if (c['@ctype'] === 'documentTitle') { el.className = 'se-component se-documentTitle'; el.innerHTML = '<p class="se-text-paragraph">' + esc(c.title[0].nodes.map((x) => x.value).join('')) + '</p>'; }
+     else if (c['@ctype'] === 'text') { el.className = 'se-component se-text'; el.innerHTML = c.value.map((p) => '<p class="se-text-paragraph" style="text-align:' + ((p.style && p.style.align) || 'left') + '">' + (p.nodes.map((x) => (x.style && x.style.bold ? '<b>' + esc(x.value) + '</b>' : esc(x.value))).join('') || '<br>') + '</p>').join(''); }
+     else if (c['@ctype'] === 'image') { el.className = 'se-component se-image'; el.innerHTML = '<img class="se-image-resource">'; el.querySelector('img').alt = c.fileName; }
+     else if (c['@ctype'] === 'horizontalLine') { el.className = 'se-component se-horizontalLine se-l-' + c.layout; el.innerHTML = '<hr>'; }
+     wrap.appendChild(el);
+   }
+ }
+ render();
+ window.SmartEditor = { _editors: { blogpc001: {
+   getDocumentData: () => JSON.parse(JSON.stringify({ document: { version: '2.8.0', components: model }, documentId: '' })),
+   setDocumentData: (d) => { model = JSON.parse(JSON.stringify(d.document.components)); render(); },
+   setDocumentTitle: (t) => { model[0].title[0].nodes[0].value = t; render(); },
+   focusFirstText: () => {},
+ } } };
  document.querySelector('.se-popup-button-cancel').onclick = (e) => e.target.remove();
  document.getElementById('save').onclick = () => { window.__saved = true; };
- document.querySelector('.se-insert-horizontal-line-default-toolbar-button').onclick = () => {
-   const hr = document.createElement('div'); hr.className = 'se-component se-horizontalLine'; hr.innerHTML = '<hr>'; wrap.appendChild(hr);
-   const p = document.createElement('div'); p.className = 'se-component se-text'; p.innerHTML = '<p class="se-text-paragraph"><br></p>'; wrap.appendChild(p);
- };
+ document.querySelector('.se-insert-horizontal-line-default-toolbar-button').onclick = () => { model.push({ id: id(), layout: 'default', '@ctype': 'horizontalLine' }, textComp('')); render(); };
  document.addEventListener('paste', (e) => {
    e.preventDefault();
    const files = [...e.clipboardData.files];
-   const inTitle = e.target.closest && e.target.closest('.se-documentTitle');
-   if (inTitle) {
-     if (files.length) { window.__cover = files[0].name; return; }
-     const t = e.clipboardData.getData('text/plain');
-     if (!t.includes('\\n')) { titleModel = t; title.textContent = t; }
-     return;
-   }
-   const at = (e.target.closest && e.target.closest('.se-components-wrap .se-component')) || wrap.lastElementChild;
-   const add = (el) => { at.after(el); return el; };
-   let last = at;
-   const put = (el) => { last.after(el); last = el; };
-   if (files.length) {
-     for (const f of files) { const c = document.createElement('div'); c.className = 'se-component se-image'; c.innerHTML = '<img class="se-image-resource">'; c.querySelector('img').alt = f.name; put(c); }
-   } else {
-     const box = document.createElement('div'); box.className = 'se-component se-text'; box.innerHTML = e.clipboardData.getData('text/html') || e.clipboardData.getData('text/plain');
-     box.querySelectorAll('p').forEach((p) => p.classList.add('se-text-paragraph'));
-     put(box);
-   }
-   const blank = document.createElement('div'); blank.className = 'se-component se-text'; blank.innerHTML = '<p class="se-text-paragraph"><br></p>'; put(blank);
+   if (!files.length) return; // 글자 붙여넣기는 무시
+   const comp = e.target.closest && e.target.closest('.se-component');
+   if (comp && comp.classList.contains('se-documentTitle')) { window.__cover = files[0].name; return; }
+   let at = comp ? model.findIndex((c) => c.id === comp.dataset.id) : model.length - 1;
+   setTimeout(() => {
+     for (const f of files) model.splice(++at, 0, { id: id(), layout: 'default', src: 'blob:x', internalResource: true, fileName: f.name, '@ctype': 'image' });
+     model.splice(++at, 0, textComp(''));
+     render();
+   }, 200);
  }, true);
 </script>`;
 const naverSrv = http.createServer((req, res) => {
@@ -182,7 +189,10 @@ await step('클라우드: 네이버 자동입력 시작 → 북마크 클릭 →
     walk(w);
     return out.join('|');
   });
-  assert.match(seq, /\[a\.jpg\].*안녕하세요~!.*---.*\[b\.jpg\]\|\[c\.jpg\].*두툼했던 참치 코스.*두툼했구요/, seq);
+  assert.match(seq, /^천호역 맛집 골드참치\|\[a\.jpg\]\|안녕하세요~!.*---.*\[b\.jpg\]\|\[c\.jpg\]\|🍣 두툼했던 참치 코스\|참치가 정말\|두툼했구요/, seq);
+  assert.ok(await f.locator('.se-horizontalLine.se-l-line2').count() >= 1, '구분선 모양 line2');
+  assert.ok(await f.locator('.se-text b', { hasText: '두툼했던 참치 코스' }).count(), '소제목 굵게');
+  assert.equal(await f.locator('.se-text-paragraph[style*="center"]', { hasText: '두툼했구요' }).count(), 1, '가운데 정렬');
   assert.equal(await f.evaluate(() => window.__saved), true, '임시저장 눌러야 함');
   assert.equal(await f.evaluate(() => window.__cover || ''), '', '사진이 제목 배경으로 들어가면 안 됨');
   assert.equal(await f.locator('.se-popup-button-cancel').count(), 0, '이어쓰기 팝업 닫기');
