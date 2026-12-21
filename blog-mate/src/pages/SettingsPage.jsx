@@ -79,6 +79,7 @@ export default function SettingsPage() {
             <tr><td>앱 서버</td><td>{h?.error ? <span className="badge danger">연결 안 됨</span> : <span className="badge ok">연결됨</span>}</td></tr>
             <tr><td>Claude API 키</td><td>{h?.configured ? <span className="badge ok">설정됨</span> : <span className="badge danger">없음</span>}</td></tr>
             <tr><td>모델</td><td>{h?.model || '-'}</td></tr>
+            <tr><td>OpenAI API 키 (GPT 글쓰기)</td><td>{h?.providers?.openai ? <span className="badge ok">연결됨</span> : <span className="badge">키 없음 (선택)</span>}</td></tr>
             <tr><td>네이버 검색 API · API HUB (장소 확인)</td><td>{h?.providers?.naverSearch ? <span className="badge ok">연결됨</span> : <span className="badge">키 없음 (선택)</span>}</td></tr>
             <tr><td>카카오 로컬 API (장소 확인)</td><td>{h?.providers?.kakaoLocal ? <span className="badge ok">연결됨</span> : <span className="badge">키 없음 (선택)</span>}</td></tr>
             <tr><td>네이버 검색광고 API (검색량)</td><td>{h?.providers?.naverAd ? <span className="badge ok">연결됨</span> : <span className="badge">키 없음 (선택)</span>}</td></tr>
