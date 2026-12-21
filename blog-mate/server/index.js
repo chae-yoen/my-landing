@@ -97,6 +97,7 @@ app.get('/api/health', (req, res) => {
     authRequired: authRequired(),
     user: req.user && req.user !== 'local' ? req.user : null,
     naverAutomation: !CLOUD,
+    naverBase: process.env.NAVER_BASE_URL || undefined,
     providers: { ...providerStatus(), openai: openaiConfigured() },
   });
 });

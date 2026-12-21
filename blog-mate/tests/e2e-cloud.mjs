@@ -5,13 +5,49 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
+import http from 'node:http';
+
+// 가짜 네이버 글쓰기 화면 (스마트에디터 구조 흉내: iframe mainFrame 안에 에디터, 붙여넣기 이벤트로 글·사진 받기)
+// 실제 네이버 에디터가 같은 방식으로 받는지는 이 테스트로 검증되지 않아요. 북마크↔블로그 메이트 연결과 넣는 순서만 확인해요.
+const fakeEditor = `<!doctype html><meta charset="utf-8"><body>
+<div class="se-content">
+ <div class="se-documentTitle"><p class="se-text-paragraph" contenteditable="true"></p></div>
+ <button class="se-insert-horizontal-line-default-toolbar-button">구분선</button>
+ <button id="save">저장</button>
+ <div class="se-components-wrap" contenteditable="true"><div class="se-component se-text"><p class="se-text-paragraph"><br></p></div></div>
+ <div class="se-popup-button-cancel">취소</div>
+</div>
+<script>
+ const wrap = document.querySelector('.se-components-wrap');
+ document.querySelector('.se-popup-button-cancel').onclick = (e) => e.target.remove();
+ document.getElementById('save').onclick = () => { window.__saved = true; };
+ document.querySelector('.se-insert-horizontal-line-default-toolbar-button').onclick = () => {
+   const hr = document.createElement('div'); hr.className = 'se-component se-horizontalLine'; hr.innerHTML = '<hr>'; wrap.appendChild(hr);
+   const p = document.createElement('p'); p.className = 'se-text-paragraph'; p.innerHTML = '<br>'; wrap.appendChild(p);
+ };
+ wrap.addEventListener('paste', (e) => {
+   e.preventDefault();
+   const files = [...e.clipboardData.files];
+   if (files.length) { for (const f of files) { const img = document.createElement('img'); img.className = 'se-image-resource'; img.alt = f.name; wrap.appendChild(img); } return; }
+   const box = document.createElement('div'); box.className = 'se-component se-text'; box.innerHTML = e.clipboardData.getData('text/html');
+   box.querySelectorAll('p').forEach((p) => p.classList.add('se-text-paragraph'));
+   wrap.appendChild(box);
+ });
+</script>`;
+const naverSrv = http.createServer((req, res) => {
+  res.setHeader('content-type', 'text/html; charset=utf-8');
+  if (req.url.startsWith('/editor')) return res.end(fakeEditor);
+  res.end('<iframe id="mainFrame" name="mainFrame" src="/editor" style="width:900px;height:700px"></iframe>');
+});
+await new Promise((r) => naverSrv.listen(0, '127.0.0.1', r));
+const NAVER = `http://127.0.0.1:${naverSrv.address().port}`;
 
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
 const PORT = 5321;
 const BASE = `http://127.0.0.1:${PORT}`;
 const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-e2ecloud-'));
-const server = spawn('node', ['server/index.js'], { env: { ...process.env, ANTHROPIC_API_KEY: '', PORT: String(PORT), CLOUD: '1', DATA_DIR: DATA, USERS: '깨비:pw1' }, stdio: ['ignore', 'pipe', 'pipe'] });
+const server = spawn('node', ['server/index.js'], { env: { ...process.env, ANTHROPIC_API_KEY: '', PORT: String(PORT), CLOUD: '1', DATA_DIR: DATA, USERS: '깨비:pw1', NAVER_BASE_URL: NAVER }, stdio: ['ignore', 'pipe', 'pipe'] });
 let log = '';
 server.stdout.on('data', (d) => (log += d));
 server.stderr.on('data', (d) => (log += d));
@@ -72,7 +108,7 @@ await step('공유 링크 만들기 → 로그인 없이 미리보기', async ()
   await page.getByTestId('share-create').click();
   shareUrl = await page.getByTestId('share-url').inputValue();
   assert.match(shareUrl, /\/share\/[\w-]{12,}$/);
-  assert.ok(await page.getByText('깨비 PC에서 켠 버전').isVisible(), '클라우드에서는 네이버 자동 입력 대신 안내');
+  assert.ok(await page.getByTestId('naver-bridge-start').isVisible(), '클라우드에서는 북마크 방식 자동입력');
   const guest = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true });
   const gp = await guest.newPage();
   gp.on('pageerror', (e) => errors.push(e.message));
@@ -91,8 +127,65 @@ await step('공유 취소하면 링크가 안 열림', async () => {
   await gp.getByText('공유가 취소됐거나 없는 링크예요').waitFor();
 });
 
+await step('클라우드: 네이버 자동입력 시작 → 북마크 클릭 → 제목·본문·구분선·사진이 들어감', async () => {
+  // 원고를 채운 글로 바꿔 저장 (AI 없이)
+  const px = 'data:image/jpeg;base64,' + fs.readFileSync(new URL('./fixtures/pixel.jpg', import.meta.url)).toString('base64');
+  const id = await page.evaluate(async () => (await (await fetch('/api/store/posts')).json()).posts[0].id);
+  await page.evaluate(async ({ id, px }) => {
+    const { post } = await (await fetch(`/api/store/posts/${id}`)).json();
+    Object.assign(post, {
+      title: '천호역 맛집 골드참치',
+      photos: [{ id: 'a', name: 'a.jpg', dataUrl: px }, { id: 'b', name: 'b.jpg', dataUrl: px }, { id: 'c', name: 'c.jpg', dataUrl: px }],
+      sections: [
+        { id: 's0', kind: 'intro', emoji: '', heading: '도입부', photoIds: ['a'], paragraphs: [{ id: 'p0', text: '안녕하세요~!\n오늘은 골드참치' }] },
+        { id: 's1', kind: 'section', role: 'food', major: true, emoji: '🍣', heading: '두툼했던 참치 코스', photoIds: ['b', 'c'], photoRows: [['b', 'c']], paragraphs: [{ id: 'p1', text: '참치가 정말\n두툼했구요' }] },
+      ],
+    });
+    await fetch(`/api/store/posts/${id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ post }) });
+  }, { id, px });
+  await page.reload();
+  await page.getByTestId('tab-preview').click();
+  const href = await page.getByTestId('naver-bookmarklet').getAttribute('href');
+  assert.match(href, /^javascript:/);
+  const [popup] = await Promise.all([page.waitForEvent('popup'), page.getByTestId('naver-bridge-start').click()]);
+  await popup.waitForLoadState();
+  await popup.frame({ name: 'mainFrame' }).waitForSelector('.se-components-wrap');
+  popup.on('pageerror', (e) => errors.push('네이버 탭: ' + e.message));
+  // 북마크 클릭 = 주소의 코드를 그 탭에서 실행
+  await popup.evaluate(decodeURIComponent(href.slice('javascript:'.length)));
+  await page.getByTestId('naver-bridge-status').getByText('다 넣었어요').waitFor({ timeout: 15000 });
+  const f = popup.frame({ name: 'mainFrame' });
+  assert.equal((await f.locator('.se-documentTitle').innerText()).trim(), '천호역 맛집 골드참치');
+  const seq = await f.locator('.se-components-wrap').evaluate((w) => {
+    const out = [];
+    const walk = (n) => { for (const c of n.childNodes) { if (c.nodeName === 'IMG') out.push(`[${c.alt}]`); else if (c.nodeName === 'HR') out.push('---'); else if (c.nodeType === 3 && c.textContent.trim()) out.push(c.textContent.trim()); else walk(c); } };
+    walk(w);
+    return out.join('|');
+  });
+  assert.match(seq, /\[a\.jpg\].*안녕하세요~!.*---.*\[b\.jpg\]\|\[c\.jpg\].*두툼했던 참치 코스.*두툼했구요/, seq);
+  assert.equal(await f.evaluate(() => window.__saved), true, '임시저장 눌러야 함');
+  assert.equal(await f.locator('.se-popup-button-cancel').count(), 0, '이어쓰기 팝업 닫기');
+  await page.getByTestId('naver-report').getByText('사진: 3장 / 3장').waitFor();
+  await popup.close();
+});
+
+await step('네이버 탭을 따로 열어둔 경우: 자동입력 데이터 복사 → 북마크가 클립보드에서 읽음', async () => {
+  const href = await page.getByTestId('naver-bookmarklet').getAttribute('href');
+  await page.getByRole('button', { name: /자동입력 데이터 복사/ }).click();
+  const tab = await laptop.newPage();
+  await tab.goto(NAVER);
+  await tab.frame({ name: 'mainFrame' }).waitForSelector('.se-components-wrap');
+  await tab.evaluate(decodeURIComponent(href.slice('javascript:'.length)));
+  const f = tab.frame({ name: 'mainFrame' });
+  await f.locator('.se-image-resource').nth(2).waitFor({ timeout: 15000 });
+  assert.equal((await f.locator('.se-documentTitle').innerText()).trim(), '천호역 맛집 골드참치');
+  await tab.getByText('다 넣었어요!').waitFor();
+  await tab.close();
+});
+
 await step('페이지 런타임 오류 없음', async () => assert.deepEqual(errors, []));
 await browser.close();
 server.kill();
+naverSrv.close();
 console.log(`\n${results.filter(Boolean).length}/${results.length} 통과`);
 process.exit(results.every(Boolean) ? 0 : 1);
