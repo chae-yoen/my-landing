@@ -11,6 +11,7 @@ import * as P from './prompts.js';
 import { fetchNaverPost } from './naver.js';
 import { getStatus, openLogin, publishDraft } from './naverPublisher.js';
 import { findPlaces, keywordVolumes, providerStatus } from './providers.js';
+import { callGpt, listGptModels, openaiConfigured } from './openai.js';
 import * as store from './store.js';
 import { authRequired, checkPassword, clearCookie, sessionCookie, tooManyAttempts, userFromRequest } from './auth.js';
 
@@ -96,7 +97,7 @@ app.get('/api/health', (req, res) => {
     authRequired: authRequired(),
     user: req.user && req.user !== 'local' ? req.user : null,
     naverAutomation: !CLOUD,
-    providers: providerStatus(),
+    providers: { ...providerStatus(), openai: openaiConfigured() },
   });
 });
 
@@ -232,12 +233,20 @@ app.post(
   }),
 );
 
+// 글쓰기 작업: writer 가 'gpt' 면 GPT, 아니면 Claude (같은 프롬프트·스키마 사용)
 const ctxTask = (builder) =>
   route(async (body) => {
     need(body.post, '포스팅 데이터가 없어요');
-    const { data, usage } = await callClaude(builder(body));
-    return { result: data, usage: usageOf(usage) };
+    const task = builder(body);
+    if (body.writer === 'gpt') {
+      const { data, usage } = await callGpt(task, body.gptModel);
+      return { result: data, usage, writer: 'gpt' };
+    }
+    const { data, usage } = await callClaude(task);
+    return { result: data, usage: usageOf(usage), writer: 'claude' };
   });
+
+app.get('/api/openai/models', route(async () => ({ models: await listGptModels() })));
 
 app.post('/api/titles', ctxTask(P.titlesTask));
 app.post('/api/outline', ctxTask(P.outlineTask));

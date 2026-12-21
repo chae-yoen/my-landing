@@ -57,6 +57,7 @@
 | `NAVER_CLIENT_ID` / `NAVER_CLIENT_SECRET` | 선택 | 네이버 지역 검색으로 매장명·주소·전화·업종 공식 확인 | 네이버 클라우드 플랫폼 콘솔 → NAVER API HUB 이용 신청 → Application 등록 (예전 개발자센터 키도 2027년 6월까지 동작) |
 | `KAKAO_REST_API_KEY` | 선택·무료 | 카카오 로컬로 매장 정보 교차 확인 | developers.kakao.com → 내 애플리케이션 → REST API 키 |
 | `NAVER_AD_API_KEY` / `NAVER_AD_SECRET` / `NAVER_AD_CUSTOMER_ID` | 선택·무료 | 키워드·해시태그 **실제 월간 검색량** | searchad.naver.com → 도구 → API 사용 관리 |
+| `OPENAI_API_KEY` | 선택 | **글쓰기만 GPT로** (제목·소제목·본문·총평·추천·태그). 사진 분석·매장 조사는 계속 Claude. 모델은 앱 환경 설정 → ✍️ 글쓰기 AI에서 목록을 불러와 고름 | platform.openai.com → API keys (ChatGPT 구독과 별개, 따로 결제) |
 | `CLAUDE_MODEL` | | 기본 `claude-opus-5-5` | |
 | `WEB_SEARCH` / `CLAUDE_FALLBACKS` | | 웹 검색, 거절 시 대체 모델 (기본 on) | |
 

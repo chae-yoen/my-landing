@@ -5,6 +5,7 @@ import { kvGet, kvSet, listPosts, savePost, setStorageMode } from './lib/db.js';
 import LoginPage from './pages/LoginPage.jsx';
 import SharePage from './pages/SharePage.jsx';
 import { api } from './lib/api.js';
+import { setWriter } from './lib/pipeline.js';
 import Editor from './pages/Editor.jsx';
 import PostList from './pages/PostList.jsx';
 import StylePage from './pages/StylePage.jsx';
@@ -111,6 +112,9 @@ function Main() {
     setSettingsState(next);
     await kvSet('settings', next);
   }, []);
+  useEffect(() => {
+    if (settings) setWriter({ writer: settings.writer, gptModel: settings.gptModel });
+  }, [settings]);
 
   const toast = useCallback((m) => {
     setToastMsg(m);

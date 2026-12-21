@@ -57,25 +57,51 @@ export default function Editor({ postId, tab = 'input' }) {
     return () => window.removeEventListener('preview-focus', on);
   }, []);
 
-  // 자동 저장 (입력 후 0.6초)
+  // 자동 저장: 입력이 멈추고 0.6초 뒤 + 계속 입력 중이어도 3초마다 + 화면을 떠날 때 바로
+  const latest = useRef(null);
+  const dirty = useRef(false);
+  const lastSaved = useRef(Date.now());
+  const flush = async () => {
+    if (!dirty.current || !latest.current) return;
+    dirty.current = false;
+    lastSaved.current = Date.now();
+    try {
+      await savePost({ ...latest.current, updatedAt: new Date().toISOString() });
+      setSavedAt(new Date());
+      refreshCounts();
+    } catch (e) {
+      dirty.current = true;
+      setUploadError({ message: `자동 저장 실패: ${e.message || e}` });
+    }
+  };
   useEffect(() => {
     if (!post) return;
+    latest.current = post;
     if (!loaded.current) {
       loaded.current = true;
       return;
     }
-    const t = setTimeout(async () => {
-      try {
-        await savePost({ ...post, updatedAt: new Date().toISOString() });
-        setSavedAt(new Date());
-        refreshCounts();
-      } catch (e) {
-        setUploadError({ message: `자동 저장 실패: ${e.message || e}` });
-      }
-    }, 600);
+    dirty.current = true;
+    if (Date.now() - lastSaved.current > 3000) {
+      flush();
+      return;
+    }
+    const t = setTimeout(flush, 600);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [post]);
+  // 다른 메뉴로 가거나(화면 닫힘) 탭을 닫을 때 남은 수정 내용 바로 저장
+  useEffect(() => {
+    const onHide = () => flush();
+    window.addEventListener('pagehide', onHide);
+    document.addEventListener('visibilitychange', onHide);
+    return () => {
+      window.removeEventListener('pagehide', onHide);
+      document.removeEventListener('visibilitychange', onHide);
+      flush();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   if (!post) return <div className="empty">불러오는 중…</div>;
 

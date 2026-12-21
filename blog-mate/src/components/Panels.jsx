@@ -634,6 +634,22 @@ function ParagraphEditor({ p, sIdx, pIdx, post, setPost, style, onRegen, busy })
 
 export function BodyPanel({ post, setPost, style }) {
   const t = useTask();
+  const { health, settings } = useApp();
+  const [compare, setCompare] = useState(null); // {sIdx, claude, gpt}
+  const canCompare = health?.configured && health?.providers?.openai && settings.gptModel;
+  const runCompare = (sIdx) =>
+    t.run('Claude와 GPT가 같은 단락을 각각 쓰는 중', async () => {
+      const job = (writer) =>
+        PL.regenerateSection(post, style, sIdx, '같은 내용을 깨비 말투로 다시 써 주세요', { writer, gptModel: settings.gptModel })
+          .then((next) => ({ section: next.sections[sIdx] }))
+          .catch((e) => ({ error: e.message }));
+      const [claude, gpt] = await Promise.all([job('claude'), job('gpt')]);
+      setCompare({ sIdx, claude, gpt });
+    });
+  const pick = (sec) => {
+    setPost((cur) => ({ ...cur, sections: cur.sections.map((s, i) => (i === compare.sIdx ? { ...sec, id: s.id, photoIds: s.photoIds, kind: s.kind, major: s.major } : s)) }));
+    setCompare(null);
+  };
   const regenSection = (sIdx) => {
     const instruction = prompt('어떻게 바꿀까요? (비워두면 자연스럽게 다시 써요)\n예: 더 짧게 / 인테리어 설명을 더 자세히', '');
     if (instruction === null) return;
@@ -661,7 +677,7 @@ export function BodyPanel({ post, setPost, style }) {
     <Card
       title="📝 블로그 본문"
       id="body"
-      badge={<span className="badge">공백 제외 {counts.withoutSpaces.toLocaleString()}자</span>}
+      badge={<><span className="badge">공백 제외 {counts.withoutSpaces.toLocaleString()}자</span>{post.writtenBy && <span className="badge" style={{ marginLeft: 4 }}>✍️ {post.writtenBy}</span>}</>}
       actions={
         <>
           <RegenBtn onClick={writeAll} disabled={!!t.busy || !(post.outline?.length || post.sections?.length)} label={post.sections.length ? '본문 전체 다시 쓰기' : '본문 작성'} />
@@ -690,6 +706,11 @@ export function BodyPanel({ post, setPost, style }) {
             <button className="btn sm soft" disabled={!!t.busy} onClick={() => regenSection(i)}>
               🔄 이 소제목만 다시 쓰기
             </button>
+            {canCompare && (
+              <button className="btn sm" disabled={!!t.busy} onClick={() => runCompare(i)} data-testid={`compare-${i}`}>
+                ⚖️ Claude·GPT 비교
+              </button>
+            )}
             <button className="btn sm" onClick={() => setPost((cur) => ({ ...cur, sections: cur.sections.map((x) => (x.id === s.id ? { ...x, paragraphs: [...x.paragraphs, { id: uid('para'), text: '', original: '', needsConfirm: false, confirmNote: '' }] } : x)) }))}>
               ＋ 문단 추가
             </button>
@@ -697,6 +718,31 @@ export function BodyPanel({ post, setPost, style }) {
             <PreviewSyncButton sec={s.kind === 'intro' && style.introHeading === false ? `${s.id}-text` : s.id} />
             <span className="small">{countChars(sectionText(s)).withoutSpaces}자</span>
           </div>
+          {compare?.sIdx === i && (
+            <div className="diff" style={{ marginTop: 10 }} data-testid="compare-box">
+              {[
+                ['claude', 'Claude'],
+                ['gpt', `GPT (${settings.gptModel})`],
+              ].map(([k, label]) => (
+                <div key={k}>
+                  <b>{label}</b>
+                  {compare[k].error ? (
+                    <p className="small" style={{ color: 'var(--danger)' }}>{compare[k].error}</p>
+                  ) : (
+                    <>
+                      <div className="pre" style={{ margin: '6px 0', fontSize: 13.5 }}>{sectionText(compare[k].section)}</div>
+                      <button className="btn sm primary" onClick={() => pick(compare[k].section)} data-testid={`pick-${k}`}>
+                        이걸로 쓰기
+                      </button>
+                    </>
+                  )}
+                </div>
+              ))}
+              <div style={{ gridColumn: '1 / -1' }}>
+                <button className="btn sm" onClick={() => setCompare(null)}>지금 글 유지</button>
+              </div>
+            </div>
+          )}
         </div>
       ))}
     </Card>

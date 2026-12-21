@@ -129,7 +129,7 @@ await step('매장 정보 직접 입력 → 승인하면 사진 분석 탭으로
 // ── 이후는 AI 응답 스텁 (테스트 전용)
 const json = (body) => ({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, usage: { model: 'claude-opus-5-5', input: 1000, output: 500, webSearches: 0 }, ...body }) });
 let photoCalls = 0;
-await page.route('**/api/health', (r) => r.fulfill(json({ configured: true, model: 'test-stub', webSearch: true, providers: { naverSearch: true, kakaoLocal: true, naverAd: true } })));
+await page.route('**/api/health', (r) => r.fulfill(json({ configured: true, model: 'test-stub', webSearch: true, providers: { naverSearch: true, kakaoLocal: true, naverAd: true, openai: true } })));
 let researchCalls = 0;
 await page.route('**/api/research', async (r) => {
   researchCalls++;
@@ -170,7 +170,11 @@ await page.route('**/api/body', (r) =>
 await page.route('**/api/closing', (r) => r.fulfill(json({ result: { text: '강남역 맛집 찾으신다면\n한 번쯤 괜찮을 듯해요.', needsConfirm: false, confirmNote: '' } })));
 await page.route('**/api/recommend', (r) => r.fulfill(json({ result: { items: ['데이트 장소 찾는 분', '✅ 한우 좋아하는 분'] } })));
 await page.route('**/api/hashtags', (r) => r.fulfill(json({ result: { items: ['강남역 맛집', '#깨비식당', '깨비식당'] } })));
-await page.route('**/api/section', (r) => r.fulfill(json({ result: { emoji: '✨', heading: '차분한 내부 분위기', paragraphs: [{ text: '다시 쓴 문단이에요', needsConfirm: false, confirmNote: '' }] } })));
+await page.route('**/api/section', (r) => {
+  const gpt = JSON.parse(r.request().postData()).writer === 'gpt';
+  r.fulfill(json({ writer: gpt ? 'gpt' : 'claude', result: { emoji: '✨', heading: '차분한 내부 분위기', paragraphs: [{ text: gpt ? 'GPT가 쓴 문단이에요' : '다시 쓴 문단이에요', needsConfirm: false, confirmNote: '' }] } }));
+});
+await page.route('**/api/openai/models', (r) => r.fulfill(json({ models: [{ id: 'gpt-test-new' }, { id: 'gpt-test-old' }] })));
 
 await step('단계별: 사진 분석 → 제목 → 소제목 → 본문 → 총평까지 승인 진행', async () => {
   await page.getByRole('button', { name: /^🔍 사진 분석$/ }).click();
@@ -261,6 +265,38 @@ await step('부분 재생성: 한 소제목만 바뀌고 나머지 유지', asyn
   assert.equal(cells[2], '1', '재생성 후 키워드 재집계');
 });
 
+await step('글쓰기 AI: GPT 모델 고르기 → 단락 Claude·GPT 비교 → GPT 글 선택', async () => {
+  const editUrl = page.url();
+  await page.waitForTimeout(1000); // 자동 저장이 끝날 시간
+  await page.goto(`${BASE}/#/settings`);
+  await page.reload(); // 서버 상태(OpenAI 연결)를 다시 받아오기
+  await page.getByTestId('gpt-models-load').click();
+  await page.getByTestId('gpt-model').selectOption('gpt-test-new');
+  await page.getByTestId('writer-gpt').check();
+  await page.goto(editUrl);
+  await page.getByTestId('para-1-0').waitFor();
+  await page.getByTestId('compare-1').click();
+  await page.getByTestId('compare-box').waitFor();
+  const box = await page.getByTestId('compare-box').innerText();
+  assert.ok(box.includes('다시 쓴 문단이에요') && box.includes('GPT가 쓴 문단이에요'), box);
+  await page.getByTestId('pick-gpt').click();
+  assert.equal(await page.getByTestId('para-1-0').inputValue(), 'GPT가 쓴 문단이에요');
+  // 다시 Claude 로 돌려 두기 (뒤 테스트용)
+  await page.goto(`${BASE}/#/settings`);
+  await page.getByTestId('writer-claude').check();
+  await page.goto(editUrl);
+  await page.getByTestId('para-1-0').waitFor();
+});
+
+await step('고치자마자 다른 메뉴로 가도 저장됨', async () => {
+  const editUrl = page.url();
+  await page.getByTestId('final-title').fill('바로 떠나도 저장되는 제목');
+  await page.getByRole('button', { name: /임시 저장 글/ }).click();
+  await page.goto(editUrl);
+  await page.getByTestId('final-title').waitFor();
+  assert.equal(await page.getByTestId('final-title').inputValue(), '바로 떠나도 저장되는 제목');
+});
+
 await step('사진 순서 변경 → 사진 안내·미리보기 즉시 반영 (2장 묶기 포함)', async () => {
   const marker = () => page.locator('[data-testid="section"]').nth(2).locator('.marker').innerText();
   assert.equal(await marker(), '[사진 4 삽입]');
@@ -323,7 +359,7 @@ await step('자동 저장 → 새로고침 후에도 유지, 작성 이력', asy
   await page.waitForTimeout(1200);
   await page.reload();
   await page.getByTestId('para-1-0').waitFor();
-  assert.ok((await page.getByTestId('para-1-0').inputValue()).includes('다시 쓴 문단이에요'));
+  assert.ok((await page.getByTestId('para-1-0').inputValue()).includes('GPT가 쓴 문단이에요'), '비교에서 고른 GPT 글이 저장돼 있어야 함');
   assert.ok((await page.locator('#versions').innerText()).includes('직접 임시 저장'));
 });
 

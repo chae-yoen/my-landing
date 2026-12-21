@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Card, downloadText, useApp } from '../components/common.jsx';
 import { clearPosts, listPosts, savePost, storageEstimate, kvDel, browserPostCount, migrateBrowserToServer, getStorageMode } from '../lib/db.js';
 import { api } from '../lib/api.js';
+import WriterCard from '../components/WriterCard.jsx';
 import { formatUSD, getUsage, resetUsage, PRICES, WEB_SEARCH_PER_1000 } from '../lib/usage.js';
 
 export default function SettingsPage() {
@@ -123,6 +124,8 @@ export default function SettingsPage() {
         </ol>
         <p className="small">키를 넣은 뒤에는 서버를 껐다 켜 주세요 (stop.bat → 바탕화면 아이콘). 키는 서버 .env 에만 있고 브라우저로 전달되지 않아요</p>
       </Card>
+
+      <WriterCard />
 
       <Card title="🛠️ 작업 기본값">
         <div className="grid2">

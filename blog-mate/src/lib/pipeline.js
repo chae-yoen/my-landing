@@ -38,9 +38,16 @@ function makeParagraph(p, style) {
   return { id: uid('para'), text, original: text, needsConfirm: !!p.needsConfirm, confirmNote: p.confirmNote || '' };
 }
 
+// 글쓰기 AI 설정 (환경 설정에서 고름): claude | gpt
+let writerCfg = { writer: 'claude', gptModel: '' };
+export const setWriter = (cfg) => {
+  writerCfg = { writer: cfg?.writer === 'gpt' ? 'gpt' : 'claude', gptModel: cfg?.gptModel || '' };
+};
+export const getWriter = () => writerCfg;
+
 function ctx(post, style, extra = {}) {
   setKeywords(post);
-  return { post: slimPost(post), style: slimStyle(style), ...extra };
+  return { post: slimPost(post), style: slimStyle(style), writer: writerCfg.writer, gptModel: writerCfg.gptModel, ...extra };
 }
 
 // 1단계 매장 정보 조사
@@ -203,7 +210,7 @@ function ensureGreeting(sections, greeting) {
 export async function runBody(post, style) {
   const base = post.outline?.length ? post.outline : post.sections;
   const withOutline = { ...post, sections: base.map((s) => ({ ...s, paragraphs: [] })) };
-  const { result } = await api('body', ctx(withOutline, style));
+  const { result, writer } = await api('body', ctx(withOutline, style));
   let sections = base.map((s, i) => {
     const r = (result.sections || []).find((x) => x.index === i);
     return { ...s, paragraphs: (r?.paragraphs || []).map((p) => makeParagraph(p, style)) };
@@ -214,7 +221,7 @@ export async function runBody(post, style) {
     ...answered,
     ...(result.questions || []).map((q) => ({ id: uid('q'), question: q.question, sectionId: sections[q.sectionIndex]?.id || null, answer: '' })),
   ];
-  return { ...post, sections, questions };
+  return { ...post, sections, questions, writtenBy: writer === 'gpt' ? `GPT (${writerCfg.gptModel})` : 'Claude' };
 }
 
 // 6단계 총평 / 추천 / 해시태그
@@ -243,8 +250,8 @@ export async function runFinishing(post, style) {
 }
 
 // 부분 수정
-export async function regenerateSection(post, style, sectionIndex, instruction = '') {
-  const { result } = await api('section', ctx(post, style, { sectionIndex, instruction }));
+export async function regenerateSection(post, style, sectionIndex, instruction = '', override = {}) {
+  const { result } = await api('section', ctx(post, style, { sectionIndex, instruction, ...override }));
   const sections = [...post.sections];
   const old = sections[sectionIndex];
   let next = {

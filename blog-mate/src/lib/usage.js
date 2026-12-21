@@ -12,6 +12,8 @@ export const WEB_SEARCH_PER_1000 = 10;
 
 export function estimateCost(u) {
   if (!u) return 0;
+  // GPT 는 모델마다 가격이 달라서 여기서는 계산하지 않음 (OpenAI 콘솔에서 확인)
+  if (u.model && !String(u.model).startsWith('claude')) return 0;
   const p = PRICES[u.model] || PRICES['claude-opus-5-5'];
   return (u.input * p.input + u.output * p.output) / 1e6 + ((u.webSearches || 0) * WEB_SEARCH_PER_1000) / 1000;
 }
