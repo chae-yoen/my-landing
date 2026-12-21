@@ -152,6 +152,31 @@ export async function runTitles(post, style) {
   return { ...post, titles, title: userEdited ? post.title : titles[0] || '' };
 }
 
+// 깨비 글 단락 순서: 도입부 → 위치정보(항상) → 외부 → 내부 → 메뉴 → 기본 찬 → 음식 → 기타
+export const ROLE_ORDER = ['intro', 'location', 'exterior', 'interior', 'menu', 'sides', 'food', 'other'];
+export function orderSections(list) {
+  // 위치정보 단락이 없으면 추가 (지도가 들어가는 자리, 본문은 본문 작성 때 채워짐)
+  if (list.length && !list.some((s) => s.role === 'location')) {
+    list.push({ id: uid('sec'), kind: 'section', role: 'location', major: true, emoji: '📍', heading: '찾아가는 길과 주차 정보', description: '역에서 가는 길, 주차 정보', photoIds: [] });
+  }
+  const rank = (s) => {
+    const r = ROLE_ORDER.indexOf(s.role);
+    return r < 0 ? ROLE_ORDER.length : r;
+  };
+  // 같은 종류끼리는 원래 순서 유지 (음식 소제목 순서 등)
+  const sorted = list.map((s, i) => ({ s, i })).sort((a, b) => rank(a.s) - rank(b.s) || a.i - b.i).map((x) => x.s);
+  // 음식은 첫 음식만 구분선으로 시작
+  let firstFood = true;
+  for (const s of sorted) {
+    if (s.role === 'food') {
+      s.major = firstFood;
+      firstFood = false;
+    } else if (s.role !== 'intro') s.major = s.major !== false;
+  }
+  list.splice(0, list.length, ...sorted);
+  return list;
+}
+
 // 4단계 소제목 구성
 export async function runOutline(post, style) {
   const { result } = await api('outline', ctx(post, style));
@@ -161,8 +186,10 @@ export async function runOutline(post, style) {
     const photoIds = (s.photoNumbers || []).map(idOf).filter((id) => id && !assigned.has(id));
     photoIds.forEach((id) => assigned.add(id));
     const kind = s.kind === 'intro' || (i === 0 && s.kind !== 'section') ? 'intro' : 'section';
-    return { id: uid('sec'), kind, major: kind === 'intro' ? false : s.major !== false, emoji: kind === 'intro' ? '' : s.emoji, heading: kind === 'intro' && style.introHeading === false ? '도입부' : s.heading, description: s.description, photoIds };
+    const role = kind === 'intro' ? 'intro' : s.role || 'other';
+    return { id: uid('sec'), kind, role, major: kind === 'intro' ? false : s.major !== false, emoji: kind === 'intro' ? '' : s.emoji, heading: kind === 'intro' && style.introHeading === false ? '도입부' : s.heading, description: s.description, photoIds };
   });
+  orderSections(outline);
   // 배정 안 된 사진은 바로 앞 사진이 속한 소제목에 붙임
   post.photos.forEach((p, i) => {
     if (assigned.has(p.id) || !outline.length) return;

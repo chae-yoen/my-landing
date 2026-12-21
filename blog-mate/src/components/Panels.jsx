@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { AutoTextarea, Busy, Card, CopyButton, ErrorBox, PreviewSyncButton, TagInput, useApp, useTask } from './common.jsx';
 import PhotoUploader from './PhotoUploader.jsx';
+import PhotoRowsEditor from './PhotoRowsEditor.jsx';
 import { PHOTO_CATEGORIES, POST_TYPES, uid } from '../lib/defaults.js';
 import {
   bodyCharCount, buildBodyText, buildHashtagLine, buildInfoBlock, buildRecommendBlock, keywordReport, photoMarker, sectionText, UNKNOWN,
@@ -581,6 +582,14 @@ export function OutlinePanel({ post, setPost, style }) {
             ))}
             <span className="small"> {photoMarker(s.photoIds, post.photos)}</span>
           </div>
+          <PhotoRowsEditor
+            section={s}
+            photos={post.photos}
+            layout={style.design?.photoLayout}
+            cover={i === 0 && s.kind === 'intro'}
+            testid={`orows-${i}`}
+            onChange={(rows) => setList((l) => l.map((x) => (x.id === s.id ? { ...x, photoRows: rows, photoIds: rows.flat() } : x)))}
+          />
         </div>
       ))}
       {(list.length > 0 || useSections) && (
@@ -690,6 +699,14 @@ export function BodyPanel({ post, setPost, style }) {
       {post.sections.map((s, i) => (
         <div key={s.id} className="section-box" data-testid="section">
           {photoMarker(s.photoIds, post.photos) && <span className="marker">{photoMarker(s.photoIds, post.photos)}</span>}
+          <PhotoRowsEditor
+            section={s}
+            photos={post.photos}
+            layout={style.design?.photoLayout}
+            cover={i === 0 && s.kind === 'intro'}
+            testid={`rows-${i}`}
+            onChange={(rows) => setPost((cur) => ({ ...cur, sections: cur.sections.map((x) => (x.id === s.id ? { ...x, photoRows: rows, photoIds: rows.flat() } : x)) }))}
+          />
           {s.kind === 'intro' && style.introHeading === false ? (
             <div className="small" style={{ marginBottom: 4 }}>📝 도입부 (실제 글처럼 소제목 없이 시작해요)</div>
           ) : (

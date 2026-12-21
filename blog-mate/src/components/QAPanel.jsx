@@ -61,7 +61,8 @@ export function runQA(post, style) {
   // 9·10. 사진과 본문 / 누락된 사진
   const placed = new Set(sections.flatMap((s) => s.photoIds || []));
   const unplaced = (post.photos || []).filter((p) => !placed.has(p.id));
-  const noPhoto = sections.filter((s, i) => i > 0 && !(s.photoIds || []).length && s.major !== false);
+  // 위치정보 단락은 지도가 들어가서 사진이 없어도 괜찮음
+  const noPhoto = sections.filter((s, i) => i > 0 && !(s.photoIds || []).length && s.major !== false && s.role !== 'location');
   add('photo-match', '사진과 본문 배치', !noPhoto.length, noPhoto.length ? `사진 없는 단락: ${noPhoto.map((s) => s.heading).slice(0, 4).join(', ')}` : '단락마다 사진이 있어요', 'edit', 'outline');
   add('photo-missing', '누락된 사진', !unplaced.length, unplaced.length ? `배치 안 된 사진 ${unplaced.map((p) => post.photos.indexOf(p) + 1).join(', ')}번` : '모든 사진이 배치됐어요', 'edit', 'outline');
 

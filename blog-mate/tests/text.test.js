@@ -317,3 +317,47 @@ test('기본 정보: AI 요약이 "확인 필요"여도 조사 표에 값이 있
   const b = buildInfoBlock(post);
   assert.ok(b.includes('🚗 주차:\n주차 가능\n🗓️ 예약 정보:\n메뉴판 기준 예약 시 해체 안내'), b);
 });
+
+test('단락 순서: 도입부 → 위치정보(없으면 추가) → 외부 → 내부 → 메뉴 → 기본 찬 → 음식', async () => {
+  const { orderSections } = await import('../src/lib/pipeline.js').catch(() => ({}));
+  if (!orderSections) return assert.fail('orderSections 를 불러오지 못함');
+  const list = [
+    { id: 'i', kind: 'intro', role: 'intro' },
+    { id: 'f1', kind: 'section', role: 'food', major: true },
+    { id: 'm', kind: 'section', role: 'menu' },
+    { id: 'in', kind: 'section', role: 'interior' },
+    { id: 'f2', kind: 'section', role: 'food', major: true },
+    { id: 'ex', kind: 'section', role: 'exterior' },
+  ];
+  orderSections(list);
+  assert.deepEqual(list.map((s) => s.role), ['intro', 'location', 'exterior', 'interior', 'menu', 'food', 'food']);
+  assert.deepEqual(list.filter((s) => s.role === 'food').map((s) => [s.id, s.major]), [['f1', true], ['f2', false]]);
+  assert.equal(list[1].emoji, '📍');
+});
+
+test('사진 자리: 직접 묶은 줄 유지, 새 사진은 설정대로, 빠진 사진은 제외', async () => {
+  const { sectionPhotoRows } = await import('../src/lib/compose.js');
+  const photos = ['a', 'b', 'c', 'd', 'e'].map((id) => ({ id }));
+  const sec = { photoIds: ['a', 'b', 'c', 'd'], photoRows: [['c', 'a'], ['b']] };
+  assert.deepEqual(sectionPhotoRows(sec, photos, 'pairs'), [['c', 'a'], ['b'], ['d']]);
+  assert.deepEqual(sectionPhotoRows({ photoIds: ['a', 'b', 'c'] }, photos, 'pairs'), [['a', 'b'], ['c']]);
+  assert.deepEqual(sectionPhotoRows({ photoIds: ['a', 'b'], photoRows: [['a', 'x', 'b']] }, photos, 'single'), [['a', 'b']]);
+  assert.deepEqual(sectionPhotoRows({ photoIds: ['a', 'b'] }, photos, 'pairs', { cover: true }), [['a'], ['b']]);
+});
+
+test('문서: 단락 이름 스티커, 지도는 위치정보 단락 맨 앞', async () => {
+  const { buildDocument, buildFullText } = await import('../src/lib/compose.js');
+  const post = samplePost();
+  post.sections = [
+    post.sections[0],
+    { id: 'ex', kind: 'section', role: 'exterior', major: true, emoji: '🏠', heading: '외관', photoIds: ['b'], paragraphs: [{ id: 'e1', text: '외관이에요' }] },
+    { id: 'lo', kind: 'section', role: 'location', major: true, emoji: '📍', heading: '위치', photoIds: [], paragraphs: [{ id: 'l1', text: '역 근처예요' }] },
+  ];
+  const doc = buildDocument(post, DEFAULT_STYLE);
+  const labels = doc.filter((b) => b.type === 'sticker').map((b) => b.label);
+  assert.deepEqual(labels.slice(0, 4), ['', '상세정보', '외부모습', '위치정보']);
+  const iMap = doc.findIndex((b) => b.type === 'map');
+  assert.equal(doc[iMap + 1].text, '📍 위치', '지도 다음에 위치정보 소제목');
+  const marked = buildFullText(post, { photoMarkers: true, style: DEFAULT_STYLE });
+  assert.ok(marked.includes('[스티커: 위치정보]\n\n[지도: 깨비식당 강남점]\n\n📍 위치'), marked);
+});

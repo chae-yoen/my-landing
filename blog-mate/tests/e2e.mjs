@@ -148,9 +148,9 @@ await page.route('**/api/titles', (r) => r.fulfill(json({ result: { titles: ['�
 await page.route('**/api/outline', (r) =>
   r.fulfill(json({ result: {
     sections: [
-      { kind: 'intro', major: false, emoji: '', heading: '도입부', description: '도입', photoNumbers: [1] },
-      { kind: 'section', major: true, emoji: '✨', heading: '차분한 내부 분위기', description: '인테리어', photoNumbers: [2, 3] },
-      { kind: 'section', major: true, emoji: '🥩', heading: '메인 메뉴', description: '음식', photoNumbers: [4] },
+      { kind: 'intro', role: 'intro', major: false, emoji: '', heading: '도입부', description: '도입', photoNumbers: [1] },
+      { kind: 'section', role: 'food', major: true, emoji: '🥩', heading: '메인 메뉴', description: '음식', photoNumbers: [4] },
+      { kind: 'section', role: 'interior', major: true, emoji: '✨', heading: '차분한 내부 분위기', description: '인테리어', photoNumbers: [2, 3] },
     ],
     suggestedOrder: [2, 1, 3, 4], suggestedOrderReason: '내부 사진을 먼저', placeEmoji: '🥩',
     features: [{ emoji: '✨', text: '특징1' }, { emoji: '🍽️', text: '특징2' }, { emoji: '🏠', text: '특징3' }, { emoji: '🥂', text: '특징4' }, { emoji: '💡', text: '특징5' }],
@@ -161,10 +161,11 @@ await page.route('**/api/body', (r) =>
   r.fulfill(json({ result: {
     sections: [
       { index: 0, paragraphs: [{ text: '안녕하세요~!\n오늘은 강남역 맛집으로 유명한 깨비식당을 다녀왔어요.', needsConfirm: false, confirmNote: '' }] },
-      { index: 1, paragraphs: [{ text: '매장 안쪽으로 들어가니 테이블마다 은은한 조명이 설치되어 있었는데 전체적으로 차분하면서도 깔끔한 분위기였어요', needsConfirm: false, confirmNote: '' }] },
-      { index: 2, paragraphs: [{ text: '한우가 가지런히\n담겨 나왔어요\n가격은 39,000원이었어요', needsConfirm: true, confirmNote: '고기 맛 확인' }] },
+      { index: 1, paragraphs: [{ text: '역에서 걸어서 3분 거리예요', needsConfirm: false, confirmNote: '' }] },
+      { index: 2, paragraphs: [{ text: '매장 안쪽으로 들어가니 테이블마다 은은한 조명이 설치되어 있었는데 전체적으로 차분하면서도 깔끔한 분위기였어요', needsConfirm: false, confirmNote: '' }] },
+      { index: 3, paragraphs: [{ text: '한우가 가지런히\n담겨 나왔어요\n가격은 39,000원이었어요', needsConfirm: true, confirmNote: '고기 맛 확인' }] },
     ],
-    questions: [{ sectionIndex: 2, question: '고기 맛은 어땠나요?' }],
+    questions: [{ sectionIndex: 3, question: '고기 맛은 어땠나요?' }],
   } })),
 );
 await page.route('**/api/closing', (r) => r.fulfill(json({ result: { text: '강남역 맛집 찾으신다면\n한 번쯤 괜찮을 듯해요.', needsConfirm: false, confirmNote: '' } })));
@@ -188,9 +189,12 @@ await step('단계별: 사진 분석 → 제목 → 소제목 → 본문 → 총
   await page.getByText('AI 추천 사진 순서').waitFor();
   const orderBefore = await tileOrder().catch(() => null);
   await page.getByRole('button', { name: '지금 순서 유지' }).click();
+  // 깨비 글 순서로 정렬: 도입부 → 📍 위치정보(자동 추가) → 내부 → 음식
+  const heads = await page.locator('#outline .section-box input.grow').evaluateAll((els) => els.filter((e) => !e.placeholder).map((e) => e.value));
+  assert.deepEqual(heads, ['도입부', '찾아가는 길과 주차 정보', '차분한 내부 분위기', '메인 메뉴'], JSON.stringify(heads));
   await page.getByTestId('approve').click();
   await page.getByRole('button', { name: '🔄 본문 작성' }).click();
-  await page.locator('[data-testid="section"]').nth(2).waitFor();
+  await page.locator('[data-testid="section"]').nth(3).waitFor();
   await page.getByTestId('approve').click();
   await page.getByRole('button', { name: '총평·추천·해시태그 한 번에 만들기' }).click();
   await page.getByText('#️⃣ 해시태그').waitFor();
@@ -213,7 +217,7 @@ await step('후처리: 인사말 한 줄 문단·마침표 제거·줄바꿈·�
   const p01 = await page.getByTestId('para-0-1').inputValue();
   assert.ok(!p01.includes('.'), p01);
   assert.ok(p01.includes('강남역 맛집'), '키워드가 줄바꿈으로 쪼개지면 안 됨');
-  const p1 = await page.getByTestId('para-1-0').inputValue();
+  const p1 = await page.getByTestId('para-2-0').inputValue();
   for (const l of p1.split('\n')) assert.ok([...l].length <= 16, `긴 줄: ${l}`);
   const title = await page.getByTestId('final-title').inputValue();
   assert.ok(!/[,?|]/.test(title), title);
@@ -227,7 +231,7 @@ await step('키워드 현황 실시간 집계 + 글자 수', async () => {
   assert.equal(cells[1], '4');
   assert.equal(cells[2], '1');
   assert.equal(cells[3], '부족');
-  const para = page.getByTestId('para-1-0');
+  const para = page.getByTestId('para-2-0');
   await para.fill((await para.inputValue()) + '\n강남역 맛집 강남역 맛집');
   await page.waitForFunction(() => document.querySelector('[data-testid="kw-table"] tbody tr td:nth-child(3)').innerText === '3');
   assert.match(await page.getByTestId('count-table').innerText(), /본문 공백 제외\s+\d+자/);
@@ -237,10 +241,10 @@ await step('편집하면 미리보기에 실시간 반영 (제목·본문·소�
   const preview = () => page.getByTestId('phone-preview').innerText();
   await page.getByTestId('final-title').fill('실시간 반영 확인 제목');
   assert.ok((await preview()).includes('실시간 반영 확인 제목'));
-  const p1 = page.getByTestId('para-1-0');
+  const p1 = page.getByTestId('para-2-0');
   await p1.fill((await p1.inputValue()) + '\n방금 고친 문장이에요');
   assert.ok((await preview()).includes('방금 고친 문장이에요'));
-  const heading = page.locator('[data-testid="section"]').nth(1).locator('input.grow').first();
+  const heading = page.locator('[data-testid="section"]').nth(2).locator('input.grow').first();
   await heading.fill('바뀐 소제목');
   assert.ok((await preview()).includes('바뀐 소제목'));
   await page.locator('#info input.grow').first().fill('새로 쓴 장소 특징');
@@ -256,11 +260,11 @@ await step('편집하면 미리보기에 실시간 반영 (제목·본문·소�
 
 await step('부분 재생성: 한 소제목만 바뀌고 나머지 유지', async () => {
   const s0 = await page.getByTestId('para-0-1').inputValue();
-  const s2 = await page.getByTestId('para-2-0').inputValue();
-  await page.locator('[data-testid="section"]').nth(1).getByRole('button', { name: /이 소제목만 다시 쓰기/ }).click();
-  await page.waitForFunction(() => document.querySelector('[data-testid="para-1-0"]').value.includes('다시 쓴 문단이에요'));
+  const s2 = await page.getByTestId('para-3-0').inputValue();
+  await page.locator('[data-testid="section"]').nth(2).getByRole('button', { name: /이 소제목만 다시 쓰기/ }).click();
+  await page.waitForFunction(() => document.querySelector('[data-testid="para-2-0"]').value.includes('다시 쓴 문단이에요'));
   assert.equal(await page.getByTestId('para-0-1').inputValue(), s0);
-  assert.equal(await page.getByTestId('para-2-0').inputValue(), s2);
+  assert.equal(await page.getByTestId('para-3-0').inputValue(), s2);
   const cells = await page.getByTestId('kw-table').locator('tbody tr').first().locator('td').allTextContents();
   assert.equal(cells[2], '1', '재생성 후 키워드 재집계');
 });
@@ -274,18 +278,18 @@ await step('글쓰기 AI: GPT 모델 고르기 → 단락 Claude·GPT 비교 →
   await page.getByTestId('gpt-model').selectOption('gpt-test-new');
   await page.getByTestId('writer-gpt').check();
   await page.goto(editUrl);
-  await page.getByTestId('para-1-0').waitFor();
-  await page.getByTestId('compare-1').click();
+  await page.getByTestId('para-2-0').waitFor();
+  await page.getByTestId('compare-2').click();
   await page.getByTestId('compare-box').waitFor();
   const box = await page.getByTestId('compare-box').innerText();
   assert.ok(box.includes('다시 쓴 문단이에요') && box.includes('GPT가 쓴 문단이에요'), box);
   await page.getByTestId('pick-gpt').click();
-  assert.equal(await page.getByTestId('para-1-0').inputValue(), 'GPT가 쓴 문단이에요');
+  assert.equal(await page.getByTestId('para-2-0').inputValue(), 'GPT가 쓴 문단이에요');
   // 다시 Claude 로 돌려 두기 (뒤 테스트용)
   await page.goto(`${BASE}/#/settings`);
   await page.getByTestId('writer-claude').check();
   await page.goto(editUrl);
-  await page.getByTestId('para-1-0').waitFor();
+  await page.getByTestId('para-2-0').waitFor();
 });
 
 await step('고치자마자 다른 메뉴로 가도 저장됨', async () => {
@@ -298,7 +302,7 @@ await step('고치자마자 다른 메뉴로 가도 저장됨', async () => {
 });
 
 await step('사진 순서 변경 → 사진 안내·미리보기 즉시 반영 (2장 묶기 포함)', async () => {
-  const marker = () => page.locator('[data-testid="section"]').nth(2).locator('.marker').innerText();
+  const marker = () => page.locator('[data-testid="section"]').nth(3).locator('.marker').innerText();
   assert.equal(await marker(), '[사진 4 삽입]');
   await tab('input');
   await page.getByLabel('사진 4 앞으로').click();
@@ -313,6 +317,17 @@ await step('사진 순서 변경 → 사진 안내·미리보기 즉시 반영 (
   // 도입부 1장 → 내부 2장(한 줄에 나란히) → 메인 메뉴 1장
   assert.deepEqual(tiles.map((x) => t.indexOf(x) + 1), [1, 2, 4, 3]);
   assert.equal(await page.locator('.phone .p-row').nth(1).locator('img').count(), 2, '2장 나란히');
+});
+
+await step('사진 자리 편집: 2장 나란히 → 나누기 → 다시 합치기, 미리보기 반영', async () => {
+  const pairRows = () => page.locator('.phone .p-row').evaluateAll((rows) => rows.map((r) => r.querySelectorAll('img').length));
+  assert.deepEqual(await pairRows(), [1, 2, 1], '도입부 1장, 내부 2장 나란히, 음식 1장');
+  await page.getByTestId('rows-2-split-0').click();
+  assert.deepEqual(await pairRows(), [1, 1, 1, 1]);
+  await page.getByTestId('rows-2-merge-1').click();
+  assert.deepEqual(await pairRows(), [1, 2, 1]);
+  const sticker = await page.locator('.phone .p-sticker-label').allInnerTexts();
+  assert.ok(sticker.includes('위치정보') && sticker.includes('내부모습') && sticker.includes('상세정보'), JSON.stringify(sticker));
 });
 
 await step('미리보기: 구분선·스티커·지도 자리, PC 미리보기 전환', async () => {
@@ -353,13 +368,13 @@ await step('전체 복사: 실제 글 구성, 마크다운·분석 내용 없이
 
 await step('자동 저장 → 새로고침 후에도 유지, 작성 이력', async () => {
   await tab('edit');
-  const p2 = page.getByTestId('para-2-0');
+  const p2 = page.getByTestId('para-3-0');
   await p2.fill((await p2.inputValue()).replace('담겨 나왔어요', '담겨 나왔구요 양도 넉넉했어요'));
   await page.getByRole('button', { name: /지금 상태 임시 저장/ }).click();
   await page.waitForTimeout(1200);
   await page.reload();
-  await page.getByTestId('para-1-0').waitFor();
-  assert.ok((await page.getByTestId('para-1-0').inputValue()).includes('GPT가 쓴 문단이에요'), '비교에서 고른 GPT 글이 저장돼 있어야 함');
+  await page.getByTestId('para-2-0').waitFor();
+  assert.ok((await page.getByTestId('para-2-0').inputValue()).includes('GPT가 쓴 문단이에요'), '비교에서 고른 GPT 글이 저장돼 있어야 함');
   assert.ok((await page.locator('#versions').innerText()).includes('직접 임시 저장'));
 });
 

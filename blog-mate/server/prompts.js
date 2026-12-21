@@ -329,7 +329,15 @@ export function outlineTask(ctx) {
 
 할 일 1) 블로그 소제목 구성
 - 첫 항목은 반드시 도입부: kind "intro", heading "도입부", emoji "", 대표 사진(coverCandidate 우선, 없으면 첫 사진) 1장만 배정. ${style?.introHeading === false ? '도입부 소제목은 글에 표시되지 않음' : '도입부에도 소제목을 붙임 (heading을 실제 소제목으로)'}
-- 나머지는 kind "section". 깨비 글 순서를 기본으로: 위치·주차 → 외관 → 내부·룸 → 메뉴판 → 기본 찬 → 음식들 (사진·경험에 없는 단락은 만들지 않음)
+- 나머지는 kind "section"이고 role 로 단락 종류를 표시. 깨비 글은 반드시 이 순서:
+  1) role "location" 위치정보: 사진이 없어도 **항상 1개** (지도가 들어가는 자리). 역·출구에서 가는 길, 주차·발렛 정보. 이모지 📍
+  2) role "exterior" 외부모습: 외관·간판·입구 사진이 있으면 1개 (이모지 🏠/🏛️ 등)
+  3) role "interior" 내부모습: 매장 내부·좌석·룸 사진이 있으면 1개 (이모지 🪑/🚪 등)
+  4) role "menu" 메뉴: 메뉴판·가격표 사진이 있거나 메뉴 정보가 있으면 1개 (이모지 📖)
+  5) role "sides" 기본 찬·기본 세팅 사진이 있으면 1개 (이모지 🥢)
+  6) role "food" 음식: 음식마다 소제목 (첫 음식 major true, 이어지는 음식 major false)
+  7) 그 밖에 꼭 필요한 단락만 role "other"
+  위치·외부·내부·메뉴를 하나로 합치지 말고 각각 따로 소제목을 만들기
 - 사용자 입력에 '문단별 경험'이 있으면 그 개수와 순서대로 단락을 만들기
 - major: 구분선으로 시작하는 큰 단락이면 true. 음식이 여러 개면 첫 음식만 true, 이어지는 음식 소제목은 false (실제 글처럼 구분선 없이 이어짐)
 - 사진 종류·순서·내용과 전달할 정보에 맞춰 소제목 개수를 유연하게 결정 (정해진 개수 없음)
@@ -347,7 +355,7 @@ export function outlineTask(ctx) {
       },
     ],
     schema: obj({
-      sections: arr(obj({ kind: { type: 'string', enum: ['intro', 'section'] }, major: B, emoji: S, heading: S, description: S, photoNumbers: arr(I) })),
+      sections: arr(obj({ kind: { type: 'string', enum: ['intro', 'section'] }, role: { type: 'string', enum: ['intro', 'location', 'exterior', 'interior', 'menu', 'sides', 'food', 'other'] }, major: B, emoji: S, heading: S, description: S, photoNumbers: arr(I) })),
       suggestedOrder: arr(I),
       suggestedOrderReason: S,
       placeEmoji: S,

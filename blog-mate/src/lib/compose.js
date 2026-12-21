@@ -120,6 +120,30 @@ export function photoRows(ids, layout) {
   return rows;
 }
 
+/** 단락 종류별 스티커 이름 (깨비 실제 글: 위치정보·외부모습·내부모습 글자 스티커) */
+export const STICKER_LABELS = { info: '상세정보', location: '위치정보', exterior: '외부모습', interior: '내부모습', menu: '메뉴', sides: '기본찬', food: '음식', closing: '총평', recommend: '추천' };
+
+/**
+ * 단락 사진 줄 (한 줄에 1~3장)
+ * - 깨비가 직접 배치한 줄(section.photoRows)이 있으면 그대로 (지금 단락에 있는 사진만)
+ * - 없거나 새로 추가된 사진은 디자인 설정(2장씩/1장씩)대로
+ */
+export function sectionPhotoRows(section, photos, layout, { cover = false } = {}) {
+  const order = photoNumberMap(photos);
+  const ids = [...(section.photoIds || [])].filter((id) => order.has(id));
+  const set = new Set(ids);
+  const used = new Set();
+  const rows = [];
+  for (const row of section.photoRows || []) {
+    const r = row.filter((id) => set.has(id) && !used.has(id));
+    r.forEach((id) => used.add(id));
+    if (r.length) rows.push(r);
+  }
+  const rest = ids.filter((id) => !used.has(id)).sort((a, b) => order.get(a) - order.get(b));
+  if (cover && !rows.length && rest.length) return photoRows(rest, 'single');
+  return [...rows, ...photoRows(rest, layout)];
+}
+
 /**
  * 문서 블록 목록
  * type: sponsor | photos | sticker | divider | map | heading | text | info | recommend | outro | hashtags
@@ -129,9 +153,9 @@ export function buildDocument(post, style = DEFAULT_STYLE) {
   const order = photoNumberMap(post.photos);
   const sortIds = (ids) => [...(ids || [])].filter((id) => order.has(id)).sort((a, b) => order.get(a) - order.get(b));
   const doc = [];
-  const sep = () => {
+  const sep = (label = '') => {
     if (design.divider) doc.push({ type: 'divider' });
-    if (design.sticker) doc.push({ type: 'sticker' });
+    if (design.sticker) doc.push({ type: 'sticker', label });
   };
   const sponsor = sponsorNoticeFor(post.input, style.sponsorTemplates);
   if (sponsor && design.sponsorPosition === 'top') doc.push({ type: 'sponsor', text: sponsor });
@@ -141,9 +165,11 @@ export function buildDocument(post, style = DEFAULT_STYLE) {
   const sections = post.sections?.length ? post.sections : post.outline?.length ? post.outline : [];
   let mapPending = hasInfo && design.mapAfterInfo;
   const pushInfo = () => {
-    sep();
+    sep(STICKER_LABELS.info);
     doc.push({ type: 'info', lines: buildInfoLines(post) });
   };
+  // 지도는 위치정보 단락 맨 앞 (위치정보 단락이 없으면 기본 정보 다음 첫 단락)
+  const hasLocation = sections.some((s) => s.role === 'location');
   if (hasInfo && infoPos === 'top') pushInfo();
   if (!sections.length) {
     const ids = sortIds((post.photos || []).map((p) => p.id));
@@ -153,17 +179,18 @@ export function buildDocument(post, style = DEFAULT_STYLE) {
   }
   sections.forEach((s, i) => {
     const intro = isIntro(s, i);
-    const ids = sortIds(s.photoIds);
+    const rows = sectionPhotoRows(s, post.photos, design.photoLayout, { cover: intro && i === 0 });
+    const ids = rows.flat();
     if (intro) {
-      if (ids.length) doc.push({ type: 'photos', ids, rows: photoRows(ids, i === 0 ? 'single' : design.photoLayout), sectionId: s.id });
-      if (design.sticker) doc.push({ type: 'sticker' });
+      if (ids.length) doc.push({ type: 'photos', ids, rows, sectionId: s.id });
+      if (design.sticker) doc.push({ type: 'sticker', label: '' });
     } else {
-      if (s.major !== false) sep();
-      if (mapPending && (infoPos !== 'bottom')) {
+      if (s.major !== false) sep(STICKER_LABELS[s.role] || '');
+      if (mapPending && infoPos !== 'bottom' && (!hasLocation || s.role === 'location')) {
         doc.push({ type: 'map', name: v(post.research?.exactName) || post.input?.name || '' });
         mapPending = false;
       }
-      if (ids.length) doc.push({ type: 'photos', ids, rows: photoRows(ids, design.photoLayout), sectionId: s.id });
+      if (ids.length) doc.push({ type: 'photos', ids, rows, sectionId: s.id });
     }
     if (headingVisible(s, i, style)) doc.push({ type: 'heading', text: headingText(s), sectionId: s.id });
     const body = sectionText(s);
@@ -172,12 +199,12 @@ export function buildDocument(post, style = DEFAULT_STYLE) {
   });
   if (hasInfo && infoPos === 'bottom') pushInfo();
   if (post.closing?.include !== false && post.closing?.text) {
-    sep();
+    sep(STICKER_LABELS.closing);
     if (post.closing.heading) doc.push({ type: 'heading', text: post.closing.heading, sectionId: 'closing' });
     doc.push({ type: 'text', text: post.closing.text.trim(), sectionId: 'closing' });
   }
   if (post.recommend?.include !== false && recommendItems(post).length) {
-    sep();
+    sep(STICKER_LABELS.recommend);
     doc.push({ type: 'recommend', title: '🙋 이런 분들에게 추천합니다', items: recommendItems(post) });
   }
   if (sponsor && design.sponsorPosition !== 'top') doc.push({ type: 'sponsor', text: sponsor });
@@ -200,7 +227,7 @@ export function documentToText(doc, post, { markers = false } = {}) {
     } else if (b.type === 'divider') {
       if (markers) out.push('[구분선]');
     } else if (b.type === 'sticker') {
-      if (markers) out.push('[스티커]');
+      if (markers) out.push(b.label ? `[스티커: ${b.label}]` : '[스티커]');
     } else if (b.type === 'map') {
       if (markers) out.push(`[지도: ${b.name}]`);
     } else if (b.type === 'info') out.push(b.lines.map((l) => l.text).join('\n'));
@@ -291,7 +318,7 @@ export function buildNaverBlocks(post, style = DEFAULT_STYLE) {
   const blocks = [];
   for (const b of buildDocument(post, style)) {
     if (b.type === 'photos') blocks.push({ type: 'photos', ids: b.ids, rows: b.rows });
-    else if (b.type === 'sticker' || b.type === 'map') blocks.push({ type: b.type, name: b.name });
+    else if (b.type === 'sticker' || b.type === 'map') blocks.push({ type: b.type, name: b.name, label: b.label });
     else if (b.type === 'divider') blocks.push({ type: 'divider' });
     else {
       const html = blockToHtml(b, design);

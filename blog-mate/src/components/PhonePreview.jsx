@@ -59,7 +59,7 @@ export default function PhonePreview({ post, style, mode = 'mobile', align: alig
       case 'sticker':
         return (
           <div key={i} className="p-sticker" title="스티커 자리 (네이버에서 직접 넣어요)">
-            🌸
+            {b.label ? <span className="p-sticker-label">{b.label}</span> : '🌸'}
           </div>
         );
       case 'map':
