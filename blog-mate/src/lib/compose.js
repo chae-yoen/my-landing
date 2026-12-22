@@ -358,5 +358,23 @@ export function buildNaverBlocks(post, style = DEFAULT_STYLE) {
       } else blocks.push({ type: 'text', text, html });
     }
   }
+  // 깨비 실제 글 줄 간격: 사진(지도) 다음 글은 빈 줄 2개 뒤에 시작, 사진 앞 글은 빈 줄 2개로 끝남
+  //                     스티커 다음 글은 빈 줄 1개, 구분선 앞 글은 빈 줄 1개
+  const blank = `<p style="text-align:${design.align}"><br></p>`;
+  const isPic = (b) => b && (b.type === 'photos' || b.type === 'map');
+  blocks.forEach((b, i) => {
+    if (b.type !== 'text') return;
+    // 스티커는 깨비가 직접 넣는 자리라, 바로 옆이 스티커면 그 너머가 사진인지 봄
+    let p = i - 1;
+    while (blocks[p]?.type === 'sticker') p--;
+    let n = i + 1;
+    while (blocks[n]?.type === 'sticker') n++;
+    const prev = blocks[p];
+    const next = blocks[n];
+    const lead = isPic(prev) ? 2 : blocks[i - 1]?.type === 'sticker' ? 1 : 0;
+    const trail = isPic(next) ? 2 : next?.type === 'divider' ? 1 : 0;
+    b.text = '\n'.repeat(lead) + b.text + '\n'.repeat(trail);
+    b.html = blank.repeat(lead) + b.html + blank.repeat(trail);
+  });
   return blocks;
 }

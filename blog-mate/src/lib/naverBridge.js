@@ -20,7 +20,7 @@ export function buildBridgePayload(post, style, { withPhotos = true, saveAsDraft
       ? {
           type: 'photos',
           rows: b.rows,
-          files: withPhotos ? b.ids.map((id) => byId.get(id)).filter((p) => p?.dataUrl).map((p) => ({ name: p.name || 'photo.jpg', dataUrl: p.dataUrl })) : [],
+          files: withPhotos ? b.ids.map((id) => byId.get(id)).filter((p) => p?.dataUrl).map((p) => ({ id: p.id, name: p.name || 'photo.jpg', dataUrl: p.dataUrl })) : [],
         }
       : b,
   );
@@ -393,34 +393,54 @@ export function bridgeMain(APP) {
     // 원래 있던 내용(빈 줄·방금 올린 사진 제외)은 앞에 그대로 둠
     const uploadedSet = new Set(uploaded);
     const keep = existing.filter((c) => c !== titleComp && !isEmptyText(c) && !uploadedSet.has(c) && !(Array.isArray(c.images) && c.images.some((x) => uploadedSet.has(x))));
-    const out = titleComp ? [titleComp] : [];
-    out.push(...keep);
-    let lastWasText = false;
+    // 사진 ↔ 올라간 이미지 짝 맞추기 (파일 순서대로)
+    const imgFor = new Map();
+    payload.blocks.forEach((b) => b.type === 'photos' && (b.files || []).forEach((f) => imgFor.set(f, takeImage(f))));
+    // 옆트임(꽉 차게): 깨비 실제 글의 사진은 모두 extend
+    const extend = (c) => Object.assign({}, c, { contentMode: 'extend' });
+    let stripsWanted = 0;
+    const buildOut = (useStrips) => {
+      const out = titleComp ? [titleComp] : [];
+      out.push(...keep);
+      let lastWasText = false;
+      for (const b of payload.blocks) {
+        if (b.type === 'text') {
+          const paras = b.paras && b.paras.length ? b.paras : String(b.text || '').split('\n').map((t) => ({ text: t, align: 'center' }));
+          out.push(textComponent(paras, design));
+          lastWasText = true;
+        } else if (b.type === 'divider') {
+          out.push({ id: uid(), layout: design.divider || 'default', '@ctype': 'horizontalLine' });
+          lastWasText = false;
+        } else if (b.type === 'photos' && b.files && b.files.length) {
+          const byId = new Map(b.files.map((f) => [f.id, f]));
+          const rows = (b.rows || []).map((r) => r.map((id) => byId.get(id)).filter(Boolean));
+          const inRows = new Set(rows.flat());
+          b.files.filter((f) => !inRows.has(f)).forEach((f) => rows.push([f]));
+          for (const row of rows) {
+            const imgs = row.map((f) => imgFor.get(f)).filter(Boolean);
+            if (useStrips && imgs.length >= 2) out.push({ id: uid(), layout: 'default', contentMode: 'extend', images: imgs.map(extend), '@ctype': 'imageStrip' });
+            else imgs.forEach((c) => out.push(extend(c)));
+          }
+          lastWasText = false;
+        }
+      }
+      if (!lastWasText) out.push(textComponent([{ text: '', align: design.align || 'center' }], design));
+      return out;
+    };
     for (const b of payload.blocks) {
-      if (b.type === 'text') {
-        const paras = b.paras && b.paras.length ? b.paras : String(b.text || '').split('\n').map((t) => ({ text: t, align: 'center' }));
-        expected.headings += paras.filter((p) => p.bold).length;
-        out.push(textComponent(paras, design));
-        lastWasText = true;
-      } else if (b.type === 'divider') {
-        expected.dividers++;
-        out.push({ id: uid(), layout: design.divider || 'default', '@ctype': 'horizontalLine' });
-        lastWasText = false;
-      } else if (b.type === 'sticker') manual.stickers++;
+      if (b.type === 'text') expected.headings += (b.paras || []).filter((p) => p.bold).length;
+      else if (b.type === 'divider') expected.dividers++;
+      else if (b.type === 'sticker') manual.stickers++;
       else if (b.type === 'map') manual.maps++;
       else if (b.type === 'photos' && b.files && b.files.length) {
         expected.images += b.files.length;
-        manual.pairs += (b.rows || []).filter((r) => r.length > 1).length;
-        for (const f of b.files) {
-          const c = takeImage(f);
-          if (c) out.push(c);
-          else manual.photosFailed++;
-        }
-        lastWasText = false;
+        b.files.forEach((f) => !imgFor.get(f) && manual.photosFailed++);
+        stripsWanted += (b.rows || []).filter((r) => r.length > 1).length;
       }
     }
-    if (!lastWasText) out.push(textComponent([{ text: '', align: design.align || 'center' }], design));
-    ed.setDocumentData(Object.assign({}, dd, { document: Object.assign({}, dd.document, { components: out }) }));
+    const put = (list) => ed.setDocumentData(Object.assign({}, dd, { document: Object.assign({}, dd.document, { components: list }) }));
+    const safe = buildOut(false);
+    put(safe);
     await sleep(1000);
     // 확인: 넣은 글이 문서에 들어갔는지
     const now = comps(ed.getDocumentData());
@@ -431,6 +451,35 @@ export function bridgeMain(APP) {
       methods.textFailed = wanted - texts;
       log.push(`문서 방식: 글 ${texts}/${wanted}`);
     }
+    // 2장 나란히(이미지 스트립): 안 되면 한 장씩 넣은 상태로 되돌림
+    manual.pairs = stripsWanted;
+    if (stripsWanted && !methods.textFailed) {
+      const imgsBefore = imgCount();
+      try {
+        say('사진 2장씩 나란히 묶는 중…');
+        put(buildOut(true));
+        await sleep(1200);
+        const strips = doc.querySelectorAll('.se-components-wrap .se-component.se-imageStrip').length;
+        const textsNow = comps(ed.getDocumentData()).filter((c) => c['@ctype'] === 'text' && !isEmptyText(c)).length;
+        if (strips >= stripsWanted && imgCount() >= imgsBefore && textsNow >= texts) {
+          manual.pairs = 0;
+          methods.strips = strips;
+        } else {
+          log.push(`나란히 실패: ${strips}/${stripsWanted}`);
+          put(safe);
+          await sleep(800);
+        }
+      } catch (e) {
+        log.push('나란히 오류: ' + String(e && e.message).slice(0, 80));
+        put(safe);
+        await sleep(800);
+      }
+    }
+    // 옆트임 확인
+    const pics = doc.querySelectorAll('.se-components-wrap .se-component.se-image, .se-components-wrap .se-component.se-imageStrip');
+    const extended = doc.querySelectorAll('.se-components-wrap .se-component-content-extend').length;
+    methods.extended = extended;
+    if (pics.length && extended < pics.length) manual.extendFailed = pics.length - extended;
     if (typeof ed.focusFirstText === 'function') {
       try {
         ed.focusFirstText();
@@ -471,6 +520,10 @@ export function bridgeMain(APP) {
     d.dom = [...doc.querySelectorAll('.se-components-wrap .se-component')].slice(0, 40).map((c) => c.className.replace(/\s+/g, ' ').slice(0, 90));
     d.active = doc.activeElement ? doc.activeElement.tagName + '.' + String(doc.activeElement.className).slice(0, 60) : '';
     d.titleText = !!(q(SEL.title) && q(SEL.title).textContent.trim());
+    d.picContent = [...doc.querySelectorAll('.se-components-wrap .se-component.se-image, .se-components-wrap .se-component.se-imageStrip')].slice(0, 6).map((c) => {
+      const cc = c.querySelector('.se-component-content');
+      return c.className.replace(/\s+/g, ' ').slice(0, 60) + ' | ' + (cc ? cc.className : '');
+    });
     return d;
   }
 
@@ -606,6 +659,7 @@ export function bridgeMain(APP) {
       const lines = [
         trouble ? '일부만 들어갔어요 🥲 아래 [진단 정보 복사]를 눌러서 보내주면 고칠게요' : '다 넣었어요! 확인하고 직접 발행해 주세요 💗',
         manual.title ? '⚠️ 제목은 직접 써 주세요' : '',
+        manual.extendFailed ? `⚠️ 사진 ${manual.extendFailed}개는 옆트임이 안 됐어요 (사진 누르고 ▭ 꽉 찬 버튼)` : '',
         methods.textFailed ? `⚠️ 본문 ${methods.textFailed}덩어리가 안 들어갔어요` : '',
         `사진 ${after.images}장 / 구분선 ${after.dividers}개`,
         manual.photosFailed ? `⚠️ 사진 ${manual.photosFailed}장은 직접 넣어 주세요` : '',
