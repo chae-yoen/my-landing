@@ -225,7 +225,9 @@ function renderHome(m) {
       h('div', {}, h('b', {}, st.review || 0), '검토'), h('div', {}, h('b', {}, st.done || 0), '완료')) : null,
     S.run ? (sv.running ? h('button', {cls: 'primary gray', onclick: async () => { await act('pause'); refresh(); }}, '⏸ 분석 멈추기')
       : h('button', {cls: 'primary', onclick: async () => { const j = await act('start'); toast(j.ok ? j.msg : j.error, 5000); refresh(); }}, '▶ 이웃 분석 시작')) : null,
-    S.run && (st.review || 0) > 0 ? h('button', {cls: 'ghost full', onclick: () => setTab('review')}, '✍️ 검토할 댓글 ' + st.review + '개 보러 가기') : null);
+    S.run && (st.review || 0) > 0 ? h('button', {cls: 'ghost full', onclick: () => setTab('review')}, '✍️ 검토할 댓글 ' + st.review + '개 보러 가기') : null,
+    S.run ? h('button', {cls: 'ghost full', onclick: () => deleteRun(S.run.id, S.run.source)}, '🗑 이 작업 지우기') : null,
+    sv.laptop_sync ? h('small', {cls: 'muted'}, '💻 노트북 깨비와 자동 연동 중 · 마지막 ' + sv.laptop_sync) : null);
   kids.push(runCard);
   const url = h('input', {type: 'url', placeholder: 'https://blog.naver.com/내아이디/글번호', id: 'newurl', value: localStorage.getItem('kk_url') || ''});
   kids.push(h('div', {cls: 'card'}, h('div', {cls: 'who'}, '➕ 새 답방 작업'),
@@ -237,6 +239,7 @@ function renderHome(m) {
     }}, sv.collecting ? '불러오는 중…' : '댓글 작성자 불러오기'),
     h('button', {cls: 'ghost full', onclick: showRuns}, '📂 예전 작업 고르기')));
   const box = h('div', {id: 'runs'});
+  if (RUNS) fillRuns(box);
   kids.push(box);
   if (S.queue && S.queue.length) {
     kids.push(h('h2', {}, '분석 대기 (앞쪽 ' + S.queue.length + '명)'));
@@ -247,13 +250,28 @@ function renderHome(m) {
   m.replaceChildren(...kids);
 }
 
+// 작업 목록(3초마다 화면을 다시 그려도 열어 둔 목록이 사라지지 않게 기억)
+let RUNS = null;
 async function showRuns() {
-  const j = await api('/api/runs');
-  const box = $('#runs'); if (!box) return;
-  if (!j.runs.length) { box.replaceChildren(h('div', {cls: 'empty'}, '예전 작업이 없어요.')); return; }
+  RUNS = await api('/api/runs');
+  const box = $('#runs'); if (box) fillRuns(box);
+}
+function closeRuns() { RUNS = null; const box = $('#runs'); if (box) box.replaceChildren(); }
+function fillRuns(box) {
+  const j = RUNS;
+  if (!j.runs.length) { box.replaceChildren(h('div', {cls: 'empty'}, '예전 작업이 없어요.'), h('button', {cls: 'ghost full', onclick: closeRuns}, '닫기')); return; }
   box.replaceChildren(h('h2', {}, '작업 목록'), ...j.runs.map(r => h('div', {cls: 'row' + (r.id === j.current ? ' cur' : '')},
     h('div', {cls: 'grow'}, h('div', {}, r.source.replace('https://blog.naver.com/', '')), h('small', {}, r.mode + ' · 전체 ' + r.total + ' · 남음 ' + r.waiting)),
-    h('button', {onclick: async () => { await act('select_run', {id: r.id}); toast('작업을 바꿨어요'); box.replaceChildren(); refresh(); }}, '고르기'))));
+    h('button', {onclick: async () => { await act('select_run', {id: r.id}); toast('작업을 바꿨어요'); closeRuns(); refresh(); }}, '고르기'),
+    h('button', {cls: 'danger', onclick: () => deleteRun(r.id, r.source)}, '지우기'))),
+    h('button', {cls: 'ghost full', onclick: closeRuns}, '목록 닫기'));
+}
+async function deleteRun(id, source) {
+  if (!confirm('이 작업을 지울까요?\n' + source.replace('https://', '') + '\n\n이웃 목록·AI 댓글·답방 완료 기록이 함께 지워져요(되돌릴 수 없어요).\n지운 뒤 같은 글 주소로 처음부터 다시 분석할 수 있어요.\n노트북 깨비와 자동 연동 중이면 노트북에서도 지워져요.')) return;
+  const j = await act('delete_run', {id});
+  toast(j.ok ? '🗑 지웠어요. 같은 주소로 다시 불러올 수 있어요' : j.error, 4000);
+  if (j.ok && RUNS) await showRuns();
+  refresh();
 }
 
 // ---------------- 답방(검토)

@@ -67,7 +67,18 @@ CREATE TABLE IF NOT EXISTS ai_usage (
     cost_usd REAL,
     visit_id INTEGER
 );
+CREATE TABLE IF NOT EXISTS tombstones (
+    kind TEXT NOT NULL,
+    key TEXT NOT NULL,
+    deleted_at TEXT NOT NULL,
+    PRIMARY KEY(kind, key)
+);
 """
+
+
+def run_key(source_url: str, is_test) -> str:
+    """작업을 노트북·서버 어디서나 똑같이 가리키는 이름(작업 번호는 기기마다 달라서)."""
+    return f"{int(is_test or 0)}|{source_url}"
 
 
 def now() -> str:
@@ -159,6 +170,27 @@ class Database:
                     ('pending','analyzing','generating','review','approved')) AS waiting
                FROM runs r ORDER BY r.updated_at DESC"""
         )
+
+    def delete_run(self, run_id: int) -> bool:
+        """작업과 그 이웃 기록을 지운다. 노트북·서버 자동 연동 때 다른 쪽에서도 지워지게 '지운 표시'를 남긴다."""
+        with self._lock:
+            row = self.conn.execute("SELECT source_url, is_test FROM runs WHERE id=?", (run_id,)).fetchone()
+            if not row:
+                return False
+            try:
+                self.conn.execute("UPDATE ai_usage SET visit_id=NULL WHERE visit_id IN (SELECT id FROM visits WHERE run_id=?)",
+                                  (run_id,))
+                self.conn.execute("DELETE FROM visits WHERE run_id=?", (run_id,))
+                self.conn.execute("DELETE FROM runs WHERE id=?", (run_id,))
+                self.conn.execute(
+                    "INSERT INTO tombstones(kind, key, deleted_at) VALUES('run', ?, ?)"
+                    " ON CONFLICT(kind, key) DO UPDATE SET deleted_at=excluded.deleted_at",
+                    (run_key(row["source_url"], row["is_test"]), now()))
+                self.conn.commit()
+            except Exception:
+                self.conn.rollback()
+                raise
+            return True
 
     def touch_run(self, run_id: int):
         self._exec("UPDATE runs SET updated_at=? WHERE id=?", (now(), run_id))

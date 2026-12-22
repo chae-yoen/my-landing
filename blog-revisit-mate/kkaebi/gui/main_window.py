@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import logging
 import sys
+import threading
 import time
 
 from PySide6.QtCore import Qt, QTimer, QUrl
@@ -228,6 +229,17 @@ class MainWindow(QMainWindow):
         self._cloud_timer.setInterval(15000)
         self._cloud_timer.timeout.connect(self._cloud_tick)
         self._cloud_timer.start()
+        # 노트북 ↔ 내 서버판 자동 연동(20초마다 뒤에서 주고받음)
+        self.sync_status = ""
+        self._sync_busy = False
+        self._sync_result = None
+        self._sync_last = 0.0
+        self._sync_err_at = 0.0
+        self._sync_client = None
+        self._sync_timer = QTimer(self)
+        self._sync_timer.setInterval(1000)
+        self._sync_timer.timeout.connect(self._sync_tick)
+        self._sync_timer.start()
         # 휴대폰 리모컨
         self.remote = None
         self.remote_api = None
@@ -1311,6 +1323,82 @@ class MainWindow(QMainWindow):
         self._cloud_dirty = False
         self.cloud_saved_at = time.time()
         return str(p)
+
+    # ================================================================ 서버판 자동 연동
+    SYNC_EVERY = 20
+
+    def sync_now(self):
+        self._sync_tick(force=True)
+
+    def _sync_tick(self, force: bool = False):
+        res, self._sync_result = self._sync_result, None
+        if res is not None:
+            self._sync_done(res)
+        s = self.store.get()
+        if not (s.server_sync and s.server_url) or self._sync_busy:
+            return
+        if not force and time.time() - self._sync_last < self.SYNC_EVERY:
+            return
+        self._sync_last = time.time()
+        pw = secrets_store.get_server_password()
+        if not pw:
+            self.store.update(server_sync=False)
+            self.sync_status = "⚠ 서버 비밀번호가 없어서 자동 연동을 껐어요. [📱 휴대폰으로 하기]에서 다시 켜 주세요."
+            self._append_log(self.sync_status)
+            return
+        if self._sync_client is None:
+            from ..config import data_dir
+            from ..sync import SyncClient
+
+            self._sync_client = SyncClient(self.db, data_dir() / "sync_state.json")
+        self._sync_busy = True
+        url, client = s.server_url, self._sync_client
+
+        def work():
+            try:
+                r = client.sync_once(url, pw)
+            except Exception as e:  # noqa: BLE001
+                log.exception("sync failed")
+                r = {"ok": False, "error": f"{type(e).__name__}: {e}"}
+            self._sync_result = r
+            self._sync_busy = False
+
+        threading.Thread(target=work, daemon=True, name="server-sync").start()
+
+    def _sync_done(self, res: dict):
+        t = time.strftime("%H:%M:%S")
+        if not res.get("ok"):
+            self.sync_status = f"⚠ {t} 연동하지 못했어요: {res.get('error')}"
+            if res.get("auth"):
+                # 틀린 비밀번호로 계속 시도하면 서버가 접속을 막아요 → 바로 끔
+                self.store.update(server_sync=False)
+                secrets_store.delete_server_password()
+                self.sync_status += "\n서버 비밀번호가 맞지 않아 자동 연동을 껐어요. 다시 켜 주세요."
+                self._append_log("⚠ 서버 비밀번호가 맞지 않아 서버 자동 연동을 껐어요. [📱 휴대폰으로 하기]에서 다시 켜 주세요.")
+            elif time.time() - self._sync_err_at > 1800:
+                self._sync_err_at = time.time()
+                self._append_log(f"⚠ 서버와 연동하지 못했어요(잠시 뒤 다시 해요): {res.get('error')}")
+            return
+        self.sync_status = f"✅ {t} 연동됨 · 보냄 {res.get('sent', 0)} · 받음 {res.get('got', 0)}"
+        deleted = set(res.get("deleted_run_ids") or ())
+        if not (res.get("got") or res.get("new_runs") or deleted):
+            return
+        if deleted and self.engine.pipeline_on and self.engine.run_id in deleted:
+            self.engine.stop(silent=True)
+        if self.run_id in deleted:
+            self.run_id = None
+            self._reload_runs(select_latest=True)
+        else:
+            self._reload_runs(select_id=self.run_id)
+        self._cloud_dirty = True
+        parts = []
+        if res.get("got"):
+            parts.append(f"이웃 {res['got']}명 갱신")
+        if res.get("new_runs"):
+            parts.append(f"새 작업 {res['new_runs']}개")
+        if deleted:
+            parts.append(f"지운 작업 {len(deleted)}개")
+        self._append_log("🔄 휴대폰(서버)에서 한 것을 가져왔어요: " + ", ".join(parts))
 
     def _keep_awake_tick(self):
         """분석·AI 생성이 돌아가는 동안만 윈도우가 PC를 잠자기로 보내지 않게 한다(화면은 꺼져도 됨).

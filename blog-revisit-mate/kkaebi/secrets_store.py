@@ -86,6 +86,56 @@ def delete_api_key() -> None:
         f.unlink()
 
 
+# ---------------- 서버판 비밀번호(노트북 자동 연동용) ----------------
+_SERVER_USER = "server_password"
+
+
+def _server_file():
+    return data_dir() / ".server_password"
+
+
+def get_server_password() -> str:
+    kr = _keyring()
+    if kr:
+        try:
+            v = kr.get_password(APP_ID, _SERVER_USER)
+            if v:
+                return v
+        except Exception:
+            pass
+    f = _server_file()
+    return f.read_text(encoding="utf-8") if f.exists() else ""
+
+
+def set_server_password(value: str) -> None:
+    kr = _keyring()
+    if kr:
+        try:
+            kr.set_password(APP_ID, _SERVER_USER, value)
+            if _server_file().exists():
+                _server_file().unlink()
+            return
+        except Exception:
+            pass
+    f = _server_file()
+    f.write_text(value, encoding="utf-8")
+    try:
+        os.chmod(f, stat.S_IRUSR | stat.S_IWUSR)
+    except OSError:
+        pass
+
+
+def delete_server_password() -> None:
+    kr = _keyring()
+    if kr:
+        try:
+            kr.delete_password(APP_ID, _SERVER_USER)
+        except Exception:
+            pass
+    if _server_file().exists():
+        _server_file().unlink()
+
+
 def mask(key: str) -> str:
     if not key:
         return "(없음)"

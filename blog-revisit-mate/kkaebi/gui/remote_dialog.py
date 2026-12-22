@@ -84,7 +84,7 @@ class RemoteDialog(QDialog):
         self.sv_url.setPlaceholderText("서버 주소  예) https://kkaebi-blog-mate.onrender.com")
         self.sv_pw = QLineEdit()
         self.sv_pw.setEchoMode(QLineEdit.Password)
-        self.sv_pw.setPlaceholderText("서버 비밀번호")
+        self.sv_pw.setPlaceholderText("서버 비밀번호 (저장돼 있음)" if secrets_store.get_server_password() else "서버 비밀번호")
         r1.addWidget(self.sv_url, 3)
         r1.addWidget(self.sv_pw, 2)
         svv.addLayout(r1)
@@ -98,6 +98,18 @@ class RemoteDialog(QDialog):
         self.btn_sv.clicked.connect(self._server_upload)
         r2.addWidget(self.btn_sv)
         svv.addLayout(r2)
+        self.sv_sync = QCheckBox("🔄 노트북 ↔ 서버 자동 연동 켜기 (20초마다 기록을 주고받아서, 노트북·휴대폰 어디서든 이어서 해요)")
+        self.sv_sync.setChecked(bool(self.store.get().server_sync))
+        self.sv_sync.toggled.connect(self._sync_toggle)
+        svv.addWidget(self.sv_sync)
+        self.sv_sync_label = QLabel("")
+        self.sv_sync_label.setWordWrap(True)
+        svv.addWidget(self.sv_sync_label)
+        self._sync_label_timer = QTimer(self)
+        self._sync_label_timer.setInterval(1000)
+        self._sync_label_timer.timeout.connect(self._sync_label)
+        self._sync_label_timer.start()
+        self._sync_label()
         v.addWidget(sv)
 
         # ---- 노트북이 꺼져 있어도 기록 보기 ----
@@ -189,7 +201,8 @@ class RemoteDialog(QDialog):
         if not url:
             QMessageBox.warning(self, "서버 주소", "서버 주소를 https:// 로 시작하게 적어 주세요.\n예) https://kkaebi-blog-mate.onrender.com")
             return
-        if not self.sv_pw.text():
+        pw = self.sv_pw.text() or secrets_store.get_server_password()
+        if not pw:
             QMessageBox.warning(self, "서버 비밀번호", "서버를 만들 때 정한 비밀번호(KKAEBI_PASSWORD)를 넣어 주세요.")
             return
         self.store.update(server_url=url)
@@ -199,7 +212,7 @@ class RemoteDialog(QDialog):
         QGuiApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             QGuiApplication.processEvents()
-            res = server_upload.upload(url, self.sv_pw.text(), db_path(), settings_path(), key)
+            res = server_upload.upload(url, pw, db_path(), settings_path(), key)
         finally:
             QGuiApplication.restoreOverrideCursor()
             self.btn_sv.setEnabled(True)
@@ -210,6 +223,45 @@ class RemoteDialog(QDialog):
                 + (", AI API 키 저장" if res.get("key") else "") + ".\n\n이제 휴대폰에서 서버 주소로 들어가면 돼요."))
         else:
             QMessageBox.warning(self, "옮기지 못했어요", res.get("error") or "알 수 없는 오류예요.")
+
+    # ---------- 노트북 ↔ 서버 자동 연동 ----------
+    def _sync_toggle(self, on: bool):
+        if not on:
+            self.store.update(server_sync=False)
+            secrets_store.delete_server_password()
+            self.sv_pw.setPlaceholderText("서버 비밀번호")
+            self._sync_label()
+            return
+        url = server_upload.normalize_url(self.sv_url.text())
+        pw = self.sv_pw.text() or secrets_store.get_server_password()
+        if not url or not pw:
+            QMessageBox.warning(self, "자동 연동", "서버 주소(https://…)와 서버 비밀번호를 먼저 넣어 주세요.")
+            self.sv_sync.blockSignals(True)
+            self.sv_sync.setChecked(False)
+            self.sv_sync.blockSignals(False)
+            return
+        # 비밀번호는 코드·설정 파일이 아니라 Windows 자격 증명 관리자(보안 저장소)에만 저장
+        secrets_store.set_server_password(pw)
+        self.sv_pw.clear()
+        self.sv_pw.setPlaceholderText("서버 비밀번호 (저장돼 있음)")
+        self.store.update(server_url=url, server_sync=True)
+        self.w.sync_status = "연결하는 중…"
+        self.w.sync_now()
+        self._sync_label()
+
+    def _sync_label(self):
+        on = bool(self.store.get().server_sync)
+        if self.sv_sync.isChecked() != on:  # 비밀번호가 틀려서 저절로 꺼진 경우 등
+            self.sv_sync.blockSignals(True)
+            self.sv_sync.setChecked(on)
+            self.sv_sync.blockSignals(False)
+        status = getattr(self.w, "sync_status", "")
+        if not on:
+            self.sv_sync_label.setText((status + "\n" if status.startswith("⚠") else "")
+                                       + "꺼져 있어요. 켜면 노트북에서 한 답방이 휴대폰(서버)에, 휴대폰에서 한 답방이 노트북에 저절로 생겨요. "
+                                       "네이버 로그인 정보·AI API 키는 주고받지 않아요.")
+            return
+        self.sv_sync_label.setText(status or "곧 연동해요…")
 
     # ---------- 노트북이 꺼져 있어도 기록 보기 ----------
     def _cloud_refresh(self):

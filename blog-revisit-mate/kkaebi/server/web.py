@@ -31,6 +31,7 @@ COOKIE = "kk_session"
 SESSION_DAYS = 30
 MAX_BODY = 256 * 1024
 MAX_IMPORT = 80 * 1024 * 1024
+MAX_SYNC = 60 * 1024 * 1024
 MIN_PASSWORD = 8
 
 
@@ -309,6 +310,23 @@ class WebServer:
                         log.exception("import failed")
                         res = {"ok": False, "error": f"가져오기 실패: {e}"}
                     self._json(200, res)
+                    return
+                if u.path == "/api/sync":
+                    raw = self._body(MAX_SYNC)
+                    if raw is None:
+                        return
+                    try:
+                        p = json.loads(raw.decode("utf-8"))
+                        if not isinstance(p, dict):
+                            raise ValueError
+                    except Exception:
+                        self._json(400, {"ok": False, "error": "요청 형식이 잘못됐어요."})
+                        return
+                    try:
+                        self._json(200, srv.api.sync(p))
+                    except Exception as e:  # noqa: BLE001
+                        log.exception("sync failed")
+                        self._json(500, {"ok": False, "error": f"연동 실패: {e}"})
                     return
                 if u.path != "/api/act":
                     self._json(404, {"ok": False, "error": "not found"})

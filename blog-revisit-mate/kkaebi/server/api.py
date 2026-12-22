@@ -13,6 +13,7 @@ from dataclasses import fields
 from datetime import datetime
 
 from .. import __version__, secrets_store
+from .. import sync as sync_mod
 from ..ai.style_check import check_comment
 from ..config import MODEL_CHOICES, Settings
 from ..db import STATUS_LABELS, now
@@ -66,6 +67,7 @@ class Api:
         self.db = db
         self.store = store
         self.w = worker
+        self.last_sync = ""  # 노트북 깨비와 마지막으로 자동 연동한 때
 
     # ------------------------------------------------------------ 읽기
     def state(self) -> dict:
@@ -79,7 +81,8 @@ class Api:
             "ok": True, "version": __version__,
             "server": {"running": w.running, "busy": busy, "resume_in": wait, "mode": "테스트" if s.test_mode else "실제",
                        "my_blog_id": s.my_blog_id or "", "has_key": bool(secrets_store.get_api_key()),
-                       "collecting": any(j[0] == "collect" for j in w._jobs)},
+                       "collecting": any(j[0] == "collect" for j in w._jobs),
+                       "laptop_sync": self.last_sync},
             "today": {"approved": self.db.approvals_today(), "limit": s.daily_comment_limit},
             "logs": [f"{t} {m}" for t, m in list(w.logs)[-40:]][::-1],
             "run": None, "stats": {}, "items": [], "queue": [], "done_recent": [],
@@ -257,6 +260,55 @@ class Api:
 
     def _a_verify_all(self, p):
         return {"ok": True, "done": self.w.verify_all_now()}
+
+    def _a_delete_run(self, p):
+        try:
+            rid = int(p.get("id"))
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "작업을 찾을 수 없어요."}
+        run = self.db.get_run(rid)
+        if run is None:
+            return {"ok": False, "error": "작업을 찾을 수 없어요."}
+        if any(j[0] == "collect" for j in self.w._jobs) and self.w.run_id == rid:
+            return {"ok": False, "error": "댓글 작성자를 불러오는 중이에요. 끝난 뒤에 지워 주세요."}
+        self._forget_runs([rid])
+        self.db.delete_run(rid)
+        self.w.log(f"🗑 작업을 지웠어요: {run['source_url']} (같은 주소로 처음부터 다시 할 수 있어요)")
+        return {"ok": True}
+
+    def _forget_runs(self, ids):
+        """지우는 작업을 분석하던 중이면 멈추고 손을 뗀다."""
+        if self.w.run_id in ids:
+            self.w.pause()
+            self.w.run_id = None
+
+    # ------------------------------------------------------------ 노트북 자동 연동
+    def sync(self, payload: dict) -> dict:
+        push = payload.get("push") or {}
+        if not isinstance(push, dict):
+            return {"ok": False, "error": "요청 형식이 잘못됐어요."}
+        # 노트북에서 지운 작업을 서버가 분석 중이면 먼저 멈춤
+        gone = []
+        for t in push.get("tombstones") or ():
+            k = str(t.get("key") or "")
+            if "|" in k and self.w.run_id is not None:
+                run = self.db.get_run(self.w.run_id)
+                if run and f"{int(run['is_test'] or 0)}|{run['source_url']}" == k and (run["created_at"] or "") <= str(t.get("deleted_at") or ""):
+                    gone.append(self.w.run_id)
+        self._forget_runs(gone)
+        res = sync_mod.apply(self.db, push, protect_in_progress=False)
+        self._forget_runs(res["deleted_run_ids"])
+        try:
+            since_usage = int(payload.get("since_usage") or 0)
+        except (TypeError, ValueError):
+            since_usage = 0
+        pull = sync_mod.collect(self.db, str(payload.get("since") or ""), since_usage, extra=res["rejected"])
+        self.last_sync = datetime.now().strftime("%m/%d %H:%M")
+        if res["applied"] or res["runs"] or res["deleted_run_ids"]:
+            self.w.log(f"💻 노트북과 연동했어요: 이웃 {res['applied']}명 갱신"
+                       + (f", 새 작업 {res['runs']}개" if res["runs"] else "")
+                       + (f", 지운 작업 {len(res['deleted_run_ids'])}개" if res["deleted_run_ids"] else "") + ".")
+        return {"ok": True, "applied": res["applied"], "pull": pull}
 
     def _a_regen(self, p):
         v, err = self._visit(p, "review", "error")

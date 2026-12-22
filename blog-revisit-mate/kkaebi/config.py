@@ -116,6 +116,7 @@ class Settings:
     cloud_copy_dir: str = ""
     # 서버판(노트북 없이 휴대폰으로) 주소 — 기록을 옮길 때 씀. 비밀번호는 저장하지 않는다
     server_url: str = ""
+    server_sync: bool = False  # 노트북 ↔ 서버판 자동 연동(비밀번호는 보안 저장소에만)
 
     # --- 모드 ---
     test_mode: bool = False  # 실제 등록 없이 기록만 남김
