@@ -19,7 +19,8 @@ async function openWith(getUrl) {
   } catch (e) { w?.close(); throw e; }
 }
 
-/** 열려 있는 동안 상태를 다시 물어보는 창. draw가 true를 돌려주면 그만 묻는다. */
+/** 열려 있는 동안 상태를 다시 물어보는 창. end가 true면 그만 묻는다.
+ *  입력칸을 다시 쓰는 창은 fresh(sig)가 거짓일 때 요소를 만들지 말아야 한다. 새 요소에 붙이는 순간 화면의 입력칸이 빠져나간다. */
 async function live(title, draw, every = 1000) {
   const box = h("div", { className: "live" });
   let stop = false, last = "", timer;
@@ -27,9 +28,9 @@ async function live(title, draw, every = 1000) {
     clearTimeout(timer);
     if (stop) return;
     try {
-      const { sig, nodes, end } = await draw(() => tick(true));
+      const { sig, nodes, end } = await draw(() => tick(true), (s) => force || s !== last);
       if (stop) return;
-      if (force || sig !== last) { last = sig; box.replaceChildren(...nodes.flat().filter(Boolean)); }
+      if (nodes && (force || sig !== last)) { last = sig; box.replaceChildren(...nodes.flat().filter(Boolean)); }
       if (end) return;
     } catch (e) { if (!box.children.length) throw e; }
     if (!stop) timer = setTimeout(() => tick(false).catch(() => {}), every);
@@ -108,9 +109,11 @@ export async function googleDialog(want = null) {
   const file = h("input", { type: "file", id: "g-json", accept: ".json,application/json" });
   const pick = h("input", { type: "checkbox", checked: want !== "upload" }), save = h("input", { type: "checkbox", checked: want === "upload" });
   let ready = false;
-  await live("Google 포토 연결", async (redraw) => {
+  await live("Google 포토 연결", async (redraw, fresh) => {
     const s = await api("/google"), waiting = ["waiting", "exchanging"].includes(s.login?.state);
     if (want && s.state === "connected" && s.features[want] && !waiting) { ready = true; $("#dialog").open && $("#dialog").close(); return { sig: "end", nodes: [], end: true }; }
+    const sig = JSON.stringify([s.state, s.email, s.features, s.login, s.albums.length]);
+    if (!fresh(sig)) return { sig };
     const go = (text, features, change) => btn(text, async () => { if (!features().length) throw new Error("쓸 기능을 하나 이상 골라 주세요."); await login(features(), change); await redraw(); }, "primary");
     const chosen = () => [pick.checked && "import", save.checked && "upload"].filter(Boolean);
     const err = s.login?.error ? h("p", { className: "bad-t" }, s.login.error) : null;
@@ -146,7 +149,7 @@ export async function googleDialog(want = null) {
         privacy(), h("p", { className: "hint" }, POLICY));
     }
     if (!waiting) nodes.push(trouble());
-    return { sig: JSON.stringify([s.state, s.email, s.features, s.login, s.albums.length]), nodes };
+    return { sig, nodes };
   });
   return ready;
 }
