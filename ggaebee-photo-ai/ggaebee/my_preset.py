@@ -20,7 +20,9 @@ DEFAULT = {
     "values": {
         "Exposure2012": 0.36, "Contrast2012": 2, "Highlights2012": -19, "Shadows2012": 19, "Whites2012": -14, "Blacks2012": 19,
         "IncrementalTemperature": 2, "Vibrance": 45, "Saturation": 11, "Texture": 9, "Clarity2012": 5,
-        "SaturationAdjustmentRed": 5, "LuminanceAdjustmentRed": -5,
+        "SaturationAdjustmentRed": 5, "LuminanceAdjustmentRed": -5, "LuminanceAdjustmentOrange": -5, "LuminanceAdjustmentYellow": -5,
+        "SaturationAdjustmentGreen": 5, "LuminanceAdjustmentGreen": -9,
+        "ColorGradeShadowLum": -9, "ColorGradeMidtoneLum": -11, "ColorGradeHighlightLum": 1,
     },
 }
 
