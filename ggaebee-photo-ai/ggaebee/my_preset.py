@@ -20,6 +20,7 @@ DEFAULT = {
     "values": {
         "Exposure2012": 0.36, "Contrast2012": 2, "Highlights2012": -19, "Shadows2012": 19, "Whites2012": -14, "Blacks2012": 19,
         "IncrementalTemperature": 2, "Vibrance": 45, "Saturation": 11, "Texture": 9, "Clarity2012": 5,
+        "SaturationAdjustmentRed": 5, "LuminanceAdjustmentRed": -5,
     },
 }
 
@@ -32,7 +33,10 @@ def clean(values: dict) -> dict:
 
 
 def load(store) -> dict:
-    return {**DEFAULT, **(store.setting(_SETTING) or {})}
+    kept = store.setting(_SETTING) or {}
+    if kept.get("source") == DEFAULT["source"]:     # 이름이나 유형만 바꿔 저장했으면, 값은 업데이트된 기본값을 따라간다
+        kept.pop("values", None)
+    return {**DEFAULT, **kept}
 
 
 def save(store, **change) -> dict:

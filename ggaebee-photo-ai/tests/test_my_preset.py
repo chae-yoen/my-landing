@@ -13,7 +13,8 @@ from ggaebee.lightroom import embed, xmp
 from ggaebee.server import create_app
 
 MINE = {"Exposure2012": .36, "Contrast2012": 2, "Highlights2012": -19, "Shadows2012": 19, "Whites2012": -14, "Blacks2012": 19,
-        "IncrementalTemperature": 2, "Vibrance": 45, "Saturation": 11, "Texture": 9, "Clarity2012": 5}
+        "IncrementalTemperature": 2, "Vibrance": 45, "Saturation": 11, "Texture": 9, "Clarity2012": 5,
+        "SaturationAdjustmentRed": 5, "LuminanceAdjustmentRed": -5}
 
 
 @pytest.fixture
@@ -96,3 +97,13 @@ def test_lightroom_preset_file_is_read_without_its_profile_values(app):
     assert r.status_code == 200 and r.json()["name"] == "맛집 프리셋" and r.json()["categories"]
     for bad in (b"hello", xmp.build_preset({}, "빈 것", "g", is_raw=False).encode()):
         assert app.post("/api/my-preset/xmp", content=bad).status_code == 400
+
+
+def test_updated_default_reaches_people_who_only_changed_the_types(app, tmp_path, monkeypatch):
+    store = app.app.state.studio.store
+    app.put("/api/my-preset", json={"on": True, "name": "맛집", "categories": ["meat"]})
+    monkeypatch.setitem(my_preset.DEFAULT, "values", {**MINE, "Vibrance": 30})
+    now = my_preset.load(store)
+    assert now["values"]["Vibrance"] == 30 and now["name"] == "맛집" and now["categories"] == ["meat"]
+    my_preset.save(store, values={"Vibrance": 12}, source="food.xmp 파일")      # 직접 바꾼 값은 건드리지 않는다
+    assert my_preset.load(store)["values"] == {"Vibrance": 12}
