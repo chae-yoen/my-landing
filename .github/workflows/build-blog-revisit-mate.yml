@@ -35,7 +35,7 @@ jobs:
         run: python -m pip install -r requirements.txt pyinstaller pytest
 
       - name: Unit tests
-        run: python -m pytest -q tests/test_units.py tests/test_generator_http.py tests/test_server.py
+        run: python -m pytest -q tests/test_units.py tests/test_generator_http.py tests/test_server.py tests/test_sync.py tests/test_bg_check.py
 
       - name: Build app
         run: pyinstaller --noconfirm packaging/kkaebi.spec

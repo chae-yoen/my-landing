@@ -56,6 +56,21 @@ class EngineSignals(QObject):
     finished = Signal(str, str)  # 분석 작업이 끝남(제목, 내용) → 창을 닫아 둬도 알림으로 알려 줌
 
 
+class _Timed:
+    """댓글 목록 바로 읽기(read_comments_direct)에 넘기는 읽기 창구. 요청마다 시간 제한을 짧게 둔다
+    (네이버가 늦게 답해도 [▶ 다음 블로그로]·승인이 그 뒤에서 오래 기다리지 않게)."""
+
+    def __init__(self, src, ms: int):
+        self._s, self._ms = src, ms
+
+    def api_get(self, url, referer="", timeout_ms=None):
+        return self._s.api_get(url, referer, self._ms)
+
+    def api_get_many(self, urls_, timeout_ms=None, conc=4):
+        f = getattr(self._s, "api_get_many", None)
+        return f(urls_, timeout_ms=self._ms, conc=min(int(conc or 4), 4)) if f else None
+
+
 def _ev_quick(page, js: str, arg=None, ms: int = 1500):
     """사용자 탭(답방을 마친 탭 등)에서 잠깐만 확인하는 스크립트. 화면이 무거워 대답이 늦으면
     기다리지 않고 None(그동안 승인·[다음 블로그로]가 막히지 않게)."""
@@ -129,6 +144,12 @@ class Engine(QThread):
         self._bg: dict[int, dict] = {}
         self._bg_sync_at = 0.0
         self._bg_last = 0.0
+        # 뒤에서 하는 확인(등록 확인·검토 대기 확인)은 브라우저 없이 따로 된 일꾼이 공개 댓글 목록만 읽는다.
+        # (전엔 브라우저를 다루는 엔진 스레드에서 읽다가, 빠른 읽기가 안 되면 댓글 창을 여는 느린 방식(쪽마다 최대 30초)으로
+        #  넘어가서 그동안 [▶ 다음 블로그로]가 1분 넘게 기다리는 일이 있었음)
+        self._bg_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="bg-check")
+        self._bg_job: dict | None = None
+        self._anon = None
         # 미리 써 둔 댓글 탭 (등록 확인되면 자동으로 닫음) {visit_id: page}
         self._draft_pages: dict = {}
         self._draft_listeners: dict = {}
@@ -425,6 +446,7 @@ class Engine(QThread):
             self._poll_done_tab()
         if self._preload and time.time() - self._preload.get("last", 0) > 1.5:
             self._poll_preload()
+        self._bg_collect()
         if not self._watch_active():
             # 사용자가 댓글 창에 있는 동안엔 다른 블로그 확인(몇 초씩 걸림)을 미뤄서
             # 지금 등록하는 댓글을 놓치지 않게 한다
@@ -1400,6 +1422,8 @@ class Engine(QThread):
                if vid != watched and e["next"] <= t and (not phone_only or e.get("dense_until", 0) > t)]
         if not due:
             return
+        if self._bg_job is not None:
+            return  # 앞의 확인이 아직 일꾼에서 도는 중
         _, vid = min(due)
         e = self._bg[vid]
         e["n"] += 1
@@ -1413,6 +1437,19 @@ class Engine(QThread):
         else:
             # 오래된 것도 포기하지 않고 30분에 한 번씩은 다시 본다
             e["next"] = t + (1800 if too_old else self._BG_DELAYS[min(e["n"], len(self._BG_DELAYS) - 1)])
+        if not (self.browser is not None and self.browser.demo):
+            if v.status != "approved" or not v.target_log_no:
+                self._bg.pop(vid, None)
+                return
+            if self._dom_listed(vid, v.comment_text or ""):  # 열려 있는 댓글 탭 화면(바로 확인)
+                self._mark_done(v, None, "댓글 목록에 올라온 것 확인")
+                self._bg.pop(vid, None)
+                self._close_draft_page(vid)
+                return
+            pages = max(1, min(int(self.store.get().max_comment_pages), 3))
+            self._bg_start("verify", v, pages, t=t)
+            self._bg_last = time.time()
+            return
         try:
             ok = self._job_verify(vid, auto=True, quiet=True)
         except BlockedByNaver as ex:
@@ -1481,6 +1518,12 @@ class Engine(QThread):
         v = self.db.get_visit(vid)
         if v is None or v.status != "review" or not v.target_log_no:
             return
+        if self._bg_job is not None:
+            seen[vid] = 0.0
+            return
+        if not (self.browser is not None and self.browser.demo):
+            self._bg_start("review", v, 4)
+            return
         try:
             b = self._ensure_browser()
             cpage = self._read_comments(v, 4)
@@ -1494,9 +1537,82 @@ class Engine(QThread):
                 raise
             log.info("review check failed: %s", ex)
             return
-        mine = find_my_comment(cpage, self.my_blog_id)
+        mine = find_my_comment(cpage, self.my_blog_id) if cpage else None
         if mine:
             self._mark_done(v, mine.text or None, "직접 단 댓글을 목록에서 확인")
+
+    # ---------------- 뒤에서 하는 확인(브라우저 밖 일꾼) ----------------
+    def _anon_reader(self):
+        if self._anon is None:
+            from .server.naverhttp import NaverHttp
+
+            self._anon = NaverHttp(self.store.get, gap_sec=0.2)
+        return self._anon
+
+    def _anon_comments(self, blog_id: str, log_no: str, pages: int):
+        """공개 댓글 목록을 브라우저 없이(로그인 없이) 읽는다. 못 읽으면 None."""
+        no = self._blog_no(blog_id)
+        if not no:
+            return None
+        return read_comments_direct(_Timed(self._anon_reader(), 4000), blog_id, no, log_no, pages)
+
+    def _bg_start(self, kind: str, v, pages: int, t: float = 0.0):
+        self._bg_job = {"kind": kind, "vid": v.id, "t": t or time.time(), "pages": pages, "started": time.time(),
+                        "fut": self._bg_pool.submit(self._anon_comments, v.blog_id, v.target_log_no, pages)}
+
+    def _bg_collect(self):
+        """일꾼이 읽어 온 결과를 엔진 스레드에서 반영(완료 처리·탭 정리는 여기서)."""
+        j = self._bg_job
+        if j is None or not j["fut"].done():
+            if j is not None and time.time() - j["started"] > 60:
+                self._bg_job = None  # 혹시 멈춘 확인은 버리고 다음에 다시
+                log.warning("bg check %s for %s took too long; dropped", j["kind"], j["vid"])
+            return
+        self._bg_job = None
+        try:
+            cpage = j["fut"].result()
+        except Exception as e:  # noqa: BLE001
+            log.info("bg check failed: %s", e)
+            cpage = None
+        v = self.db.get_visit(j["vid"])
+        want = "approved" if j["kind"] == "verify" else "review"
+        if v is None or v.status != want:
+            if j["kind"] == "verify" and (v is None or v.status != "approved"):
+                self._bg.pop(j["vid"], None)
+            return
+        if cpage is None:
+            cpage = self._quick_browser_comments(v, 1)
+        if cpage is None:
+            return
+        if j["kind"] == "verify":
+            mine = find_my_comment(cpage, self.my_blog_id, v.comment_text)
+            if mine:
+                self._mark_done(v, mine.text or None, "댓글 목록에서 내 댓글 확인")
+                self._bg.pop(v.id, None)
+                self._close_draft_page(v.id)
+                return
+            e = self._bg.get(v.id)
+            if e is not None:
+                self._maybe_revert_unposted(v.id, e, j["t"])
+        else:
+            mine = find_my_comment(cpage, self.my_blog_id)
+            if mine:
+                self._mark_done(v, mine.text or None, "직접 단 댓글을 목록에서 확인")
+
+    def _quick_browser_comments(self, v, pages: int):
+        """공개 목록으로 못 읽은 글(이웃 공개 등)만: 로그인한 브라우저 탭에서 목록을 짧게(3초) 읽어 본다.
+        사용자가 지금 뭔가 하는 중이면(작업 대기·댓글 창·[다음 블로그로] 화면) 하지 않는다."""
+        b = self.browser
+        if (b is None or not b.alive or not self.logged_in or not self._q.empty() or self._watch or self._done_tab
+                or self._urgent_at):
+            return None
+        try:
+            no = self._blog_nos.get(v.blog_id) or ""
+            return read_comments_direct(_Timed(b, 3000), v.blog_id, no, v.target_log_no, pages) if no else None
+        except Exception as e:
+            if _is_closed_error(e):
+                raise
+            return None
 
     def _poll_draft(self, allow_reread: bool = True):
         """사용자가 [등록]을 눌렀는지 여러 신호로 확인한다(버튼을 따로 누를 필요 없음).
@@ -2124,7 +2240,7 @@ class Engine(QThread):
             return
         finally:
             self.sig.busy.emit("")
-        if find_my_comment(cpage, self.my_blog_id) and self.db.get_visit(vid).status == "review":
+        if cpage and find_my_comment(cpage, self.my_blog_id) and self.db.get_visit(vid).status == "review":
             self.db.update_visit(vid, status="skipped", error_reason="이미 내 댓글이 달린 게시글이에요", target_body=None)
             if self._preload and self._preload["visit_id"] == vid:
                 self._drop_preload()
@@ -2168,13 +2284,19 @@ class Engine(QThread):
             self._blog_nos[blog_id] = no
         return no
 
-    def _read_comments(self, v, pages: int):
-        """이웃 글 댓글 목록 읽기: 먼저 댓글 창 없이 목록만 바로(빠름), 안 되면 댓글 창을 열어서."""
+    def _read_comments(self, v, pages: int, slow_ok: bool = False):
+        """이웃 글 댓글 목록 읽기: 댓글 창 없이 목록만 바로(빠름, 요청마다 4초 제한).
+        ① 공개 목록(브라우저 없이) ② 로그인한 브라우저 탭에서. 둘 다 안 되면, 사용자가 직접 [등록 확인]을 눌렀을 때만(slow_ok)
+        댓글 창을 열어서 읽는다(느림: 이 동안 다른 일이 기다려서, 뒤에서 하는 확인에서는 쓰지 않음). 못 읽으면 None."""
         b = self._ensure_browser()
         if not b.demo:
+            quick = None
             try:
                 no = self._blog_no(v.blog_id)
-                quick = read_comments_direct(b, v.blog_id, no, v.target_log_no, pages) if no else None
+                if no:
+                    quick = read_comments_direct(_Timed(self._anon_reader(), 4000), v.blog_id, no, v.target_log_no, pages)
+                    if quick is None:
+                        quick = read_comments_direct(_Timed(b, 4000), v.blog_id, no, v.target_log_no, pages)
             except Exception as e:
                 if _is_closed_error(e):
                     raise
@@ -2182,6 +2304,8 @@ class Engine(QThread):
             if quick is not None:
                 self._gap_hook()
                 return quick
+            if not slow_ok:
+                return None
         return CommentReader(b).read(v.blog_id, v.target_log_no, pages, hook=self._gap_hook)
 
     # ---------------- 분석 미리 하기 ----------------
@@ -2537,10 +2661,10 @@ class Engine(QThread):
             self.sig.busy.emit("댓글 등록 여부 확인 중…")
         b = self._ensure_browser()
         # 네이버 댓글 목록은 최신 댓글이 맨 앞이라, 방금 단 내 댓글은 앞쪽 몇 쪽(100개씩)이면 충분
-        cpage = self._read_comments(v, max(1, min(int(s.max_comment_pages), 3)))
+        cpage = self._read_comments(v, max(1, min(int(s.max_comment_pages), 3)), slow_ok=not auto)
         if self.db.get_visit(visit_id).status == "done":
             return True  # 읽는 사이 화면에서 먼저 확인됨
-        mine = find_my_comment(cpage, self.my_blog_id, v.comment_text)
+        mine = find_my_comment(cpage, self.my_blog_id, v.comment_text) if cpage else None
         if mine:
             self._mark_done(v, mine.text or None, "댓글 목록에서 내 댓글 확인")
             return True
