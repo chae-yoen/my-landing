@@ -59,9 +59,20 @@ class ClaudeError(RuntimeError):
 
 
 # --- API 키: 환경변수 우선, 없으면 운영체제 보안 저장소 -----------------------------
+_box = None       # 서버로 쓸 때의 암호화 저장소
+
+
+def use_secrets(box) -> None:
+    global _box
+    _box = box
+
+
 def get_key() -> tuple[str | None, str | None]:
     if os.environ.get("ANTHROPIC_API_KEY"):
         return os.environ["ANTHROPIC_API_KEY"], "환경변수"
+    if _box:
+        k = _box.get(KEY_USER)
+        return (k, _box.label) if k else (None, None)
     try:
         import keyring
 
@@ -72,6 +83,9 @@ def get_key() -> tuple[str | None, str | None]:
 
 
 def save_key(key: str) -> None:
+    if _box:
+        _box.set(KEY_USER, key.strip())
+        return
     try:
         import keyring
 
@@ -81,6 +95,9 @@ def save_key(key: str) -> None:
 
 
 def delete_key() -> None:
+    if _box:
+        _box.delete(KEY_USER)
+        return
     try:
         import keyring
 

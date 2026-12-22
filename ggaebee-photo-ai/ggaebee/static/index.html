@@ -5,6 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>깨비 AI 포토 스튜디오</title>
 <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="manifest" href="/static/app.webmanifest">
+<link rel="apple-touch-icon" href="/static/icon-192.png">
+<meta name="theme-color" content="#212121">
 <link rel="stylesheet" href="/static/style.css">
 <script type="module" src="/static/main.js"></script>
 </head>
@@ -27,8 +30,10 @@
     <button id="btn-google">Google 포토</button>
     <button id="btn-ai">AI 설정</button>
     <button id="btn-lr-help">라이트룸 연동</button>
+    <button id="btn-pc" hidden>PC 연결</button>
     <button id="btn-status">기능 현황</button>
     <button id="btn-theme" aria-label="테마 바꾸기">밝은 테마</button>
+    <button id="btn-logout" hidden>로그아웃</button>
   </div>
   <input id="in-files" type="file" multiple hidden>
   <input id="in-folder" type="file" webkitdirectory hidden>
@@ -67,7 +72,7 @@
     <div class="divider" id="divider" role="slider" tabindex="0" aria-label="비교 위치" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50"><i></i></div>
     <div class="cards" id="cards"></div>
     <div class="empty" id="empty">
-      <h1>사진을 여기로 끌어다 놓으세요</h1>
+      <h1 id="empty-title">사진을 여기로 끌어다 놓으세요</h1>
       <p>여러 장이나 폴더째로 올려도 돼요. JPG · PNG · HEIC · WebP · DNG와 카메라 RAW를 읽을 수 있고, 원본 파일은 바꾸지 않아요.</p>
       <div class="row"><button class="primary" id="empty-upload">PC에서 사진 고르기</button><button id="empty-more">Google 포토 · 다른 방법</button></div>
     </div>

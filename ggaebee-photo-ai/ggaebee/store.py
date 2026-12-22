@@ -41,6 +41,10 @@ CREATE TABLE IF NOT EXISTS google_uploads(
   account TEXT, client TEXT, no_gps INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL, token TEXT, token_at REAL,
   media_id TEXT, url TEXT, error TEXT, created REAL);
 CREATE INDEX IF NOT EXISTS google_uploads_key ON google_uploads(key, state);
+CREATE TABLE IF NOT EXISTS sessions(hash TEXT UNIQUE NOT NULL, kind TEXT NOT NULL, name TEXT, created REAL NOT NULL, seen REAL);
+CREATE TABLE IF NOT EXISTS deliveries(
+  id INTEGER PRIMARY KEY, folder TEXT NOT NULL, kind TEXT NOT NULL, files TEXT NOT NULL, created REAL NOT NULL,
+  taken REAL, place TEXT, gone INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
 """
 JSON_COLS = {"as_shot", "meta", "auto", "vals", "origin"}

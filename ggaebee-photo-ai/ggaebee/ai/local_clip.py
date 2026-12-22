@@ -73,6 +73,11 @@ class LocalClip:
             self._net.setInput(x)
             return self._net.forward().copy()
 
+    def release(self) -> None:
+        """메모리에서 내린다. 다음에 쓸 때 다시 읽는다."""
+        with self._lock:
+            self._net = None
+
     def embed(self, rgb: np.ndarray) -> np.ndarray:
         h, w = rgb.shape[:2]
         k = 224 / min(h, w)

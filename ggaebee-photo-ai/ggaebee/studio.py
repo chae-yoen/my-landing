@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import ctypes
 import hashlib
 import json
 import os
@@ -14,6 +15,7 @@ import traceback
 import uuid
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from pathlib import Path
 
 import cv2
@@ -23,7 +25,7 @@ from . import auto, categories, finals
 from .ai import claude_vision, local_clip
 from .imaging import analyze as pixel
 from .imaging import loader
-from .imaging.develop import develop
+from .imaging.develop import develop, develop_large
 from .lightroom import embed, xmp
 from .params import CURVES, LINEAR_CURVE, apply_strength, defaults, sanitize
 from .store import Store
@@ -55,17 +57,30 @@ def safe_name(name: str, fallback: str = "photo") -> str:
 
 
 def encode_jpeg(rgb: np.ndarray, quality: int = 90) -> bytes:
-    ok, buf = cv2.imencode(".jpg", (rgb[..., ::-1] * 255 + 0.5).astype(np.uint8), [cv2.IMWRITE_JPEG_QUALITY, quality])
+    if rgb.dtype != np.uint8:
+        rgb = (rgb * 255 + 0.5).astype(np.uint8)
+    ok, buf = cv2.imencode(".jpg", cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, quality])
     if not ok:
         raise RuntimeError("미리보기를 만들지 못했어요")
     return buf.tobytes()
 
 
+def _trim() -> None:
+    """다 쓴 메모리를 운영체제에 돌려준다 (리눅스 서버에서만)."""
+    try:
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except (OSError, AttributeError):
+        pass
+
+
 class Studio:
-    def __init__(self, store: Store, export_dir: Path, workers: int | None = None):
+    def __init__(self, store: Store, export_dir: Path, workers: int | None = None, lean: bool = False):
+        """lean은 메모리가 작은 서버용: 한 장씩 처리하고, 큰 계산 전에 안 쓰는 메모리를 비운다."""
+        self._lean, self._cache_bytes = lean, 120e6 if lean else 500e6
+        self._big = threading.Lock()      # 원본 크기 계산은 한 번에 한 장만
         self.store, self.export_dir = store, Path(export_dir)
         self.clip = local_clip.LocalClip(store.models)
-        self._pool = ThreadPoolExecutor(workers or max(1, min(3, (os.cpu_count() or 2) // 2)), thread_name_prefix="studio")
+        self._pool = ThreadPoolExecutor(workers or (1 if lean else max(1, min(3, (os.cpu_count() or 2) // 2))), thread_name_prefix="studio")
         self._mem: OrderedDict[tuple, np.ndarray] = OrderedDict()
         self._mem_lock = threading.Lock()
         self.claude_job = {"state": "idle", "done": 0, "total": 0, "error": None, "usd": 0.0}
@@ -154,7 +169,8 @@ class Studio:
             return
         try:
             self.store.update_photo(pid, status="working", error=None)
-            self._analyze(pid)
+            with self._big if self._lean else nullcontext():
+                self._analyze(pid)
             p = self.get(pid)
             if force_auto or not p["edited"] or not p["vals"]:
                 self.auto(pid)
@@ -205,7 +221,7 @@ class Studio:
         with self._mem_lock:
             self._mem[key] = rgb
             self._mem.move_to_end(key)
-            while len(self._mem) > 1 and sum(a.nbytes for a in self._mem.values()) > 500e6:
+            while len(self._mem) > 1 and sum(a.nbytes for a in self._mem.values()) > self._cache_bytes:
                 self._mem.popitem(last=False)
 
     def pixels(self, p: dict, edge: int) -> np.ndarray:
@@ -289,16 +305,25 @@ class Studio:
     def render_full(self, pid: int, values: dict | None, strength: float | None, original: bool = False) -> bytes:
         """100% 확대용. 원본 해상도로 다시 계산한다."""
         p = self.get(pid)
-        rgb = loader.load(self.path(p)).rgb
-        if not original:
-            rgb = develop(rgb, self.effective(p, values, strength), bool(p["is_raw"]), p["as_shot"])
-        return encode_jpeg(rgb, 92)
+        with self._big:
+            return encode_jpeg(self._develop_full(p, {} if original else self.effective(p, values, strength)), 92)
+
+    def _develop_full(self, p: dict, values: dict) -> np.ndarray:
+        if self._lean:
+            self.clip.release()
+            _trim()
+        px = loader.open_pixels(self.path(p))
+        try:
+            return develop_large(px.rgb, px.to_float, values, bool(p["is_raw"]), p["as_shot"])
+        finally:
+            if self._lean:
+                _trim()
 
     def render_final(self, p: dict, no_gps: bool = False) -> bytes:
         """보정을 입힌 새 JPG. 원본 해상도 그대로이고 촬영 정보는 남긴다."""
         src = self.path(p)
-        rgb = develop(loader.load(src).rgb, self.effective(p), bool(p["is_raw"]), p["as_shot"])
-        return finals.encode_final(rgb, src, no_gps, (p["origin"] or {}).get("created"))
+        with self._big:
+            return finals.encode_final(self._develop_full(p, self.effective(p)), src, no_gps, (p["origin"] or {}).get("created"))
 
     def _thumb_path(self, pid: int, kind: str) -> Path:
         return self.store.cache / f"thumb_{pid}_{kind}.jpg"

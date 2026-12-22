@@ -256,19 +256,37 @@ def _detail(img, v, unit):
     return img
 
 
-def _vignette(img, amount, s, h, w):
-    yy = ((np.arange(s.start, s.stop, dtype=np.float32) - h / 2) / (h / 2))[:, None]
+def _vignette(img, amount, s, h, w, top=0):
+    yy = ((np.arange(s.start + top, s.stop + top, dtype=np.float32) - h / 2) / (h / 2))[:, None]
     xx = ((np.arange(w, dtype=np.float32) - w / 2) / (w / 2))[None]
     m = smoothstep(0.35, 1.0, np.sqrt((yy * yy + xx * xx) / 2)) * amount * 0.8
     return img * (1 + m)[..., None] if amount < 0 else img + (1 - img) * m[..., None]
 
 
-def develop(img: np.ndarray, values: dict, is_raw: bool = False, as_shot=None) -> np.ndarray:
-    """sRGB float32(0~1) 사진에 보정값을 적용해 같은 형식으로 돌려준다."""
+def develop_large(pixels: np.ndarray, to_float, values: dict, is_raw: bool = False, as_shot=None) -> np.ndarray:
+    """큰 사진을 겹치는 가로 띠로 나눠 계산한다. 50MP 사진도 메모리를 적게 쓴다. 8비트로 돌려준다."""
+    h, w = pixels.shape[:2]
+    unit = max(h, w) / 2000
+    # 넓게 보는 계산(명료도 등)이 띠 경계에서 어긋나지 않을 만큼 위아래를 더 읽는다
+    pad = int(60 * unit) + 16
+    step = max(256, pad)
+    out = np.empty((h, w, 3), np.uint8)
+    for a in range(0, h, step):
+        b, a0, b0 = min(h, a + step), max(0, a - pad), min(h, a + step + pad)
+        part = develop(to_float(pixels[a0:b0]), values, is_raw, as_shot, frame=(h, a0))
+        out[a:b] = part[a - a0:b - a0] * 255 + 0.5
+    return out
+
+
+def develop(img: np.ndarray, values: dict, is_raw: bool = False, as_shot=None, frame: tuple[int, int] | None = None) -> np.ndarray:
+    """sRGB float32(0~1) 사진에 보정값을 적용해 같은 형식으로 돌려준다.
+
+    img가 큰 사진의 일부면 frame에 (전체 높이, 이 부분이 시작하는 줄)을 넣는다."""
     v = values
     src = np.ascontiguousarray(img, np.float32)
     h, w = src.shape[:2]
-    unit = max(h, w) / 2000  # 해상도가 달라도 효과의 굵기가 같게 보이도록
+    full_h, top = frame or (h, 0)
+    unit = max(full_h, w) / 2000  # 해상도가 달라도 효과의 굵기가 같게 보이도록
     out = src.copy()
 
     # 1) 화이트밸런스 · 노출 (선형 공간)
@@ -321,7 +339,7 @@ def develop(img: np.ndarray, values: dict, is_raw: bool = False, as_shot=None) -
                 part = part.copy()
                 part[..., ch] = _take(lut, part[..., ch])
         part = _grading(_color(part.astype(np.float32), v), v)
-        out[s] = _vignette(part, vig, s, h, w) if vig else part
+        out[s] = _vignette(part, vig, s, full_h, w, top) if vig else part
     _strips(color, h)
 
     # 4) 노이즈 감소 · 선명도

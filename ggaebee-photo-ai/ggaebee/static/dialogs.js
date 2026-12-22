@@ -1,7 +1,9 @@
 // 라이트룸 전달, 프리셋, AI 설정, 기능 현황 창
 import { $, act, api, dialog, h, toast, usd } from "./util.js";
+import { deliveryBox, pcDialog } from "./cloud.js";
 
 const openBtn = (path) => h("button", { type: "button", onclick: act(() => api("/open-folder", { method: "POST", json: { path } })) }, "폴더 열기");
+const made = (r) => (r.delivery ? [deliveryBox(r)] : [h("div", { className: "path" }, r.folder), openBtn(r.folder)]);
 const scopeRadio = (A, ids) => {
   const all = A.photos.filter((p) => p.status === "done").map((p) => p.id);
   const mk = (v, t, n, on) => h("label", { className: "check" }, h("input", { type: "radio", name: "who", value: v, checked: on, disabled: !n }), `${t} (${n}장)`);
@@ -24,7 +26,7 @@ export async function sendDialog(A, ids) {
   const good = r.results.filter((x) => x.ok), bad = r.results.filter((x) => !x.ok), n = {};
   good.forEach((x) => (n[x.method] = (n[x.method] || 0) + 1));
   await dialog(`${good.length}장을 준비했어요`, [
-    h("div", { className: "path" }, r.folder), openBtn(r.folder),
+    ...made(r),
     h("ul", {}, Object.entries(n).map(([k, c]) => h("li", {}, `${r.labels[k]}: ${c}장`))),
     bad.length ? h("div", { className: "bad-t" }, `${bad.length}장은 만들지 못했어요`, h("ul", {}, bad.map((b) => h("li", {}, `${b.name}: ${b.error}`)))) : null,
     h("h3", {}, "이제 라이트룸에서"), ...(await guide())]);
@@ -54,7 +56,7 @@ export async function presetDialog(A, ids) {
   if (scope === "personal" && !A.cur) throw new Error("먼저 색감을 저장할 사진을 골라 주세요.");
   const r = await api("/presets", { method: "POST", json: { ids: scope === "personal" ? [A.cur] : who(), scope, name: name.value.trim() || null } });
   await dialog(`프리셋 ${r.presets.length}개를 만들었어요`, [
-    h("div", { className: "path" }, r.folder), openBtn(r.folder),
+    ...made(r),
     h("div", { className: "scroll" }, h("ul", {}, r.presets.map((p) => h("li", {}, `${p.group} / ${p.name}`)))),
     h("h3", {}, "라이트룸에 등록하기"),
     h("ol", {}, h("li", {}, "PC 라이트룸에서 사진을 열고 [사전 설정] 패널의 ⋯ 메뉴에서 [사전 설정 가져오기]를 눌러요. Classic은 [파일 > 현상 프로필 및 사전 설정 가져오기]예요."),
@@ -64,9 +66,10 @@ export async function presetDialog(A, ids) {
 
 const CHECKS = [["desktop_metadata", "1번 사진을 추가했더니 바로 흑백으로 보인다", "사진별 보정값 자동 적용"], ["android_edit", "1번 사진이 안드로이드에서도 흑백으로 보인다", "사진별 보정값 동기화"],
   ["desktop_preset", "3번 프리셋을 가져와 2번 사진에 적용하니 흑백이 된다", "XMP 프리셋"], ["android_preset", "그 프리셋이 안드로이드 라이트룸에도 나타난다", "프리셋 동기화"]];
-export async function lightroomDialog() {
+export async function lightroomDialog(cloud) {
   const s = await api("/lightroom");
   const apps = s.apps.length ? h("ul", {}, s.apps.map((a) => h("li", {}, h("b", {}, a.product), ` ${a.version || "(버전 확인 안 됨)"}`)))
+    : cloud ? h("p", {}, "서버는 내 PC의 라이트룸을 볼 수 없어요. 아래에서 쓰는 버전을 따라 하세요. 전달 폴더는 PC 도우미가 PC로 받아 둬요. ", h("button", { type: "button", className: "small", onclick: act(pcDialog) }, "PC 연결"))
     : h("p", { className: "warn" }, s.supported_platform ? "이 컴퓨터에서 라이트룸을 찾지 못했어요. 다른 위치에 설치했다면 아래 두 방법 중 쓰는 버전을 따라 하세요." : "라이트룸은 윈도우와 맥에서만 찾을 수 있어요.");
   const names = s.apps.length ? [...new Set(s.apps.map((a) => a.product))] : Object.keys(s.guide);
   const rows = CHECKS.map(([k, t, f]) => {
@@ -75,11 +78,11 @@ export async function lightroomDialog() {
     return h("tr", {}, h("td", {}, h("b", {}, f), h("br"), t), h("td", {}, sel));
   });
   const out = h("div");
-  await dialog("라이트룸 연동", [h("h3", {}, "이 컴퓨터의 라이트룸"), apps,
+  await dialog("라이트룸 연동", [h("h3", {}, cloud ? "내 PC의 라이트룸" : "이 컴퓨터의 라이트룸"), apps,
     ...names.flatMap((n) => [h("h3", {}, `${n}에서 쓰는 방법`), h("p", {}, s.guide[n].method), h("ol", {}, s.guide[n].steps.map((t) => h("li", {}, t))), ...s.guide[n].limits.map((t) => h("p", { className: "hint" }, t))]),
     h("h3", {}, "내 라이트룸에서 되는지 확인하기"),
     h("p", {}, "파일 구조 검사는 프로그램이 자동으로 하지만, 실제 라이트룸에서 열리는지는 여기서 한 번 확인해야 해요. 테스트 파일은 결과가 확실히 보이도록 일부러 흑백으로 만들어요."),
-    h("button", { type: "button", onclick: act(async () => { const r = await api("/lightroom/testkit", { method: "POST" }); out.replaceChildren(h("div", { className: "path" }, r.folder), openBtn(r.folder)); }) }, "테스트 파일 만들기"), out,
+    h("button", { type: "button", onclick: act(async () => { const r = await api("/lightroom/testkit", { method: "POST" }); out.replaceChildren(...made(r)); }) }, "테스트 파일 만들기"), out,
     h("table", {}, h("tbody", {}, rows))]);
 }
 
@@ -121,8 +124,8 @@ export async function aiDialog(A, ids, refresh) {
     if (sig === last) return;
     const finished = last && L.state === "done" && !JSON.parse(last)[0].available; last = sig;
     box.replaceChildren(
-      h("h3", {}, "내 컴퓨터 AI (무료)"),
-      h("p", {}, "사진 유형을 18가지로 나눠요. 사진이 컴퓨터 밖으로 나가지 않아요."),
+      h("h3", {}, A.config.cloud ? "서버 안의 AI (무료)" : "내 컴퓨터 AI (무료)"),
+      h("p", {}, `사진 유형을 18가지로 나눠요. 사진이 ${A.config.cloud ? "내 서버" : "컴퓨터"} 밖으로 나가지 않아요.`),
       L.available ? h("div", {}, h("p", { className: "ok-t" }, "사용할 수 있어요."), h("div", { className: "row" }, h("button", { type: "button", onclick: act(reclassify) }, "이 프로젝트 다시 분류")))
         : L.state === "running" ? h("p", {}, `모델을 받는 중 ${Math.round(L.done / 1048576)} / ${Math.round(L.total / 1048576)}MB`)
           : h("div", {}, L.error ? h("p", { className: "bad-t" }, L.error) : null, h("button", { type: "button", className: "primary", onclick: act(async () => { await api("/ai/local/download", { method: "POST" }); last = ""; await draw(); }) }, "분류 모델 받기 (약 335MB, 한 번만)")),
@@ -133,7 +136,7 @@ export async function aiDialog(A, ids, refresh) {
       h("div", { className: "row" },
         c.key_source ? h("button", { type: "button", className: "primary", disabled: !ids.length || c.job.state === "running", onclick: run }, `선택한 ${ids.length}장 분석`)
           : h("button", { type: "button", onclick: act(async () => { await api("/ai/claude/key", { method: "PUT", json: { key: key.value } }); key.value = ""; last = ""; await draw(); }) }, "키를 보안 저장소에 저장"),
-        c.key_source === "운영체제 보안 저장소" ? h("button", { type: "button", className: "danger", onclick: act(async () => { await api("/ai/claude/key", { method: "DELETE" }); last = ""; await draw(); }) }, "저장한 키 지우기") : null),
+        c.key_source && c.key_source !== "환경변수" ? h("button", { type: "button", className: "danger", onclick: act(async () => { await api("/ai/claude/key", { method: "DELETE" }); last = ""; await draw(); }) }, "저장한 키 지우기") : null),
       h("p", { className: "hint" }, `이번 달 ${usd(c.usd_month)} · 지금까지 ${c.calls}장, 입력 ${c.input.toLocaleString()} / 출력 ${c.output.toLocaleString()} 토큰, 약 ${usd(c.usd)}`));
     if (finished) await reclassify();
   };
@@ -149,12 +152,12 @@ export async function aiDialog(A, ids, refresh) {
   clearInterval(timer);
 }
 
-export function statusDialog() {
+export function statusDialog(cloud) {
   const sec = (t, cls, items) => [h("h3", { className: cls }, t), h("ul", {}, items.map((i) => h("li", {}, i)))];
   return dialog("기능 현황", [
-    ...sec("지금 되는 것", "ok-t", ["여러 장 · 폴더 · 끌어다 놓기 업로드", "픽셀 분석과 사진 유형 분류", "사진마다 따로 계산하는 자동 보정", "슬라이더, 톤 커브, HSL, 색상 그레이딩, 강도 0~150%, 되돌리기", "전후 비교, 스타일 비교, 확대", "사진별 보정값을 담은 라이트룸 전달 폴더", "유형별 · 개인 · 사진별 XMP 프리셋", "Lightroom에서 내보낸 완성본 등록, 내 컴퓨터 폴더 지켜보기, 진행 단계"]),
+    ...sec("지금 되는 것", "ok-t", ["여러 장 · 폴더 · 끌어다 놓기 업로드", "픽셀 분석과 사진 유형 분류", "사진마다 따로 계산하는 자동 보정", "슬라이더, 톤 커브, HSL, 색상 그레이딩, 강도 0~150%, 되돌리기", "전후 비교, 스타일 비교, 확대", "사진별 보정값을 담은 라이트룸 전달 폴더", "유형별 · 개인 · 사진별 XMP 프리셋", "Lightroom에서 내보낸 완성본 등록, 진행 단계", cloud ? "폰과 PC 어디서나 접속, PC 도우미로 전달 폴더 자동 받기" : "내 컴퓨터 폴더 지켜보기"]),
     ...sec("내 Google 계정에서 확인이 필요한 것", "warn", ["Google 포토에서 골라 가져오기, 완성 사진을 새 사진과 앨범으로 저장하기", "개발할 때는 가짜 Google 서버로만 시험했어요. 실제 계정 로그인부터 안드로이드 앱에서 보이는지까지는 아직 확인하지 못했어요."]),
     ...sec("라이트룸에서 확인이 필요한 것", "warn", ["전달한 보정값과 프리셋이 내 라이트룸에서 열리는지", "PC에서 안드로이드로 동기화되는지", "'라이트룸 연동'의 테스트 파일로 확인할 수 있어요."]),
     ...sec("다음 단계에서 만들 것", "", ["2차: 내가 보정한 사진으로 색감 학습, 같은 장소 색감 통일, 매장별 프리셋", "3차: 사진 자동 선별, 수평과 크롭, 보정본 일괄 저장과 파일명 정리", "4차: 수정 습관 반영, 블로그 메이트 전달"]),
-    ...sec("만들 수 없는 것", "", ["버튼 하나로 라이트룸 안까지 완전 자동 전송: Adobe가 개인 프로그램에 그 통로를 열어 주지 않아요.", "Adobe와 100% 같은 미리보기 색", "렌즈 프로필 보정 미리보기: 값은 전달되고 라이트룸에서 적용돼요.", "Google 포토의 새 사진을 알아서 가져오기: Google이 허용하지 않아서 직접 고른 사진만 받을 수 있어요."])]);
+    ...sec("만들 수 없는 것", "", [...(cloud ? ["서버에서 내 PC 폴더 지켜보기: 폰이나 PC에서 직접 올려 주세요."] : []), "버튼 하나로 라이트룸 안까지 완전 자동 전송: Adobe가 개인 프로그램에 그 통로를 열어 주지 않아요.", "Adobe와 100% 같은 미리보기 색", "렌즈 프로필 보정 미리보기: 값은 전달되고 라이트룸에서 적용돼요.", "Google 포토의 새 사진을 알아서 가져오기: Google이 허용하지 않아서 직접 고른 사진만 받을 수 있어요."])]);
 }

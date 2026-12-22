@@ -85,7 +85,7 @@ print(filedialog.askdirectory(parent=r, title="폴더 고르기") or "", end="")
 """
 
 
-def add_routes(app: FastAPI, state: dict, max_upload: int) -> None:
+def add_routes(app: FastAPI, state: dict, max_upload: int, local: bool = True) -> None:
     S, G, W = (lambda: state["studio"]), (lambda: state["google"]), (lambda: state["watch"])
 
     # --- Google 계정 ---
@@ -185,6 +185,8 @@ def add_routes(app: FastAPI, state: dict, max_upload: int) -> None:
 
     @app.post("/api/watch")
     def add_watch(b: WatchIn):
+        if not local:
+            raise ValueError("서버에서는 내 PC의 폴더를 지켜볼 수 없어요.")
         return {"id": W().add(b.folder, b.role, b.project_id, b.include_existing)}
 
     @app.patch("/api/watch/{wid}")
@@ -200,6 +202,8 @@ def add_routes(app: FastAPI, state: dict, max_upload: int) -> None:
     @app.post("/api/pick-folder")
     def pick_folder():
         """브라우저는 폴더의 실제 주소를 알려 주지 않아서, 컴퓨터의 폴더 고르기 창을 띄운다."""
+        if not local:
+            raise ValueError("서버에서는 내 PC의 폴더를 고를 수 없어요.")
         try:
             r = subprocess.run([sys.executable, "-c", _PICK], capture_output=True, timeout=300)
         except subprocess.TimeoutExpired:

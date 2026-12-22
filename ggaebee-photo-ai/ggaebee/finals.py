@@ -62,7 +62,7 @@ def _exif(src: Path, no_gps: bool, fallback_date: str | None) -> bytes:
 
 
 def encode_final(rgb: np.ndarray, src: Path, no_gps: bool = False, fallback_date: str | None = None) -> bytes:
-    im = Image.fromarray((np.clip(rgb, 0, 1) * 255 + 0.5).astype(np.uint8))
+    im = Image.fromarray(rgb)
     buf = io.BytesIO()
     im.save(buf, "JPEG", quality=95, subsampling=0, exif=_exif(src, no_gps, fallback_date),
             icc_profile=ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes())

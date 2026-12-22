@@ -1,4 +1,4 @@
-"""Google 계정 연결: 데스크톱 앱용 OAuth 2.0 (PKCE + 내 컴퓨터로 돌아오는 주소).
+"""Google 계정 연결: OAuth 2.0 (PKCE). 내 컴퓨터에서는 데스크톱 앱, 서버에서는 웹 애플리케이션 방식.
 
 비밀번호는 Google 화면에서만 입력하고 이 프로그램은 볼 수 없다. 오래 쓰는 토큰과 클라이언트
 비밀번호는 운영체제 보안 저장소에만 두고, 1시간짜리 접근 토큰은 메모리에만 둔다.
@@ -92,7 +92,8 @@ def _email(id_token: str | None) -> str | None:
 
 
 class Auth:
-    def __init__(self, store: Store, secret_store=None, endpoints: Endpoints = Endpoints(), http: Http | None = None):
+    def __init__(self, store: Store, secret_store=None, endpoints: Endpoints = Endpoints(), http: Http | None = None, redirect: str | None = None):
+        self.redirect = redirect        # 서버로 쓸 때 Google에서 돌아올 주소. 없으면 내 컴퓨터에서 잠깐 받는다
         self.store, self.secrets, self.ep = store, secret_store or KeyringSecrets(), endpoints
         self.http = http or Http()
         self._lock = threading.RLock()
@@ -120,10 +121,13 @@ class Auth:
             data = json.loads(text)
         except ValueError:
             raise GoogleError("JSON 파일을 읽을 수 없어요.") from None
-        d = data.get("installed") if isinstance(data, dict) else None
+        want, other = (("web", "웹 애플리케이션"), ("installed", "데스크톱 앱"))[::1 if self.redirect else -1]
+        d = data.get(want[0]) if isinstance(data, dict) else None
         if not isinstance(d, dict):
-            hint = " 지금 파일은 '웹 애플리케이션'용이에요." if isinstance(data, dict) and "web" in data else ""
-            raise GoogleError("'데스크톱 앱' 유형으로 만든 OAuth 클라이언트의 JSON 파일이 필요해요." + hint)
+            hint = f" 지금 파일은 '{other[1]}'용이에요." if isinstance(data, dict) and other[0] in data else ""
+            raise GoogleError(f"'{want[1]}' 유형으로 만든 OAuth 클라이언트의 JSON 파일이 필요해요." + hint)
+        if self.redirect and self.redirect not in (d.get("redirect_uris") or []):
+            raise GoogleError(f"클라이언트의 '승인된 리디렉션 URI'에 {self.redirect} 를 추가한 뒤 JSON 파일을 다시 받아 주세요.")
         self.set_client(str(d.get("client_id", "")), str(d.get("client_secret", "")))
 
     def forget_client(self) -> None:
@@ -144,7 +148,7 @@ class Auth:
         return {
             "state": state, "client_id": self.client_id, "email": (a or {}).get("email"),
             "features": {k: v in scopes for k, v in FEATURES.items()},
-            "secure_storage": self.secrets.persistent,
+            "secure_storage": self.secrets.persistent, "redirect": self.redirect,
             "login": {"state": p["state"], "error": p.get("error")} if p else None,
         }
 
@@ -172,12 +176,15 @@ class Auth:
         self.cancel_login()
         verifier, state = _b64(secrets.token_bytes(64)), _b64(secrets.token_bytes(32))
         p = {"state": "waiting", "verifier": verifier, "nonce": state, "wanted": wanted, "deadline": time.time() + LOGIN_TIMEOUT}
-        server = ThreadingHTTPServer(("127.0.0.1", 0), self._callback(p))
-        server.daemon_threads = True
-        p["server"], p["redirect"] = server, f"http://127.0.0.1:{server.server_port}"
+        p["redirect"], server = self.redirect, None
+        if not self.redirect:
+            server = p["server"] = ThreadingHTTPServer(("127.0.0.1", 0), self._listener())
+            server.daemon_threads = True
+            p["redirect"] = f"http://127.0.0.1:{server.server_port}"
         with self._lock:
             self._pending = p
-        threading.Thread(target=server.serve_forever, daemon=True, name="google-login").start()
+        if server:
+            threading.Thread(target=server.serve_forever, daemon=True, name="google-login").start()
         q = {
             "client_id": self.client_id, "redirect_uri": p["redirect"], "response_type": "code",
             "scope": " ".join(IDENTITY + wanted), "state": state,
@@ -196,9 +203,36 @@ class Auth:
 
     def _finish_login(self, p: dict, error: str | None = None) -> None:
         p.update(state="error" if error else "done", error=error)
-        threading.Thread(target=lambda: (p["server"].shutdown(), p["server"].server_close()), daemon=True).start()
+        if p.get("server"):
+            threading.Thread(target=lambda: (p["server"].shutdown(), p["server"].server_close()), daemon=True).start()
 
-    def _callback(self, p: dict):
+    def finish(self, q: dict) -> tuple[int, str, str]:
+        """Google에서 돌아온 요청을 처리한다. (상태 코드, 제목, 안내)"""
+        p = self._pending
+        if not p or not secrets.compare_digest(q.get("state", "").encode(), p["nonce"].encode()):
+            return 404, "잘못된 요청이에요", "이 창을 닫아 주세요."
+        with self._lock:
+            fresh = p["state"] == "waiting" and time.time() < p["deadline"]
+            if fresh:
+                p["state"] = "exchanging"
+        if not fresh:
+            return 200, "이미 처리했어요", "이 창을 닫고 깨비 AI 포토 스튜디오로 돌아가세요."
+        try:
+            if q.get("error"):
+                raise GoogleError("Google 화면에서 허용하지 않았어요." if q["error"] == "access_denied" else f"Google이 로그인을 거절했어요 ({q['error'][:60]}).")
+            self._exchange(q.get("code", ""), p)
+        except Exception as e:
+            self._finish_login(p, error=str(e) if isinstance(e, GoogleError) else "연결하는 중에 문제가 생겼어요.")
+            return 200, "연결하지 못했어요", "이 창을 닫고 프로그램에서 이유를 확인해 주세요."
+        self._finish_login(p)
+        return 200, "연결했어요", "이 창을 닫고 깨비 AI 포토 스튜디오로 돌아가세요."
+
+    @staticmethod
+    def page(title: str, text: str) -> bytes:
+        return (f"<!doctype html><html lang=ko><meta charset=utf-8><meta name=viewport content='width=device-width'><title>{title}</title>"
+                f"<body style='font:16px/1.6 sans-serif;display:grid;place-content:center;min-height:90vh;text-align:center'><h1>{title}</h1><p>{text}</p>").encode()
+
+    def _listener(self):
         auth = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -207,31 +241,8 @@ class Auth:
 
             def do_GET(self):
                 u = urlsplit(self.path)
-                q = {k: v[0] for k, v in parse_qs(u.query).items()}
-                if u.path != "/" or not secrets.compare_digest(q.get("state", "").encode(), p["nonce"].encode()):
-                    self._page(404, "잘못된 요청이에요", "이 창을 닫아 주세요.")
-                    return
-                with auth._lock:
-                    fresh = p["state"] == "waiting"
-                    if fresh:
-                        p["state"] = "exchanging"
-                if not fresh:
-                    self._page(200, "이미 처리했어요", "이 창을 닫고 깨비 AI 포토 스튜디오로 돌아가세요.")
-                    return
-                try:
-                    if q.get("error"):
-                        raise GoogleError("Google 화면에서 허용하지 않았어요." if q["error"] == "access_denied" else f"Google이 로그인을 거절했어요 ({q['error'][:60]}).")
-                    auth._exchange(q.get("code", ""), p)
-                    self._page(200, "연결했어요", "이 창을 닫고 깨비 AI 포토 스튜디오로 돌아가세요.")
-                    auth._finish_login(p)
-                except Exception as e:
-                    msg = str(e) if isinstance(e, GoogleError) else "연결하는 중에 문제가 생겼어요."
-                    self._page(200, "연결하지 못했어요", "이 창을 닫고 프로그램에서 이유를 확인해 주세요.")
-                    auth._finish_login(p, error=msg)
-
-            def _page(self, code: int, title: str, text: str):
-                body = (f"<!doctype html><html lang=ko><meta charset=utf-8><title>{title}</title><body style='font:16px/1.6 sans-serif;"
-                        f"display:grid;place-content:center;min-height:90vh;text-align:center'><h1>{title}</h1><p>{text}</p>").encode()
+                code, title, text = auth.finish({k: v[0] for k, v in parse_qs(u.query).items()}) if u.path == "/" else (404, "잘못된 요청이에요", "이 창을 닫아 주세요.")
+                body = auth.page(title, text)
                 self.send_response(code)
                 for k, v in (("Content-Type", "text/html; charset=utf-8"), ("Content-Length", str(len(body))), ("Cache-Control", "no-store"),
                              ("Referrer-Policy", "no-referrer"), ("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'")):

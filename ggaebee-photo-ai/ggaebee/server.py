@@ -1,8 +1,9 @@
-"""로컬 웹 서버. 이 컴퓨터(127.0.0.1)에서만 접속할 수 있다."""
+"""웹 서버. 내 컴퓨터에서는 127.0.0.1에서만, 인터넷 서버(cloud)에서는 비밀번호로 로그인해야 쓸 수 있다."""
 
 from __future__ import annotations
 
 import base64
+import errno
 import os
 import subprocess
 import sys
@@ -18,6 +19,8 @@ from pydantic import BaseModel, Field
 
 from . import __version__, auto, categories, params
 from .ai import claude_vision
+from .cloud import Cloud, Deliveries, FileSecrets, Gate
+from .cloud_routes import add_cloud_routes, refuse
 from .google.auth import Auth, Endpoints
 from .google.http import GoogleError
 from .google.sync import Sync
@@ -88,13 +91,20 @@ class TestResultIn(BaseModel):
 
 
 def create_app(home: Path | None = None, export_dir: Path | None = None, *, secret_store=None,
-               endpoints: Endpoints = Endpoints(), retry_scale: float = 1.0, watch_every: float = EVERY) -> FastAPI:
+               endpoints: Endpoints = Endpoints(), retry_scale: float = 1.0, watch_every: float = EVERY, cloud: Cloud | None = None) -> FastAPI:
     state: dict = {}
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        state["studio"] = Studio(Store(Path(home or data_home())), Path(export_dir or export_home()))
-        state["google"] = Sync(state["studio"], Auth(state["studio"].store, secret_store, endpoints), retry_scale)
+        store, out, box = Store(Path(home or data_home())), Path(export_dir or export_home()), secret_store
+        if cloud:
+            out.mkdir(parents=True, exist_ok=True)
+            box = box or FileSecrets(store.home / "secrets.bin", cloud.secret)
+            state["gate"], state["deliveries"] = Gate(store, cloud), Deliveries(store, out)
+        claude_vision.use_secrets(box if cloud else None)
+        # 서버는 메모리가 작아서 한 번에 한 장씩, 미리보기 보관도 적게 한다
+        state["studio"] = Studio(store, out, lean=bool(cloud))
+        state["google"] = Sync(state["studio"], Auth(store, box, endpoints, redirect=f"{cloud.url}/api/google/callback" if cloud else None), retry_scale)
         state["watch"] = Watcher(state["studio"], watch_every)
         app.state.studio = state["studio"]
         yield
@@ -108,14 +118,21 @@ def create_app(home: Path | None = None, export_dir: Path | None = None, *, secr
     @app.middleware("http")
     async def guard(request: Request, call_next):
         """다른 웹사이트가 내 사진을 읽거나 조작하지 못하게 막는다."""
+        if cloud:
+            return secure(refuse(request, cloud, state["gate"]) or await call_next(request))
         host = urlsplit("//" + request.headers.get("host", "")).hostname
         origin = request.headers.get("origin")
         if (host not in ("127.0.0.1", "localhost")
                 or request.headers.get("sec-fetch-site") in ("cross-site", "same-site") and request.url.path != "/"
                 or origin and urlsplit(origin).netloc != request.headers["host"]):
             return JSONResponse({"error": "이 컴퓨터의 프로그램 화면에서만 사용할 수 있어요"}, 403)
-        r = await call_next(request)
-        r.headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'"
+        return secure(await call_next(request))
+
+    def secure(r):
+        if cloud:
+            r.headers["Strict-Transport-Security"] = "max-age=31536000"
+        r.headers.setdefault("Referrer-Policy", "same-origin")
+        r.headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
         r.headers["X-Content-Type-Options"] = "nosniff"
         r.headers.setdefault("Cache-Control", "no-store")
         return r
@@ -129,6 +146,15 @@ def create_app(home: Path | None = None, export_dir: Path | None = None, *, secr
     for exc in (loader.UnsupportedImage, embed.EmbedError, claude_vision.ClaudeError, GoogleError, ValueError):
         app.add_exception_handler(exc, _error(400))
 
+    @app.exception_handler(OSError)
+    async def disk_full(_, exc):
+        full = exc.errno == errno.ENOSPC
+        return JSONResponse({"error": "저장 공간이 가득 찼어요. 다 쓴 프로젝트를 지워 주세요." if full else "파일을 처리하는 중에 문제가 생겼어요"}, 507 if full else 500)
+
+    def handed(r: dict, kind: str) -> dict:
+        """서버에서는 만든 폴더를 PC와 폰에서 받을 수 있게 올려 둔다."""
+        return {**r, **state["deliveries"].add(r["folder"], kind)} if cloud else r
+
     # --- 화면 ---
     @app.get("/")
     def index():
@@ -140,7 +166,7 @@ def create_app(home: Path | None = None, export_dir: Path | None = None, *, secr
     @app.get("/api/config")
     def config():
         return {
-            "version": __version__,
+            "version": __version__, "cloud": bool(cloud),
             "spec": params.spec_json(),
             "categories": [{"key": k, "label": v[0], "style": v[1]} for k, v in categories.CATEGORIES.items()],
             "styles": [{"key": s.key, "label": s.label, "note": s.note} for s in auto.STYLES.values()],
@@ -333,11 +359,11 @@ def create_app(home: Path | None = None, export_dir: Path | None = None, *, secr
 
     @app.post("/api/lightroom/send")
     def lr_send(b: IdsIn):
-        return S().send_to_lightroom(b.ids)
+        return handed(S().send_to_lightroom(b.ids), "lightroom")
 
     @app.post("/api/lightroom/testkit")
     def lr_testkit():
-        return S().make_testkit()
+        return handed(S().make_testkit(), "testkit")
 
     @app.put("/api/lightroom/test")
     def lr_test(b: TestResultIn):
@@ -348,7 +374,7 @@ def create_app(home: Path | None = None, export_dir: Path | None = None, *, secr
 
     @app.post("/api/presets")
     def make_presets(b: PresetIn):
-        return S().export_presets(b.ids, b.scope, b.name)
+        return handed(S().export_presets(b.ids, b.scope, b.name), "preset")
 
     @app.get("/api/presets")
     def list_presets():
@@ -361,6 +387,8 @@ def create_app(home: Path | None = None, export_dir: Path | None = None, *, secr
     @app.post("/api/open-folder")
     def open_folder(b: dict):
         """내보내기 폴더 안쪽만 파일 탐색기로 연다."""
+        if cloud:
+            raise ValueError("서버에서는 폴더를 열 수 없어요. 압축 파일로 받아 주세요.")
         root = S().export_dir.resolve()
         target = Path(str(b.get("path") or root)).resolve()
         if target != root and root not in target.parents or not target.is_dir():
@@ -374,5 +402,7 @@ def create_app(home: Path | None = None, export_dir: Path | None = None, *, secr
             raise ValueError(f"폴더를 열지 못했어요. 직접 열어 주세요: {target}") from e
         return {"ok": True}
 
-    add_routes(app, state, MAX_UPLOAD)
+    add_routes(app, state, MAX_UPLOAD, local=not cloud)
+    if cloud:
+        add_cloud_routes(app, state, cloud)
     return app

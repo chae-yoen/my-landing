@@ -2,6 +2,7 @@ import { $, $$, act, api, dialog, h, toast } from "./util.js";
 import * as viewer from "./viewer.js";
 import * as panel from "./panel.js";
 import { aiDialog, lightroomDialog, presetDialog, sendDialog, statusDialog } from "./dialogs.js";
+import { pcDialog } from "./cloud.js";
 import * as google from "./google.js";
 
 const A = { config: null, projects: [], pid: null, photos: [], sel: new Set(), cur: null, anchor: null, filter: { folder: null, type: null }, E: null, up: null, hist: new Map() };
@@ -296,7 +297,8 @@ async function upload(items) {
 }
 const fromInput = (e) => { const l = [...e.target.files].map((file) => ({ file, name: file.name, path: file.webkitRelativePath || file.name })); e.target.value = ""; if (l.length) act(() => upload(l))(); };
 $("#in-files").onchange = $("#in-folder").onchange = fromInput;
-const pickFiles = () => { $("#in-files").accept = A.config.extensions.join(","); $("#in-files").click(); };
+const phone = matchMedia("(pointer:coarse)").matches;
+const pickFiles = () => { $("#in-files").accept = [...(phone ? ["image/*"] : []), ...A.config.extensions].join(","); $("#in-files").click(); };
 const pickFolder = () => $("#in-folder").click();
 $("#empty-upload").onclick = pickFiles;
 $("#btn-upload").onclick = $("#empty-more").onclick = act(() => google.importDialog());
@@ -342,12 +344,14 @@ $("#btn-auto").onclick = act(() => batchAuto(targets()));
 $("#btn-auto-all").onclick = act(() => batchAuto(A.photos.map((p) => p.id)));
 $("#btn-lightroom").onclick = act(async () => { await flush(); await sendDialog(A, targets()); });
 $("#btn-preset").onclick = act(async () => { await flush(); await presetDialog(A, targets()); });
-$("#btn-lr-help").onclick = act(() => lightroomDialog());
+$("#btn-lr-help").onclick = act(() => lightroomDialog(A.config.cloud));
+$("#btn-pc").onclick = act(pcDialog);
+$("#btn-logout").onclick = act(async () => { await flush(); await api("/logout", { method: "POST" }); location.reload(); });
 $("#btn-ai").onclick = act(() => aiDialog(A, targets(), refreshPhotos));
 $("#btn-google").onclick = act(() => google.googleDialog());
 $("#btn-gsave").onclick = act(() => google.saveDialog());
 $("#btn-flow").onclick = act(async () => { await flush(); await google.flowDialog(); });
-$("#btn-status").onclick = act(() => statusDialog());
+$("#btn-status").onclick = act(() => statusDialog(A.config.cloud));
 $("#btn-select-all").onclick = () => { A.sel = new Set(visible().map((p) => p.id)); paintSelection(); };
 $("#btn-remove").onclick = act(async () => {
   const ids = targets();
@@ -373,6 +377,9 @@ addEventListener("beforeunload", (e) => { if (A.up || saveTimer) { flush(); e.pr
 act(async () => {
   viewer.open(null); setMode("edit");
   A.config = await api("/config");
+  $("#btn-pc").hidden = $("#btn-logout").hidden = !A.config.cloud;
+  $("#btn-folder").hidden = phone;
+  if (phone) { $("#empty-title").textContent = "사진을 골라 주세요"; $("#empty-upload").textContent = "사진 고르기"; }
   viewer.setOnImage(panel.drawHistogram);
   panel.init(A.config, {
     change: changed,

@@ -8,6 +8,8 @@ const list = (tag, items) => h(tag, {}, items.map((i) => h("li", {}, i)));
 const more = (title, ...body) => h("details", { className: "more-info" }, h("summary", {}, title), ...body);
 let hooks = null;       // main.js가 넘겨 주는 { A, refresh, ensureProject, openProject, pickFiles, pickFolder, flush, targets }
 
+const cloud = () => hooks.A.config.cloud;
+
 /** 창은 버튼을 누른 순간에 열어야 브라우저가 막지 않는다. 주소는 받은 뒤에 넣는다. */
 async function openWith(getUrl) {
   const w = window.open("about:blank", "_blank");
@@ -50,7 +52,7 @@ export async function importDialog() {
     choice("폴더 단위 가져오기", "폴더 안의 사진을 한꺼번에 올려요", hooks.pickFolder),
     choice("Google 포토에서 가져오기", "Google 화면에서 내가 고른 사진만 받아요", importFromGoogle),
     choice("Lightroom에서 내보낸 사진 가져오기", "보정이 끝난 완성본을 등록해서 Google 포토에 저장할 수 있게 해요", finalsDialog),
-    choice("새 사진 자동으로 받기", "내 컴퓨터의 폴더를 지켜보다가 새 사진이 생기면 보정 대기에 넣어요", watchDialog)));
+    cloud() ? null : choice("새 사진 자동으로 받기", "내 컴퓨터의 폴더를 지켜보다가 새 사진이 생기면 보정 대기에 넣어요", watchDialog)));
   if (next) await next();
 }
 
@@ -62,11 +64,11 @@ const disclosure = () => [
     "가져오기: Google 화면에서 직접 고른 사진과 그 파일 이름, 크기, 만든 날짜만 받아요. 나머지 사진은 볼 수 없어요.",
     "저장하기: 이 프로그램이 만든 앨범과 새 사진을 추가할 수만 있어요. 원래 있던 사진을 보거나 바꾸거나 지울 수 없어요.",
     "계정 이메일: 어느 계정이 연결됐는지 보여 주는 데만 써요.",
-    "받은 사진은 이 컴퓨터에만 저장하고 여기에서 보정해요. AI 학습에는 쓰지 않아요. 외부 AI로 보낼 때는 그때마다 따로 물어봐요.",
+    `받은 사진은 ${cloud() ? "내 서버" : "이 컴퓨터"}에만 저장하고 여기에서 보정해요. AI 학습에는 쓰지 않아요. 외부 AI로 보낼 때는 그때마다 따로 물어봐요.`,
     "비밀번호는 Google 화면에서만 입력해요. 이 프로그램은 볼 수 없어요."]),
   h("p", { className: "hint" }, POLICY, " ", link("https://developers.google.com/terms/api-services-user-data-policy", "정책 보기"))];
 
-const guide = (open) => {
+const guide = (open, redirect) => {
   const d = more("Google Cloud 설정 방법 (처음 한 번, 무료)",
     h("p", {}, "Google 포토는 개인이 만든 프로그램에도 각자의 '클라이언트'를 요구해요. Google 포토를 쓰는 계정으로 아래 순서대로 만들어 주세요."),
     list("ol", [
@@ -74,7 +76,7 @@ const guide = (open) => {
       h("span", {}, "위쪽에서 그 프로젝트가 골라졌는지 보고, ", link("https://console.cloud.google.com/apis/library/photospicker.googleapis.com", "Google Photos Picker API"), "와 ", link("https://console.cloud.google.com/apis/library/photoslibrary.googleapis.com", "Photos Library API"), "에서 각각 [사용]을 눌러요. 'Google Picker API'는 이름만 비슷한 다른 기능이에요."),
       h("span", {}, link("https://console.cloud.google.com/auth/overview", "Google 인증 플랫폼"), "에서 [시작하기]를 누르고 앱 이름과 이메일을 넣어요. 대상은 [외부]를 골라요."),
       h("span", {}, link("https://console.cloud.google.com/auth/audience", "잠재고객"), " 메뉴의 테스트 사용자에서 [사용자 추가]를 누르고, Google 포토를 쓰는 내 Gmail 주소를 넣어요."),
-      h("span", {}, link("https://console.cloud.google.com/auth/clients", "클라이언트"), " 메뉴에서 [클라이언트 만들기]를 누르고 애플리케이션 유형은 [데스크톱 앱]을 골라요."),
+      h("span", {}, link("https://console.cloud.google.com/auth/clients", "클라이언트"), " 메뉴에서 [클라이언트 만들기]를 누르고 애플리케이션 유형은 ", redirect ? "[웹 애플리케이션]을 골라요. '승인된 리디렉션 URI'에는 아래 주소를 그대로 붙여 넣어요." : "[데스크톱 앱]을 골라요.", redirect ? h("div", { className: "path" }, redirect) : null),
       "만든 뒤 나오는 창에서 JSON 파일을 내려받아요. 비밀번호는 이 창을 닫으면 다시 볼 수 없으니 바로 받아 주세요.",
       "그 JSON 파일을 아래에 넣으면 끝이에요. 파일은 다른 사람에게 보내지 마세요."]),
     h("p", { className: "hint" }, "로그인할 때 'Google에서 확인하지 않은 앱'이라고 나와요. 내가 만든 클라이언트라서 나오는 안내이고, 앱 이름이 내가 정한 이름인지 확인한 뒤 [계속]을 누르면 돼요. 테스트 상태에서는 7일마다 다시 로그인해야 해요."));
@@ -121,7 +123,7 @@ export async function googleDialog(want = null) {
     const nodes = [];
     if (waiting) nodes.push(h("p", {}, "새로 열린 Google 창에서 로그인해 주세요. 끝나면 여기가 저절로 바뀌어요."),
       h("div", { className: "row" }, loginUrl ? link(loginUrl, "로그인 화면 열기") : null, btn("로그인 취소", async () => { await api("/google/login", { method: "DELETE" }); await redraw(); })));
-    else if (s.state === "no_client") nodes.push(guide(true),
+    else if (s.state === "no_client") nodes.push(guide(true, s.redirect),
       h("div", { className: "fields wide" }, h("label", {}, "JSON 파일", file)), more("파일 대신 직접 입력하기", h("div", { className: "fields wide" }, h("label", {}, "클라이언트 ID", id), h("label", {}, "보안 비밀번호", secret))),
       h("div", { className: "row" }, btn("클라이언트 저장", async () => {
         const f = file.files[0];
@@ -130,20 +132,20 @@ export async function googleDialog(want = null) {
       }, "primary")));
     else if (s.state === "disconnected") nodes.push(err, ...disclosure(), h("h3", {}, "쓸 기능"),
       h("div", {}, h("label", { className: "check" }, pick, "사진 가져오기"), h("label", { className: "check" }, save, "완성 사진 저장하기")),
-      h("div", { className: "row" }, go("동의하고 Google로 로그인", chosen)), guide(false), h("div", { className: "row" }, forget));
+      h("div", { className: "row" }, go("동의하고 Google로 로그인", chosen)), guide(false, s.redirect), h("div", { className: "row" }, forget));
     else {
       const have = Object.keys(s.features).filter((k) => s.features[k]), lack = Object.keys(s.features).filter((k) => !s.features[k]);
       const names = { import: "사진 가져오기", upload: "완성 사진 저장" };
       nodes.push(h("p", { className: s.state === "expired" ? "warn" : "ok-t" }, s.state === "expired" ? "로그인이 만료됐어요. 다시 연결해 주세요." : "연결돼 있어요."), err,
         h("dl", { className: "facts left-facts" }, h("dt", {}, "계정"), h("dd", {}, s.email || "이메일을 확인하지 못했어요"), h("dt", {}, "허용한 기능"), h("dd", {}, have.map((k) => names[k]).join(", ") || "없음")),
-        s.secure_storage ? null : h("p", { className: "warn" }, "이 컴퓨터의 보안 저장소를 쓸 수 없어서, 프로그램을 끄면 다시 로그인해야 해요."),
+        s.secure_storage ? null : h("p", { className: "warn" }, cloud() ? "서버에 GGAEBEE_SECRET 환경변수가 없어서, 서버가 다시 켜지면 Google에 다시 로그인해야 해요." : "이 컴퓨터의 보안 저장소를 쓸 수 없어서, 프로그램을 끄면 다시 로그인해야 해요."),
         lack.length ? h("div", {}, h("p", {}, lack.map((k) => (k === "import" ? "사진 가져오기 권한을 더하면 Google 화면에서 고른 사진을 받을 수 있어요." : "저장 권한을 더하면 이 프로그램이 만든 앨범에 새 사진을 추가할 수 있어요. 원래 있던 사진은 보거나 바꾸지 못해요.")).join(" "))) : null,
         h("div", { className: "row" },
           s.state === "expired" ? go("다시 연결", () => [...new Set([...have, ...(want ? [want] : [])])].concat(have.length || want ? [] : ["import"])) : lack.length ? go(`${names[lack[0]]} 권한 추가`, () => lack) : null,
           btn("다른 계정으로 바꾸기", async () => { await login(have.length ? have : ["import"], true); await redraw(); }),
           btn("연결 끊기", async () => {
             const r = await api("/google/disconnect", { method: "POST" });
-            toast(r.revoked ? "Google 권한을 취소하고 로그인 정보를 지웠어요." : "이 컴퓨터의 로그인 정보는 지웠지만 Google에 취소를 알리지 못했어요. Google 계정의 '연결된 앱'에서 끊어 주세요.", !r.revoked); await redraw();
+            toast(r.revoked ? "Google 권한을 취소하고 로그인 정보를 지웠어요." : "로그인 정보는 지웠지만 Google에 취소를 알리지 못했어요. Google 계정의 '연결된 앱'에서 끊어 주세요.", !r.revoked); await redraw();
           }, "danger")),
         s.albums.length ? h("div", {}, h("h3", {}, "이 프로그램이 만든 앨범"), h("ul", { className: "scroll" }, s.albums.map((a) => h("li", {}, a.url ? link(a.url, a.title) : a.title)))) : null,
         privacy(), h("p", { className: "hint" }, POLICY));
@@ -187,7 +189,7 @@ export async function importFromGoogle() {
   const s = await api("/google");
   if (["picking", "running"].includes(s.import?.state)) return importProgress();
   if (!(await connected("import"))) return;
-  if (!(await dialog("Google 포토에서 가져오기", [h("p", {}, "Google 포토 창이 새로 열려요. 거기서 고른 사진만 이 컴퓨터로 받아서 보정해요."),
+  if (!(await dialog("Google 포토에서 가져오기", [h("p", {}, "Google 포토 창이 새로 열려요. 거기서 고른 사진만 받아서 보정해요."),
     h("p", { className: "hint" }, "Google 포토에 있는 원래 사진은 바뀌지 않아요.")], [["취소", null], ["Google 포토 열기", "ok", "primary"]]))) return;
   const r = await openWith(async () => api("/google/import", { method: "POST", json: { project_id: await hooks.ensureProject() } }));
   pickUrl = r.url;
@@ -352,7 +354,7 @@ export function init(h_) {
       if (was.i && was.i !== i?.state && ["done", "error"].includes(i?.state) && !$("#dialog").open) toast(i.error || `Google 포토에서 ${i.added}장을 가져왔어요.${i.failed.length ? ` ${i.failed.length}장은 받지 못했어요.` : ""}`, !!(i.error || i.failed.length));
       if (was.u === "running" && u?.state !== "running" && !$("#dialog").open) toast(u.error || `Google 포토에 ${u.added}장을 저장했어요.${u.failed.length ? ` ${u.failed.length}장은 실패했어요.` : ""}`, !!(u.error || u.failed.length));
       was = { i: i?.state, u: u?.state, added: i?.added };
-      const w = added ? null : await api("/watch"), sum = w?.folders.reduce((a, f) => a + f.added, 0);
+      const w = added || cloud() ? null : await api("/watch"), sum = w?.folders.reduce((a, f) => a + f.added, 0);
       if (added || (w && watched !== null && sum !== watched)) await hooks.refresh();
       if (w) watched = sum;
     } catch { /* 다음 차례에 다시 */ } finally { on = false; }

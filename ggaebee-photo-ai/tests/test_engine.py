@@ -139,3 +139,22 @@ def test_white_background_stays_white():
 def test_bright_photos_do_not_get_fighting_sliders():
     v = suggest(scene(gain=1.15))
     assert not (v["Exposure2012"] > .5 and v["Highlights2012"] < -40)
+
+
+def test_large_photos_are_developed_in_strips_without_seams():
+    from ggaebee.imaging.develop import develop, develop_large
+    import cv2
+
+    # 띠 하나로 끝나지 않는 세로 사진. 부드러운 면과 무늬, 강한 경계를 함께 둔다
+    h, w = 1500, 1000
+    rng = np.random.default_rng(1)
+    base = cv2.GaussianBlur(rng.random((h, w, 3), np.float32), (0, 0), 25)
+    base = (base - base.min()) / (base.max() - base.min())
+    base[200:700, 300:600] *= .3
+    u8 = (np.clip(base + rng.normal(0, .02, base.shape), 0, 1) * 255).astype(np.uint8)
+    v = {"Exposure2012": .4, "Highlights2012": -60, "Shadows2012": 50, "Clarity2012": 40, "Texture": 20, "Dehaze": 15, "Sharpness": 40,
+         "LuminanceSmoothing": 20, "PostCropVignetteAmount": -30, "Vibrance": 20}
+    f = lambda a: a.astype(np.float32) / 255  # noqa: E731
+    whole, strips = develop(f(u8), v), develop_large(u8, f, v)
+    diff = np.abs(whole * 255 - strips.astype(np.float32))
+    assert diff.max() < 4 and diff.mean() < .6

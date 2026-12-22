@@ -19,6 +19,7 @@ function layout() {
     V.x = Math.min(lx, Math.max(-lx, V.x)); V.y = Math.min(ly, Math.max(-ly, V.y));
     Object.assign(img.style, { width: w + "px", height: hh + "px", left: (pw - w) / 2 + V.x + "px", top: (ph - hh) / 2 + V.y + "px" });
   }
+  stage.style.touchAction = V.zoom === 1 ? "pan-y" : "none";     // 확대하지 않았을 때는 손가락으로 화면을 내릴 수 있게
   $("#zoom-val").textContent = V.zoom === 1 ? "맞춤" : `${Math.round(real * 100)}%`;
 }
 
@@ -103,13 +104,26 @@ stage.addEventListener("wheel", (e) => {
   e.preventDefault();
   setZoom(V.zoom * Math.exp(-e.deltaY * 0.0015), e.clientX, e.clientY);
 }, { passive: false });
+const fingers = new Map();
+let far = 0;
 for (const p of $$(".pane")) {
   p.addEventListener("pointerdown", (e) => {
     if (e.button) return;
     p.setPointerCapture(e.pointerId);
-    let [a, b] = [e.clientX, e.clientY];
-    p.onpointermove = (m) => { V.x += m.clientX - a; V.y += m.clientY - b; a = m.clientX; b = m.clientY; layout(); };
-    p.onpointerup = p.onpointercancel = () => { p.onpointermove = null; };
+    fingers.set(e.pointerId, e);
+    if (fingers.size === 1) far = 0;
+    p.onpointermove = (m) => {
+      const was = fingers.get(m.pointerId);
+      if (!was) return;
+      if (fingers.size === 1) { V.x += m.clientX - was.clientX; V.y += m.clientY - was.clientY; layout(); }
+      fingers.set(m.pointerId, m);
+      if (fingers.size === 2) {       // 두 손가락 확대
+        const [a, b] = [...fingers.values()], d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+        if (far && d) setZoom(Math.abs(V.zoom * d / far - 1) < 0.02 ? 1 : V.zoom * d / far, (a.clientX + b.clientX) / 2, (a.clientY + b.clientY) / 2);
+        far = d;
+      }
+    };
+    p.onpointerup = p.onpointercancel = (u) => { fingers.delete(u.pointerId); far = 0; };
   });
   p.addEventListener("dblclick", (e) => setZoom(V.zoom > 1 ? 1 : 3, e.clientX, e.clientY));
 }

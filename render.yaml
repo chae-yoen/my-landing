@@ -1,0 +1,19 @@
+# 깨비 AI 포토 스튜디오를 Render에 올리는 설정. 배포 방법: ggaebee-photo-ai/docs/SERVER.md
+services:
+  - type: web
+    name: ggaebee-photo
+    runtime: docker
+    rootDir: ggaebee-photo-ai
+    region: singapore
+    plan: 1c-2g
+    autoDeployTrigger: commit
+    healthCheckPath: /healthz
+    disk:
+      name: ggaebee-data
+      mountPath: /data
+      sizeGB: 10
+    envVars:
+      - key: GGAEBEE_PASSWORD
+        sync: false
+      - key: GGAEBEE_SECRET
+        generateValue: true

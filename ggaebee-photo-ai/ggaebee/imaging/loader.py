@@ -48,11 +48,14 @@ class UnsupportedImage(ValueError):
 
 @dataclass
 class Photo:
-    rgb: np.ndarray                      # float32, 0~1, sRGB 감마
+    rgb: np.ndarray                      # load는 float32 0~1 (sRGB 감마), open_pixels는 정수
     is_raw: bool
     full_size: tuple[int, int]           # 회전을 반영한 원본 가로, 세로
     as_shot: tuple[float, float] | None = None
     meta: dict = field(default_factory=dict)
+
+    def to_float(self, part: np.ndarray) -> np.ndarray:
+        return (_raw_float if self.is_raw else _u8_float)(part)
 
 
 def is_raw_name(name: str) -> bool:
@@ -64,6 +67,8 @@ def shrink(rgb: np.ndarray, long_edge: int | None) -> np.ndarray:
     if not long_edge or max(h, w) <= long_edge:
         return rgb
     s = long_edge / max(h, w)
+    if rgb.dtype == np.uint8 and s > 0.5:     # 조금만 줄일 때는 반올림 오차가 보이지 않게 실수로 계산한다
+        rgb = rgb.astype(np.float32)
     return cv2.resize(rgb, (max(1, round(w * s)), max(1, round(h * s))), interpolation=cv2.INTER_AREA)
 
 
@@ -123,6 +128,14 @@ def _to_srgb(im: Image.Image) -> Image.Image:
         return im
 
 
+def _u8_float(a: np.ndarray) -> np.ndarray:
+    return a.astype(np.float32) / 255
+
+
+def _raw_float(a: np.ndarray) -> np.ndarray:
+    return np.interp(a.astype(np.float32) / 65535, _RAW_BASE_X, _RAW_BASE_Y).astype(np.float32)
+
+
 def _load_rendered(path: Path, long_edge: int | None) -> Photo:
     with Image.open(path) as im:
         meta = _read_exif(im)
@@ -144,7 +157,7 @@ def _load_rendered(path: Path, long_edge: int | None) -> Photo:
         elif im.mode != "RGB" and not (im.mode == "CMYK" and im.info.get("icc_profile")):
             im = im.convert("RGB")
         im = _to_srgb(im)
-        rgb = np.asarray(im.convert("RGB"), np.float32) / 255
+        rgb = np.asarray(im if im.mode == "RGB" else im.convert("RGB"))
     return Photo(shrink(rgb, long_edge), False, (w, h), None, meta)
 
 
@@ -191,14 +204,20 @@ def _load_raw(path: Path, long_edge: int | None) -> Photo:
         as_shot = wb.as_shot_from_camera(raw.camera_whitebalance, raw.rgb_xyz_matrix)
     if path.suffix.lower() == ".dng":
         as_shot = _dng_as_shot(path) or as_shot
-    rgb = shrink(arr.astype(np.float32) / 65535, long_edge)
-    rgb = np.interp(rgb, _RAW_BASE_X, _RAW_BASE_Y).astype(np.float32)
     meta = _read_exif(path)
     meta["as_shot_estimated"] = as_shot is None
-    return Photo(rgb, True, (w, h), as_shot or (5500.0, 0.0), meta)
+    return Photo(shrink(arr, long_edge), True, (w, h), as_shot or (5500.0, 0.0), meta)
 
 
 def load(path: str | Path, long_edge: int | None = None) -> Photo:
+    """rgb가 0~1 실수인 사진. 원본 크기로 열 때는 메모리를 적게 쓰는 open_pixels가 낫다."""
+    p = open_pixels(path, long_edge)
+    p.rgb = p.to_float(p.rgb)
+    return p
+
+
+def open_pixels(path: str | Path, long_edge: int | None = None) -> Photo:
+    """rgb가 정수 그대로인 사진. to_float로 필요한 부분만 0~1 실수로 바꿔 쓴다."""
     path = Path(path)
     ext = path.suffix.lower()
     if ext not in SUPPORTED_EXTS:

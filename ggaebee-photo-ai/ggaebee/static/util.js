@@ -23,6 +23,7 @@ export async function api(path, { method = "GET", json, body, headers = {}, sign
     if (e.name === "AbortError") throw e;
     throw new Error("프로그램에 연결할 수 없어요. 실행 창이 켜져 있는지 확인해 주세요.");
   }
+  if (r.status === 401) { location.reload(); throw new Error("다시 로그인해 주세요."); }
   if (!r.ok) {
     const e = await r.json().catch(() => ({}));
     throw new Error(e.error || (r.status === 422 ? "입력한 내용을 다시 확인해 주세요." : `문제가 생겼어요 (${r.status})`));
@@ -64,3 +65,10 @@ export function dialog(title, body, buttons = [["닫기", null]]) {
 }
 
 export const usd = (v) => (v === 0 ? "$0" : v < 0.01 ? `$${v.toFixed(4)}` : `$${v.toFixed(2)}`);
+
+/** 받은 파일을 브라우저의 내려받기 폴더에 저장한다. */
+export function saveBlob(blob, name) {
+  const a = h("a", { href: URL.createObjectURL(blob), download: name });
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+}

@@ -135,6 +135,23 @@ progress{width:100%;height:8px;accent-color:var(--accent)}
 .flow li::before{content:counter(f);flex:none;width:24px;height:24px;border-radius:50%;display:grid;place-content:center;font-size:13px;background:var(--panel2);font-variant-numeric:tabular-nums}
 .flow li div{flex:1;display:grid}.flow small{color:var(--dim)}.flow .done::before{background:var(--accent);color:var(--on-accent)}.flow .done .badge{color:var(--ok);border-color:currentColor}.flow .doing .badge{color:var(--warn);border-color:currentColor}
 
+a.btn{display:inline-block;background:var(--accent);color:var(--on-accent);font-weight:700;border-radius:7px;padding:7px 14px;text-decoration:none}
+body.login{display:grid;place-content:center;grid-template:none;height:100vh;height:100dvh}
+.login form{display:grid;gap:10px;justify-items:center;width:min(320px,calc(100vw - 48px))}.login h1{font-size:20px;margin-bottom:12px}.login label{justify-self:start}
+.login input,.login button{width:100%;padding:11px 12px;font-size:16px}.login p{min-height:3em;text-align:center}
+
 @media(max-width:1100px){body{grid-template-columns:180px minmax(0,1fr) 290px}}
-@media(max-width:860px){body{height:auto;overflow:auto;grid-template:auto auto auto auto auto/minmax(0,1fr);grid-template-areas:"top" "center" "strip" "right" "left"}.center{height:70vh}.left{border:0}.right{border:0;overflow:visible}.right-actions{margin:0}}
+@media(max-width:860px){
+body:not(.login){height:auto;overflow:visible;display:flex;flex-direction:column}html{overflow-x:clip}
+.top{gap:6px;padding:8px 0 6px}.brand{padding-inline:12px}.right-actions{margin:0}.sep{display:none}
+.actions,.right-actions,.viewbar,.seg{flex-wrap:nowrap}.actions,.right-actions,.viewbar{width:100%;overflow-x:auto;scrollbar-width:none;padding-inline:12px}
+.actions>*,.right-actions>*,.seg>*,.viewbar>*{flex:none}.viewbar{order:1;padding-block:8px;justify-content:start}
+.center{display:contents}.stage{order:2;flex:none;height:46vh;height:46dvh;position:sticky;top:0;z-index:2}.strip{order:3}.note{order:6}.right{order:4;border:0;overflow:visible}.left{order:5;border:0;border-top:1px solid var(--line)}
+.empty{padding:16px}.empty h1{font-size:20px}.toasts{left:16px;bottom:24px;max-width:none}
+dialog form>*{padding-inline:16px}.fields.wide label{grid-template-columns:1fr}
+}
+@media(pointer:coarse){
+input:not([type=range],[type=checkbox],[type=radio]),select,textarea{font-size:16px}button{min-height:40px}.small{min-height:34px}
+input[type=range]{height:30px;touch-action:pan-y}input[type=range]::-webkit-slider-thumb{width:22px;height:22px;margin-top:-9px}input[type=range]::-moz-range-thumb{width:20px;height:20px}
+}
 @media(prefers-reduced-motion:no-preference){.divider i{transition:transform .15s}.divider:hover i{transform:scale(1.1)}}

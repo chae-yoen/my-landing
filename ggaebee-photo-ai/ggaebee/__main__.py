@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import socket
 import threading
 import time
@@ -11,6 +12,7 @@ import webbrowser
 
 import uvicorn
 
+from .cloud import Cloud
 from .server import create_app
 from .store import data_home, export_home
 
@@ -34,6 +36,13 @@ def _open_when_ready(url: str) -> None:
 
 
 def main() -> None:
+    cloud = Cloud.from_env()
+    if cloud:
+        if not cloud.password_ok:
+            print("GGAEBEE_PASSWORD가 10자보다 짧아서 아무도 로그인할 수 없어요. 환경변수에서 바꿔 주세요.", flush=True)
+        # 주소에 로그인 코드가 섞일 수 있어 접속 기록은 남기지 않는다
+        uvicorn.run(create_app(cloud=cloud), host="0.0.0.0", port=int(os.environ.get("PORT", "10000")), log_level="warning", access_log=False, timeout_graceful_shutdown=10)
+        return
     ap = argparse.ArgumentParser(prog="ggaebee", description="깨비 AI 포토 스튜디오")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--no-browser", action="store_true", help="브라우저를 자동으로 열지 않음")
