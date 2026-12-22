@@ -16,7 +16,7 @@
 |---|---|
 | 실제 Lightroom에서 보정값과 프리셋이 열리는지 | 개발 환경에 Lightroom이 없음. [테스트 파일](LIGHTROOM.md#직접-확인해야-하는-것)로 확인 |
 | PC에서 안드로이드로 동기화 | 위와 같음 |
-| Windows에서 `run.bat` 실행과 Lightroom 자동 찾기 | Linux에서 개발함 |
+| Windows에서 끝까지 실행되는지, Lightroom 자동 찾기 | Linux에서 개발함. Python 3.11~3.15용 Windows 부품이 모두 있는 것까지만 확인 |
 | Claude 실제 호출 | API 키가 없어 가짜 서버로 요청 형식, 오류, 비용 기록만 확인 |
 
 ## 실제 카메라 RAW로 확인한 것

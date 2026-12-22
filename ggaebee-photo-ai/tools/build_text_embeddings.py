@@ -12,7 +12,7 @@ from pathlib import Path
 
 import ftfy
 import numpy as np
-import onnxruntime as ort
+import onnxruntime as ort  # 개발할 때만 필요: pip install onnxruntime
 import regex
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))

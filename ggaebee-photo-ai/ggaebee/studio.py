@@ -185,8 +185,9 @@ class Studio:
     # --- 픽셀 캐시 ---------------------------------------------------------------
     def _remember(self, p: dict, rgb: np.ndarray) -> None:
         if p["is_raw"]:   # RAW 디코딩은 느려서 16비트로 저장해 둔다
-            cv2.imwrite(str(self.store.cache / f"{p['sha']}.png"), (rgb[..., ::-1] * 65535 + 0.5).astype(np.uint16),
-                        [cv2.IMWRITE_PNG_COMPRESSION, 1])
+            ok, buf = cv2.imencode(".png", (rgb[..., ::-1] * 65535 + 0.5).astype(np.uint16), [cv2.IMWRITE_PNG_COMPRESSION, 1])
+            if ok:      # cv2.imwrite는 윈도우의 한글 경로에 쓰지 못한다
+                (self.store.cache / f"{p['sha']}.png").write_bytes(buf.tobytes())
         self._put_mem((p["sha"], PREVIEW_EDGE), rgb)
 
     def _put_mem(self, key, rgb) -> None:
@@ -207,7 +208,7 @@ class Studio:
                 break
         else:
             cached = self.store.cache / f"{p['sha']}.png"
-            im = cv2.imread(str(cached), cv2.IMREAD_UNCHANGED) if cached.exists() else None
+            im = cv2.imdecode(np.fromfile(cached, np.uint8), cv2.IMREAD_UNCHANGED) if cached.exists() else None
             if im is not None:
                 hit = im[..., ::-1].astype(np.float32) / 65535
                 self._put_mem((p["sha"], PREVIEW_EDGE), hit)

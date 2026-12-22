@@ -29,7 +29,7 @@ _STD = np.array([0.26862954, 0.26130258, 0.27577711], np.float32)
 class LocalClip:
     def __init__(self, model_dir: Path):
         self.path = Path(model_dir) / "clip-vit-b32-visual.onnx"
-        self._session = None
+        self._net = None
         self._lock = threading.Lock()
         self.download = {"state": "idle", "done": 0, "total": SIZE, "error": None}
         data = np.load(Path(__file__).with_name("clip_text.npz"))
@@ -67,14 +67,11 @@ class LocalClip:
 
     def _run(self, x: np.ndarray) -> np.ndarray:
         with self._lock:
-            if self._session is None:
-                import onnxruntime as ort
-
-                opt = ort.SessionOptions()
-                opt.log_severity_level = 3
-                self._session = ort.InferenceSession(str(self.path), opt, providers=["CPUExecutionProvider"])
-        s = self._session
-        return s.run(None, {s.get_inputs()[0].name: x})[0]
+            if self._net is None:
+                # 경로 대신 내용을 넘긴다. 윈도우 사용자 폴더 이름이 한글이면 OpenCV가 경로를 못 읽는다.
+                self._net = cv2.dnn.readNetFromONNX(np.fromfile(self.path, np.uint8))
+            self._net.setInput(x)
+            return self._net.forward().copy()
 
     def embed(self, rgb: np.ndarray) -> np.ndarray:
         h, w = rgb.shape[:2]

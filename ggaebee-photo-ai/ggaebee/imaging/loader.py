@@ -178,7 +178,8 @@ def _dng_as_shot(path: Path) -> tuple[float, float] | None:
 def _load_raw(path: Path, long_edge: int | None) -> Photo:
     if not RAW_OK:
         raise UnsupportedImage("RAW 처리 모듈(rawpy)이 설치되어 있지 않아요.")
-    with rawpy.imread(str(path)) as raw:
+    # 한글 경로 문제를 피하려고 파일 이름 대신 열린 파일을 넘긴다
+    with open(path, "rb") as f, rawpy.imread(f) as raw:
         w, h = raw.sizes.width, raw.sizes.height
         if raw.sizes.flip in (5, 6):
             w, h = h, w

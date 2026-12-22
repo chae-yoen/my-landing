@@ -162,3 +162,12 @@ def test_claude_bad_key_is_explained(app, tmp_path, fake_claude, monkeypatch):
 def test_cost_estimate():
     assert claude_vision.image_tokens(4000, 3000) == 28 * 21
     assert claude_vision.estimate("claude-haiku-5-5", [(4000, 3000)])["usd"] < claude_vision.estimate("claude-opus-5-6", [(4000, 3000)])["usd"]
+
+
+def test_no_opencv_or_libraw_file_paths():
+    """윈도우 사용자 이름이 한글이면 이 함수들은 파일을 못 연다. 항상 내용을 넘겨야 한다."""
+    import re
+    from pathlib import Path
+    code = Path(__file__).parents[1] / "ggaebee"
+    bad = [f.name for f in code.rglob("*.py") if re.search(r"cv2\.(imread|imwrite)\(|rawpy\.imread\(str|readNetFromONNX\(str", f.read_text(encoding="utf-8"))]
+    assert not bad

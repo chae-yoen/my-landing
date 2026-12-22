@@ -58,6 +58,7 @@
 | 증상 | 해결 |
 |---|---|
 | `Python 3.11 or newer is required` | Python을 설치하고 PATH 옵션을 켠 뒤 다시 실행 |
+| `No matching distribution found` | 아주 새로 나온 Python이라 부품이 아직 없는 경우. 바로 전 버전의 Python을 설치하고 `.venv` 폴더를 지운 뒤 다시 실행 |
 | 브라우저가 안 열림 | 검은 창에 나온 `http://127.0.0.1:...` 주소를 직접 열기 |
 | 사진 유형이 모두 미분류 | AI 설정에서 분류 모델 받기 |
 | 특정 RAW가 안 열림 | 아주 최신 카메라일 수 있음. Lightroom에서 DNG로 바꿔 올리기 |
