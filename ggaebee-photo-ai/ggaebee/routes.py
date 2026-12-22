@@ -65,7 +65,7 @@ async def receive(request: Request, cache: Path, limit: int) -> tuple[Path, str]
             async for chunk in request.stream():
                 size += len(chunk)
                 if size > limit:
-                    raise loader.UnsupportedImage("파일이 너무 커요 (최대 1GB)")
+                    raise loader.UnsupportedImage(f"파일이 너무 커요 (최대 {limit // 1024 ** 2:,}MB)")
                 f.write(chunk)
                 h.update(chunk)
         if not size:

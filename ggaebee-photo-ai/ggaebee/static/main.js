@@ -3,6 +3,7 @@ import * as viewer from "./viewer.js";
 import * as panel from "./panel.js";
 import { aiDialog, lightroomDialog, presetDialog, sendDialog, statusDialog } from "./dialogs.js";
 import { pcDialog } from "./cloud.js";
+import { myPresetDialog } from "./my_preset.js";
 import * as google from "./google.js";
 
 const A = { config: null, projects: [], pid: null, photos: [], sel: new Set(), cur: null, anchor: null, filter: { folder: null, type: null }, E: null, up: null, hist: new Map() };
@@ -337,12 +338,19 @@ async function batchAuto(ids) {
     overwrite = r === "all";
   }
   const r = await api("/auto", { method: "POST", json: { ids, overwrite_edits: overwrite } });
-  toast(r.queued ? `${r.queued}장을 사진마다 따로 계산해서 보정할게요.` : "새로 보정할 사진이 없어요.");
+  toast(r.queued ? `${r.queued}장을 보정할게요.` : "새로 보정할 사진이 없어요.");
   await refreshPhotos();
 }
 $("#btn-auto").onclick = act(() => batchAuto(targets()));
 $("#btn-auto-all").onclick = act(() => batchAuto(A.photos.map((p) => p.id)));
 $("#btn-lightroom").onclick = act(async () => { await flush(); await sendDialog(A, targets()); });
+$("#btn-mine").onclick = act(async () => {
+  await flush();
+  const apply = await myPresetDialog(A);
+  Object.assign(A.config, await api("/config"));      // 유형별 기본 스타일과 이름이 바뀌었을 수 있다
+  if (A.E) panel.show(A.E);
+  if (apply) await batchAuto(A.photos.filter((p) => apply.includes(p.category)).map((p) => p.id));
+});
 $("#btn-preset").onclick = act(async () => { await flush(); await presetDialog(A, targets()); });
 $("#btn-lr-help").onclick = act(() => lightroomDialog(A.config.cloud));
 $("#btn-pc").onclick = act(pcDialog);

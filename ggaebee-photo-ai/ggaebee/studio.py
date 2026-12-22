@@ -21,7 +21,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from . import auto, categories, finals
+from . import auto, categories, finals, my_preset
 from .ai import claude_vision, local_clip
 from .imaging import analyze as pixel
 from .imaging import loader
@@ -258,6 +258,8 @@ class Studio:
                               bool(p["is_raw"]), tuple(p["as_shot"]) if p["as_shot"] else None)
 
     def suggest(self, p: dict, style: str) -> dict:
+        if style == my_preset.STYLE:
+            return my_preset.result(my_preset.load(self.store), bool(p["is_raw"]))
         ai = self.ai_result(p["sha"]) or {}
         a = self.store.get_analysis(p["sha"], "pixel", pixel.VERSION)
         if not a:
@@ -266,11 +268,15 @@ class Studio:
                             as_shot=tuple(p["as_shot"]) if p["as_shot"] else None, moody=ai.get("moody", 0.0),
                             wb_known=not (p["meta"] or {}).get("as_shot_estimated"))
 
+    def style_for(self, category: str | None) -> str:
+        """이 유형에 쓸 스타일. 내 프리셋을 쓰기로 한 유형이면 그걸 먼저 쓴다."""
+        return my_preset.STYLE if my_preset.covers(my_preset.load(self.store), category) else categories.style_of(category)
+
     def auto(self, pid: int, style: str | None = None) -> dict:
         p = self.get(pid)
         if style is not None:
             p["style_user"] = style or None      # 빈 문자열 = 유형에 맞는 기본 스타일로 복귀
-        key = p["style_user"] or categories.style_of(p["category"])
+        key = p["style_user"] or self.style_for(p["category"])
         s = self.suggest(p, key)
         self.store.update_photo(pid, style=key, style_user=p["style_user"], auto=s, vals=s["values"], strength=100, edited=0)
         self._write_thumb(pid)

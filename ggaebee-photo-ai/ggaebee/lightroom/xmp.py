@@ -203,7 +203,9 @@ def read_settings(packet: str | bytes) -> dict:
     if root is None:
         raise ValueError("XMP 형식이 아니에요")
     raw: dict = {}
-    for d in root.iter(_q(RDF, "Description")):
+    look = ""
+    # 맨 위 설명만 읽는다. 프로필(Look)이나 마스크 안에도 같은 이름의 값이 들어 있어서 섞이면 안 된다
+    for d in root.findall(f"{_q(RDF, 'RDF')}/{_q(RDF, 'Description')}"):
         for k, v in d.attrib.items():
             if k.startswith(f"{{{CRS}}}"):
                 raw[k.split("}")[1]] = v
@@ -211,6 +213,11 @@ def read_settings(packet: str | bytes) -> dict:
             if not c.tag.startswith(f"{{{CRS}}}"):
                 continue
             key, seq = c.tag.split("}")[1], c.find(_q(RDF, "Seq"))
+            if key == "Look":
+                inner = c.find(_q(RDF, "Description"))
+                at = c if inner is None else inner
+                look = at.get(_q(CRS, "Name")) or at.findtext(_q(CRS, "Name")) or ""
+                continue
             if seq is not None:
                 raw[key] = [li.text or "" for li in seq]
             else:
@@ -225,7 +232,7 @@ def read_settings(packet: str | bytes) -> dict:
                 values[k] = {"True": 1.0, "False": 0.0}[v] if v in ("True", "False") else float(v)
         except ValueError:
             continue
-    return {"values": values, "raw": raw, "is_preset": raw.get("PresetType") is not None}
+    return {"values": values, "raw": raw, "is_preset": raw.get("PresetType") is not None, "look": look}
 
 
 def validate(packet: str, *, kind: str, is_raw: bool) -> list[str]:

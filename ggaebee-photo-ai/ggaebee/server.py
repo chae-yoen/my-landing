@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import __version__, auto, categories, params
+from . import __version__, auto, categories, my_preset, params
 from .ai import claude_vision
 from .cloud import Cloud, Deliveries, FileSecrets, Gate
 from .cloud_routes import add_cloud_routes, refuse
@@ -34,6 +34,8 @@ from .watch import EVERY, Watcher
 
 STATIC = Path(__file__).with_name("static")
 MAX_UPLOAD = 1024 * 1024 * 1024
+MAX_XMP = 4 * 1024 * 1024
+STYLE_KEYS = {*auto.STYLES, my_preset.STYLE}
 
 
 class NameIn(BaseModel):
@@ -52,6 +54,13 @@ class RenderIn(EditIn):
 
 class AutoIn(BaseModel):
     style: str | None = None
+
+
+class MyPresetIn(BaseModel):
+    on: bool
+    name: str = Field(min_length=1, max_length=80)
+    categories: list[str]
+    photo: int | None = None      # 이 사진의 지금 보정값으로 바꾼다
 
 
 class PhotoPatch(BaseModel):
@@ -168,8 +177,9 @@ def create_app(home: Path | None = None, export_dir: Path | None = None, *, secr
         return {
             "version": __version__, "cloud": bool(cloud),
             "spec": params.spec_json(),
-            "categories": [{"key": k, "label": v[0], "style": v[1]} for k, v in categories.CATEGORIES.items()],
-            "styles": [{"key": s.key, "label": s.label, "note": s.note} for s in auto.STYLES.values()],
+            "categories": [{"key": k, "label": v[0], "style": S().style_for(k)} for k, v in categories.CATEGORIES.items()],
+            "styles": [{"key": my_preset.STYLE, "label": my_preset.load(S().store)["name"], "note": "내가 정한 값을 그대로"}]
+            + [{"key": s.key, "label": s.label, "note": s.note} for s in auto.STYLES.values()],
             "extensions": sorted(loader.SUPPORTED_EXTS),
             "models": [{"id": k, "label": v["label"], "price": v["price"]} for k, v in claude_vision.MODELS.items()],
             "default_model": claude_vision.DEFAULT_MODEL,
@@ -185,6 +195,34 @@ def create_app(home: Path | None = None, export_dir: Path | None = None, *, secr
             "claude": {"key_source": claude_vision.get_key()[1], "job": s.claude_job, "calls": use["n"],
                        "input": use["tin"], "output": use["tout"], "usd": use["usd"], "usd_month": month["usd"]},
         }
+
+    # --- 내 음식 프리셋 ---
+    def preset_view(p: dict) -> dict:
+        return {k: p[k] for k in ("on", "name", "source", "categories", "missing")} | {"list": my_preset.describe(p["values"])}
+
+    @app.get("/api/my-preset")
+    def get_my_preset():
+        return preset_view(my_preset.load(S().store))
+
+    @app.put("/api/my-preset")
+    def put_my_preset(b: MyPresetIn):
+        s = S()
+        change = {"on": b.on, "name": b.name.strip() or my_preset.DEFAULT["name"], "categories": b.categories}
+        if b.photo is not None:
+            p = s.get(b.photo)
+            base = s._full(p, {})       # 손대지 않은 항목은 프리셋에 넣지 않는다
+            change |= {"values": {k: v for k, v in s.effective(p).items() if v != base[k]}, "missing": [], "source": f"{p['name']} 사진의 보정값"}
+        return preset_view(my_preset.save(s.store, **change))
+
+    @app.post("/api/my-preset/xmp")
+    async def upload_my_preset(request: Request):
+        name = unquote(request.headers.get("x-filename", ""))
+        tmp, _ = await receive(request, S().store.cache, MAX_XMP)
+        try:
+            got = my_preset.from_xmp(tmp.read_bytes())
+        finally:
+            tmp.unlink(missing_ok=True)
+        return preset_view(my_preset.save(S().store, on=True, source=f"{name[:120] or 'XMP'} 파일", **got))
 
     # --- 프로젝트 ---
     @app.get("/api/projects")
@@ -283,13 +321,13 @@ def create_app(home: Path | None = None, export_dir: Path | None = None, *, secr
 
     @app.post("/api/photos/{pid}/auto")
     def auto_one(pid: int, b: AutoIn):
-        if b.style and b.style not in auto.STYLES:
+        if b.style and b.style not in STYLE_KEYS:
             raise ValueError("알 수 없는 스타일이에요")
         return S().auto(pid, b.style)
 
     @app.get("/api/photos/{pid}/style/{key}")
     def style_preview(pid: int, key: str):
-        if key not in auto.STYLES:
+        if key not in STYLE_KEYS:
             raise ValueError("알 수 없는 스타일이에요")
         s = S()
         r = s.suggest(s.get(pid), key)

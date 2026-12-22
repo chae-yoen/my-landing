@@ -89,7 +89,8 @@ def test_auto_neutralises_the_plate_and_does_not_blow_out():
     out = develop(img, suggest(img))
     plate = lambda a: a[250:262, 200:280].reshape(-1, 3).mean(0)  # noqa: E731
     cast = lambda c: abs(c[0] - c[2])  # noqa: E731
-    assert cast(plate(out)) < cast(plate(img)) * .5
+    r, g, b = plate(out)
+    assert b < r and cast(plate(out)) < cast(plate(img)) * .6      # 노란 조명은 걷되 따뜻함은 조금 남긴다
     assert (out.min(axis=2) > .995).mean() < .02
 
 
@@ -158,3 +159,19 @@ def test_large_photos_are_developed_in_strips_without_seams():
     whole, strips = develop(f(u8), v), develop_large(u8, f, v)
     diff = np.abs(whole * 255 - strips.astype(np.float32))
     assert diff.max() < 4 and diff.mean() < .6
+
+
+@pytest.mark.parametrize("light", [dict(), dict(tint=(1.15, 1, .8)), dict(gain=.45), dict(tint=(.9, 1, 1.1), gain=.8)])
+@pytest.mark.parametrize("style", ["food", "cafe", "restaurant", "neutral"])
+def test_food_never_looks_duller_than_the_original(style, light):
+    """보정한 음식이 원본보다 칙칙하거나 밋밋해지지 않고, 붉은색도 과장되지 않는다."""
+    img = scene(**light)
+    v = auto.suggest(img, analyze(img, {}), style)["values"]
+    out, w = develop(img, v), auto._food(img)
+    a, b = auto._look(img, w), auto._look(out, w)
+    assert b["rich"] > a["rich"] * .96 and b["depth"] > a["depth"] * .95 and b["light"] > a["light"] - 2
+    meat = np.zeros(img.shape[:2], np.float32)
+    meat[150:170, 205:225] = 1
+    r = auto._look(out, meat)["rich"] / auto._look(img, meat)["rich"]
+    assert .95 < r < 1.2
+    assert v.get("SaturationAdjustmentRed", 0) >= -16 and v["Shadows2012"] <= 20
