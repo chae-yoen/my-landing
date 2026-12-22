@@ -177,3 +177,14 @@ def test_run_bat_shows_the_current_version():
     from pathlib import Path
     from ggaebee import __version__
     assert f"GGAEBEE PHOTO AI {__version__}\r\n".encode() in (Path(__file__).parents[1] / "run.bat").read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+
+
+def test_packages_are_installed_outside_the_program_folder():
+    """바탕 화면·OneDrive처럼 깊은 폴더에 풀면 윈도우의 260자 경로 제한에 걸린다."""
+    import importlib.util
+    from pathlib import Path
+    root = Path(__file__).parents[1]
+    spec = importlib.util.spec_from_file_location("launch", root / "launch.py")
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    assert m.ENV == Path.home() / ".ggaebee" / "venv" and root not in m.ENV.parents
