@@ -18,7 +18,14 @@
 | PC에서 안드로이드로 동기화 | 위와 같음 |
 | Windows에서 `run.bat` 실행과 Lightroom 자동 찾기 | Linux에서 개발함 |
 | Claude 실제 호출 | API 키가 없어 가짜 서버로 요청 형식, 오류, 비용 기록만 확인 |
-| 카메라 RAW 실제 파일 | 합성 DNG로만 확인. CR3, NEF, ARW 등은 아직 |
+
+## 실제 카메라 RAW로 확인한 것
+
+[raw.pixls.us](https://raw.pixls.us/)의 공개 샘플 10개로 열기, 자동 보정, 전달 파일 만들기를 확인했습니다. 모두 성공했고 원본은 바뀌지 않았습니다.
+
+- Canon CR3(R50), CR2(650D), Nikon NEF(D500), Sony ARW(A58), Fujifilm RAF(HS33EXR), Panasonic RW2(G85), Olympus ORF(E-M5)
+- 폰 DNG: iPhone 6s Plus, iPhone 7 Plus, Huawei BLA-L29. **갤럭시 DNG는 아직 시험하지 않았습니다.**
+- 계산한 촬영 색온도는 카메라가 숫자를 기록한 3대에서 약 180~250K 차이였습니다. 색온도를 바꿔 전달하면 Lightroom에서 그만큼 다르게 보일 수 있습니다.
 
 ## 알아 둘 한계
 
