@@ -171,3 +171,9 @@ def test_no_opencv_or_libraw_file_paths():
     code = Path(__file__).parents[1] / "ggaebee"
     bad = [f.name for f in code.rglob("*.py") if re.search(r"cv2\.(imread|imwrite)\(|rawpy\.imread\(str|readNetFromONNX\(str", f.read_text(encoding="utf-8"))]
     assert not bad
+
+
+def test_run_bat_shows_the_current_version():
+    from pathlib import Path
+    from ggaebee import __version__
+    assert f"GGAEBEE PHOTO AI {__version__}\r\n".encode() in (Path(__file__).parents[1] / "run.bat").read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
