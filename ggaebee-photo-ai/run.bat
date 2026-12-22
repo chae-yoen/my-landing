@@ -3,7 +3,7 @@ setlocal
 cd /d "%~dp0"
 set PYTHONUTF8=1
 chcp 65001 >nul
-echo GGAEBEE PHOTO AI 0.1.2
+echo GGAEBEE PHOTO AI 0.2.0
 echo.
 
 py -3 -c "import sys; sys.exit(sys.version_info < (3, 11))" >nul 2>nul

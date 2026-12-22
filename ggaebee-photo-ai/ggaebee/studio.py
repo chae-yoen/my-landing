@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import os
 import re
 import statistics
@@ -18,7 +19,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from . import auto, categories
+from . import auto, categories, finals
 from .ai import claude_vision, local_clip
 from .imaging import analyze as pixel
 from .imaging import loader
@@ -86,7 +87,8 @@ class Studio:
         return self.store.originals / p["file"]
 
     # --- 등록 -------------------------------------------------------------------
-    def register(self, project_id: int, name: str, tmp: Path, sha: str) -> int:
+    def register(self, project_id: int, name: str, tmp: Path, sha: str, origin: dict | None = None) -> int:
+        """이미 있는 사진이면 음수 번호를 돌려준다. origin은 어디서 가져온 사진인지에 대한 기록."""
         folder = "/".join(x for x in name.replace("\\", "/").split("/")[:-1] if x not in ("", ".", ".."))[:200]
         name = safe_name(name)
         ext = Path(name).suffix.lower()
@@ -105,8 +107,9 @@ class Studio:
             os.replace(tmp, dest)
             dest.chmod(0o444)
         pid = self.store.run(
-            "INSERT INTO photos(project_id,name,folder,sha,file,bytes,is_raw,created) VALUES(?,?,?,?,?,?,?,?)",
-            project_id, name, folder, sha, rel.as_posix(), size, int(loader.is_raw_name(name)), time.time())
+            "INSERT INTO photos(project_id,name,folder,sha,file,bytes,is_raw,created,origin) VALUES(?,?,?,?,?,?,?,?,?)",
+            project_id, name, folder, sha, rel.as_posix(), size, int(loader.is_raw_name(name)), time.time(),
+            json.dumps(origin, ensure_ascii=False) if origin else None)
         self.enqueue(pid)
         return pid
 
@@ -114,12 +117,20 @@ class Studio:
         """목록에서 뺀다. 지워지는 것은 프로그램 안의 복사본뿐이다."""
         p = self.get(pid)
         self.store.run("DELETE FROM photos WHERE id=?", pid)
+        # 지운 번호는 나중에 다른 사진이 쓸 수 있으므로 남은 업로드 기록과 엮이지 않게 한다
+        self.store.run("DELETE FROM google_uploads WHERE photo_id=? AND final_id IS NULL AND state!='done'", pid)
+        self.store.run("UPDATE google_uploads SET photo_id=NULL WHERE photo_id=?", pid)
         self._drop_files([p])
 
     def remove_project(self, project_id: int) -> None:
         photos = self.store.all("SELECT * FROM photos WHERE project_id=?", project_id)
+        done = self.store.all("SELECT * FROM finals WHERE project_id=?", project_id)
         self.store.run("DELETE FROM projects WHERE id=?", project_id)
+        self.store.run("DELETE FROM google_uploads WHERE project_id=? AND state!='done'", project_id)
+        self.store.run("UPDATE google_uploads SET project_id=NULL, photo_id=NULL, final_id=NULL WHERE project_id=?", project_id)
+        self.store.run("DELETE FROM settings WHERE key=?", f"reviewed:{project_id}")
         self._drop_files(photos)
+        finals.drop_unused(self.store, done)
 
     def _drop_files(self, photos: list[dict]) -> None:
         for p in photos:
@@ -283,6 +294,12 @@ class Studio:
             rgb = develop(rgb, self.effective(p, values, strength), bool(p["is_raw"]), p["as_shot"])
         return encode_jpeg(rgb, 92)
 
+    def render_final(self, p: dict, no_gps: bool = False) -> bytes:
+        """보정을 입힌 새 JPG. 원본 해상도 그대로이고 촬영 정보는 남긴다."""
+        src = self.path(p)
+        rgb = develop(loader.load(src).rgb, self.effective(p), bool(p["is_raw"]), p["as_shot"])
+        return finals.encode_final(rgb, src, no_gps, (p["origin"] or {}).get("created"))
+
     def _thumb_path(self, pid: int, kind: str) -> Path:
         return self.store.cache / f"thumb_{pid}_{kind}.jpg"
 
@@ -347,6 +364,7 @@ class Studio:
             try:
                 r = embed.deliver(self.path(p), d, p["name"], self.effective(p), bool(p["is_raw"]), self._wb_untouched(p))
                 results.append({"id": p["id"], "name": p["name"], "ok": True, **r})
+                self.store.run("INSERT OR REPLACE INTO sent VALUES(?,?)", p["id"], time.time())
             except Exception as e:
                 results.append({"id": p["id"], "name": p["name"], "ok": False, "error": str(e)})
         return {"folder": str(d), "results": results, "labels": embed.METHOD_LABELS}

@@ -12,7 +12,7 @@
 <header class="top">
   <strong class="brand"><img src="/static/icon.svg" alt="" width="22" height="22">깨비 AI 포토 스튜디오</strong>
   <nav class="actions" aria-label="주요 작업">
-    <button id="btn-upload" class="primary">사진 업로드</button>
+    <button id="btn-upload" class="primary">사진 가져오기</button>
     <button id="btn-folder">폴더 업로드</button>
     <span class="sep"></span>
     <button id="btn-auto" data-need="sel">AI 자동 보정</button>
@@ -20,8 +20,11 @@
     <span class="sep"></span>
     <button id="btn-lightroom" data-need="photos">라이트룸으로 보내기</button>
     <button id="btn-preset" data-need="photos">XMP 프리셋 만들기</button>
+    <button id="btn-gsave" data-need="photos">Google 포토에 저장</button>
   </nav>
   <div class="right-actions">
+    <button id="btn-flow" data-need="photos">진행 단계</button>
+    <button id="btn-google">Google 포토</button>
     <button id="btn-ai">AI 설정</button>
     <button id="btn-lr-help">라이트룸 연동</button>
     <button id="btn-status">기능 현황</button>
@@ -66,7 +69,7 @@
     <div class="empty" id="empty">
       <h1>사진을 여기로 끌어다 놓으세요</h1>
       <p>여러 장이나 폴더째로 올려도 돼요. JPG · PNG · HEIC · WebP · DNG와 카메라 RAW를 읽을 수 있고, 원본 파일은 바꾸지 않아요.</p>
-      <button class="primary" id="empty-upload">사진 고르기</button>
+      <div class="row"><button class="primary" id="empty-upload">PC에서 사진 고르기</button><button id="empty-more">Google 포토 · 다른 방법</button></div>
     </div>
     <div class="busy" id="busy" hidden></div>
   </div>
@@ -79,6 +82,7 @@
   <div class="stripbar">
     <span id="strip-info"></span>
     <span id="progress" class="progress" hidden><i></i><b></b></span>
+    <button id="g-progress" class="small" hidden></button>
     <span class="grow"></span>
     <button id="btn-select-all" class="small" data-need="photos">전체 선택</button>
     <button id="btn-remove" class="small" data-need="sel">목록에서 빼기</button>

@@ -143,6 +143,13 @@ function analysisView(d) {
   const m = d.meta || {}, cam = [m.camera, m.lens, m.iso && `ISO ${m.iso}`, m.f_number && `f/${+m.f_number.toFixed(1)}`].filter(Boolean).join(" · ");
   if (cam) add("촬영 정보", cam);
   add("크기", `${d.width} × ${d.height}${d.is_raw ? " · RAW" : ""}`);
+  const o = d.origin;
+  if (o) add("가져온 곳", o.type === "google" ? "Google 포토" : "지켜보는 폴더");
+  if (o?.size) {
+    const same = Math.max(...o.size) === Math.max(d.width, d.height) && Math.min(...o.size) === Math.min(d.width, d.height);
+    add("받은 크기", same ? "Google 포토와 같음" : `Google 포토에는 ${o.size[0]} × ${o.size[1]}`);
+  }
+  if (o?.converted) add("받은 형식", "Google이 바꿔서 보냄");
   return [
     d.reasons.length ? h("ul", { className: "why" }, d.reasons.map((r) => h("li", {}, r))) : null,
     d.ai?.advice ? h("p", { className: "hint" }, `Claude 조언: ${d.ai.advice}`) : null,

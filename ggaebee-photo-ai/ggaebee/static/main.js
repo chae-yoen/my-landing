@@ -2,6 +2,7 @@ import { $, $$, act, api, dialog, h, toast } from "./util.js";
 import * as viewer from "./viewer.js";
 import * as panel from "./panel.js";
 import { aiDialog, lightroomDialog, presetDialog, sendDialog, statusDialog } from "./dialogs.js";
+import * as google from "./google.js";
 
 const A = { config: null, projects: [], pid: null, photos: [], sel: new Set(), cur: null, anchor: null, filter: { folder: null, type: null }, E: null, up: null, hist: new Map() };
 const photo = (id) => A.photos.find((p) => p.id === id);
@@ -260,14 +261,18 @@ async function manageProject(p) {
 $("#btn-new-project").onclick = act(newProject);
 
 // --- 업로드 ---
+async function ensureProject(name) {
+  if (!A.pid) {
+    const { id } = await api("/projects", { method: "POST", json: { name: name || `${new Date().toLocaleDateString("ko-KR")} 사진` } });
+    await loadProjects(); await openProject(id);
+  }
+  return A.pid;
+}
 async function upload(items) {
   const ok = items.filter(({ name }) => A.config.extensions.includes(name.slice(name.lastIndexOf(".")).toLowerCase()));
   const skipped = items.filter((i) => !ok.includes(i) && !/(^|\/)(\.|Thumbs\.db|desktop\.ini)/.test(i.path)).length;
   if (!ok.length) throw new Error("올릴 수 있는 사진이 없어요. JPG, PNG, HEIC, WebP, DNG, 카메라 RAW를 골라 주세요.");
-  if (!A.pid) {
-    const { id } = await api("/projects", { method: "POST", json: { name: ok[0].path.includes("/") ? ok[0].path.split("/")[0] : `${new Date().toLocaleDateString("ko-KR")} 사진` } });
-    await loadProjects(); await openProject(id);
-  }
+  await ensureProject(ok[0].path.includes("/") ? ok[0].path.split("/")[0] : "");
   if (A.up) { A.up.queue.push(...ok); A.up.total += ok.length; return; }
   const up = (A.up = { queue: [...ok], total: ok.length, done: 0, dup: 0, bad: [], pid: A.pid });
   const worker = async () => {
@@ -292,8 +297,10 @@ async function upload(items) {
 const fromInput = (e) => { const l = [...e.target.files].map((file) => ({ file, name: file.name, path: file.webkitRelativePath || file.name })); e.target.value = ""; if (l.length) act(() => upload(l))(); };
 $("#in-files").onchange = $("#in-folder").onchange = fromInput;
 const pickFiles = () => { $("#in-files").accept = A.config.extensions.join(","); $("#in-files").click(); };
-$("#btn-upload").onclick = $("#empty-upload").onclick = pickFiles;
-$("#btn-folder").onclick = () => $("#in-folder").click();
+const pickFolder = () => $("#in-folder").click();
+$("#empty-upload").onclick = pickFiles;
+$("#btn-upload").onclick = $("#empty-more").onclick = act(() => google.importDialog());
+$("#btn-folder").onclick = pickFolder;
 async function walk(entry, path = "") {
   const full = path + entry.name;
   if (entry.isFile) return [{ entry, name: entry.name, path: full }];
@@ -337,6 +344,9 @@ $("#btn-lightroom").onclick = act(async () => { await flush(); await sendDialog(
 $("#btn-preset").onclick = act(async () => { await flush(); await presetDialog(A, targets()); });
 $("#btn-lr-help").onclick = act(() => lightroomDialog());
 $("#btn-ai").onclick = act(() => aiDialog(A, targets(), refreshPhotos));
+$("#btn-google").onclick = act(() => google.googleDialog());
+$("#btn-gsave").onclick = act(() => google.saveDialog());
+$("#btn-flow").onclick = act(async () => { await flush(); await google.flowDialog(); });
 $("#btn-status").onclick = act(() => statusDialog());
 $("#btn-select-all").onclick = () => { A.sel = new Set(visible().map((p) => p.id)); paintSelection(); };
 $("#btn-remove").onclick = act(async () => {
@@ -377,6 +387,7 @@ act(async () => {
     })(),
   });
   panel.show(null);
+  google.init({ A, refresh: async () => { await loadProjects(); await refreshPhotos(); sidebar(); }, ensureProject, pickFiles, pickFolder, flush, targets });
   await loadProjects();
   const last = Number(localStorage.getItem("project"));
   await openProject(A.projects.find((p) => p.id === last)?.id ?? A.projects[0]?.id ?? null);

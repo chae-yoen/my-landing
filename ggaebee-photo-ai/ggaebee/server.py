@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 import base64
-import hashlib
 import os
 import subprocess
 import sys
-import tempfile
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
@@ -20,11 +18,16 @@ from pydantic import BaseModel, Field
 
 from . import __version__, auto, categories, params
 from .ai import claude_vision
+from .google.auth import Auth, Endpoints
+from .google.http import GoogleError
+from .google.sync import Sync
 from .imaging import analyze as pixel
 from .imaging import loader
 from .lightroom import detect, embed
+from .routes import add_routes, receive
 from .store import Store, data_home, export_home
 from .studio import NotFound, Studio
+from .watch import EVERY, Watcher
 
 STATIC = Path(__file__).with_name("static")
 MAX_UPLOAD = 1024 * 1024 * 1024
@@ -76,6 +79,7 @@ class KeyIn(BaseModel):
 class ClaudeIn(IdsIn):
     model: str = claude_vision.DEFAULT_MODEL
     consent: bool = False
+    google_consent: bool = False
 
 
 class TestResultIn(BaseModel):
@@ -83,14 +87,19 @@ class TestResultIn(BaseModel):
     result: Literal["ok", "fail", "unknown"]
 
 
-def create_app(home: Path | None = None, export_dir: Path | None = None) -> FastAPI:
+def create_app(home: Path | None = None, export_dir: Path | None = None, *, secret_store=None,
+               endpoints: Endpoints = Endpoints(), retry_scale: float = 1.0, watch_every: float = EVERY) -> FastAPI:
     state: dict = {}
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         state["studio"] = Studio(Store(Path(home or data_home())), Path(export_dir or export_home()))
+        state["google"] = Sync(state["studio"], Auth(state["studio"].store, secret_store, endpoints), retry_scale)
+        state["watch"] = Watcher(state["studio"], watch_every)
         app.state.studio = state["studio"]
         yield
+        state["watch"].close()
+        state["google"].close()
         state["studio"].close()
 
     app = FastAPI(title="깨비 AI 포토 스튜디오", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -117,7 +126,7 @@ def create_app(home: Path | None = None, export_dir: Path | None = None) -> Fast
         return handler
 
     app.add_exception_handler(NotFound, _error(404))
-    for exc in (loader.UnsupportedImage, embed.EmbedError, claude_vision.ClaudeError, ValueError):
+    for exc in (loader.UnsupportedImage, embed.EmbedError, claude_vision.ClaudeError, GoogleError, ValueError):
         app.add_exception_handler(exc, _error(400))
 
     # --- 화면 ---
@@ -175,7 +184,7 @@ def create_app(home: Path | None = None, export_dir: Path | None = None) -> Fast
 
     # --- 사진 ---
     def brief(p: dict) -> dict:
-        return {k: p[k] for k in ("id", "name", "folder", "status", "error", "category", "category_by", "style", "strength", "edited", "rev", "is_raw", "width", "height")}
+        return {"source": (p["origin"] or {}).get("type", "pc")} | {k: p[k] for k in ("id", "name", "folder", "status", "error", "category", "category_by", "style", "strength", "edited", "rev", "is_raw", "width", "height")}
 
     @app.get("/api/projects/{pid}/photos")
     def photos(pid: int):
@@ -186,21 +195,11 @@ def create_app(home: Path | None = None, export_dir: Path | None = None) -> Fast
         name = unquote(request.headers.get("x-filename", ""))
         if Path(name).suffix.lower() not in loader.SUPPORTED_EXTS:
             raise loader.UnsupportedImage(f"지원하지 않는 형식이에요: {Path(name).suffix or '확장자 없음'}")
-        h, size = hashlib.sha256(), 0
-        fd, tmp = tempfile.mkstemp(dir=S().store.cache, suffix=".upload")
+        tmp, sha = await receive(request, S().store.cache, MAX_UPLOAD)
         try:
-            with os.fdopen(fd, "wb") as f:
-                async for chunk in request.stream():
-                    size += len(chunk)
-                    if size > MAX_UPLOAD:
-                        raise loader.UnsupportedImage("파일이 너무 커요 (최대 1GB)")
-                    f.write(chunk)
-                    h.update(chunk)
-            if not size:
-                raise loader.UnsupportedImage("빈 파일이에요")
-            r = S().register(pid, name, Path(tmp), h.hexdigest())
+            r = S().register(pid, name, tmp, sha)
         finally:
-            Path(tmp).unlink(missing_ok=True)
+            tmp.unlink(missing_ok=True)
         return {"id": abs(r), "duplicate": r < 0}
 
     @app.get("/api/photos/{pid}")
@@ -211,7 +210,7 @@ def create_app(home: Path | None = None, export_dir: Path | None = None) -> Fast
         if ai:
             ai = {k: v for k, v in ai.items() if k != "embedding"}
         return {
-            **brief(p), "bytes": p["bytes"], "meta": p["meta"], "as_shot": p["as_shot"], "style_user": p["style_user"],
+            **brief(p), "bytes": p["bytes"], "origin": p["origin"], "meta": p["meta"], "as_shot": p["as_shot"], "style_user": p["style_user"],
             "values": s._full(p, p["vals"]) if p["vals"] is not None else None,
             "base": s.base(p), "reasons": (p["auto"] or {}).get("reasons", []), "check": (p["auto"] or {}).get("check"),
             "analysis": s.store.get_analysis(p["sha"], "pixel", pixel.VERSION), "ai": ai,
@@ -311,7 +310,8 @@ def create_app(home: Path | None = None, export_dir: Path | None = None) -> Fast
         if b.model not in claude_vision.MODELS:
             raise ValueError("알 수 없는 모델이에요")
         ps = _new_for_claude(b.ids)
-        return {**claude_vision.estimate(b.model, [(p["width"], p["height"]) for p in ps]), "cached": len(b.ids) - len(ps)}
+        return {**claude_vision.estimate(b.model, [(p["width"], p["height"]) for p in ps]), "cached": len(b.ids) - len(ps),
+                "google": sum((p["origin"] or {}).get("type") == "google" for p in ps)}
 
     @app.post("/api/ai/claude/run")
     def claude_run(b: ClaudeIn):
@@ -321,7 +321,10 @@ def create_app(home: Path | None = None, export_dir: Path | None = None) -> Fast
             raise ValueError("알 수 없는 모델이에요")
         if not claude_vision.get_key()[0]:
             raise claude_vision.ClaudeError("Claude API 키가 설정되지 않았어요")
-        return S().start_claude([p["id"] for p in _new_for_claude(b.ids)], b.model)
+        ps = _new_for_claude(b.ids)
+        if not b.google_consent and any((p["origin"] or {}).get("type") == "google" for p in ps):
+            raise ValueError("Google 포토에서 가져온 사진을 외부 AI로 보내려면 따로 동의해 주세요")
+        return S().start_claude([p["id"] for p in ps], b.model)
 
     # --- 라이트룸 ---
     @app.get("/api/lightroom")
@@ -371,4 +374,5 @@ def create_app(home: Path | None = None, export_dir: Path | None = None) -> Fast
             raise ValueError(f"폴더를 열지 못했어요. 직접 열어 주세요: {target}") from e
         return {"ok": True}
 
+    add_routes(app, state, MAX_UPLOAD)
     return app

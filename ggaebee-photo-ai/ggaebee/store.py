@@ -25,9 +25,25 @@ CREATE INDEX IF NOT EXISTS photos_sha ON photos(sha);
 CREATE TABLE IF NOT EXISTS analyses(sha TEXT, kind TEXT, version TEXT, data TEXT, created REAL, PRIMARY KEY(sha, kind, version));
 CREATE TABLE IF NOT EXISTS presets(id INTEGER PRIMARY KEY, name TEXT, grp TEXT, scope TEXT, file TEXT, temp INTEGER, created REAL);
 CREATE TABLE IF NOT EXISTS usage(id INTEGER PRIMARY KEY, created REAL, model TEXT, input INTEGER, output INTEGER, usd REAL);
+CREATE TABLE IF NOT EXISTS sent(photo_id INTEGER PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE, created REAL);
+CREATE TABLE IF NOT EXISTS finals(
+  id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  photo_id INTEGER REFERENCES photos(id) ON DELETE SET NULL, name TEXT NOT NULL, sha TEXT NOT NULL, file TEXT NOT NULL,
+  bytes INTEGER NOT NULL, width INTEGER, height INTEGER, created REAL NOT NULL, UNIQUE(project_id, sha));
+CREATE TABLE IF NOT EXISTS watches(
+  id INTEGER PRIMARY KEY, folder TEXT NOT NULL, role TEXT NOT NULL, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  enabled INTEGER NOT NULL DEFAULT 1, added INTEGER NOT NULL DEFAULT 0, created REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS watch_seen(
+  watch_id INTEGER NOT NULL REFERENCES watches(id) ON DELETE CASCADE, path TEXT, size INTEGER, mtime REAL, PRIMARY KEY(watch_id, path));
+CREATE TABLE IF NOT EXISTS google_albums(id TEXT PRIMARY KEY, title TEXT, url TEXT, account TEXT, client TEXT, created REAL);
+CREATE TABLE IF NOT EXISTS google_uploads(
+  id INTEGER PRIMARY KEY, project_id INTEGER, photo_id INTEGER, final_id INTEGER, name TEXT, key TEXT, album_id TEXT, album TEXT,
+  account TEXT, client TEXT, no_gps INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL, token TEXT, token_at REAL,
+  media_id TEXT, url TEXT, error TEXT, created REAL);
+CREATE INDEX IF NOT EXISTS google_uploads_key ON google_uploads(key, state);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
 """
-JSON_COLS = {"as_shot", "meta", "auto", "vals"}
+JSON_COLS = {"as_shot", "meta", "auto", "vals", "origin"}
 
 
 def data_home() -> Path:
@@ -59,6 +75,8 @@ class Store:
         self._db.execute("PRAGMA foreign_keys=ON")
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.executescript(SCHEMA)
+        if "origin" not in {r["name"] for r in self._db.execute("PRAGMA table_info(photos)")}:   # 0.1.x에서 만든 보관함
+            self._db.execute("ALTER TABLE photos ADD COLUMN origin TEXT")
 
     def close(self) -> None:
         with self._lock:

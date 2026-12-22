@@ -35,6 +35,10 @@
 
 왜 이 방식인지와 조사 근거는 [Lightroom 연동 조사](docs/LIGHTROOM.md)에 있습니다.
 
+## Google 포토 연동 (선택)
+
+Google 포토에서 고른 사진을 가져오고, 완성 사진을 새 앨범에 저장합니다. 처음 한 번 Google Cloud에서 클라이언트를 만들어야 합니다. 순서와 한도, 오류 해결은 [Google 포토 연동 안내](docs/GOOGLE_PHOTOS.md)에 있습니다. 실제 Google 계정으로는 아직 확인하지 못했습니다.
+
 ## Claude 분석 켜기 (선택, 유료)
 
 메뉴 이름, 조명, 보정할 때 주의할 점까지 알고 싶을 때만 씁니다. 없어도 나머지 기능은 모두 됩니다.
@@ -50,7 +54,7 @@
 - **원본**은 읽기만 하고 바꾸지 않습니다. 업로드하면 프로그램 보관함에 사본을 만듭니다.
 - **보관함**: Windows `%LOCALAPPDATA%\GGAEBEE PHOTO AI`, Mac `~/Library/Application Support/GGAEBEE PHOTO AI`
 - **내보낸 파일**: `사진` 폴더의 `GGAEBEE PHOTO AI`
-- Claude 분석을 직접 켜지 않는 한 사진은 인터넷으로 나가지 않습니다. 켜더라도 768px로 줄인 사진만 보내고 위치, 촬영 정보, 파일 이름은 빼고 보냅니다.
+- Claude 분석이나 Google 포토 저장을 직접 누르지 않는 한 사진은 인터넷으로 나가지 않습니다. Claude에는 768px로 줄인 사진만, 위치, 촬영 정보, 파일 이름을 빼고 보냅니다.
 - Lightroom 전달 사본에는 원본의 촬영 정보와 위치가 그대로 남습니다. 블로그에 올릴 때는 Lightroom 내보내기에서 [위치 정보 제거]를 켜세요.
 
 ## 완전히 지우기

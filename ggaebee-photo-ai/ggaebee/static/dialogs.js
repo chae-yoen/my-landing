@@ -102,7 +102,12 @@ export async function aiDialog(A, ids, refresh) {
       h("p", {}, h("b", {}, `예상 비용 약 ${usd(e.usd)}`), ` · ${label}`), h("p", { className: "hint" }, "추정 금액이에요. 실제 사용량은 분석한 뒤 기록되고, 청구 금액은 Anthropic 콘솔이 기준이에요.")],
     [["취소", null], [`${e.photos}장 보내고 분석`, "ok", "primary"]]);
     if (!ok) return;
-    await api("/ai/claude/run", { method: "POST", json: { ids, model: model.value, consent: true } });
+    // Google 포토에서 받은 사진은 Google 정책에 따라 따로 동의를 받는다
+    const google = e.google && await dialog("Google 포토에서 가져온 사진이 있어요", [
+      h("p", {}, `보낼 사진 가운데 ${e.google}장은 Google 포토에서 가져온 사진이에요. 이 사진의 줄인 사본을 Anthropic에 보내서, 사진 유형과 메뉴 이름, 보정할 때 주의할 점을 받아 와요.`),
+      h("p", {}, "이 용도로만 쓰고, 이 프로그램이 AI 학습에 쓰지 않아요. 동의하지 않으면 한 장도 보내지 않아요.")], [["동의하지 않음", null], ["동의하고 보내기", "ok", "primary"]]);
+    if (e.google && !google) return;
+    await api("/ai/claude/run", { method: "POST", json: { ids, model: model.value, consent: true, google_consent: !!google } });
     toast("Claude가 분석하는 중이에요. 끝나면 보정값이 자동으로 바뀌어요.");
     for (;;) {
       await new Promise((r) => setTimeout(r, 1500));
@@ -147,8 +152,9 @@ export async function aiDialog(A, ids, refresh) {
 export function statusDialog() {
   const sec = (t, cls, items) => [h("h3", { className: cls }, t), h("ul", {}, items.map((i) => h("li", {}, i)))];
   return dialog("기능 현황", [
-    ...sec("지금 되는 것", "ok-t", ["여러 장 · 폴더 · 끌어다 놓기 업로드", "픽셀 분석과 사진 유형 분류", "사진마다 따로 계산하는 자동 보정", "슬라이더, 톤 커브, HSL, 색상 그레이딩, 강도 0~150%, 되돌리기", "전후 비교, 스타일 비교, 확대", "사진별 보정값을 담은 라이트룸 전달 폴더", "유형별 · 개인 · 사진별 XMP 프리셋"]),
+    ...sec("지금 되는 것", "ok-t", ["여러 장 · 폴더 · 끌어다 놓기 업로드", "픽셀 분석과 사진 유형 분류", "사진마다 따로 계산하는 자동 보정", "슬라이더, 톤 커브, HSL, 색상 그레이딩, 강도 0~150%, 되돌리기", "전후 비교, 스타일 비교, 확대", "사진별 보정값을 담은 라이트룸 전달 폴더", "유형별 · 개인 · 사진별 XMP 프리셋", "Lightroom에서 내보낸 완성본 등록, 내 컴퓨터 폴더 지켜보기, 진행 단계"]),
+    ...sec("내 Google 계정에서 확인이 필요한 것", "warn", ["Google 포토에서 골라 가져오기, 완성 사진을 새 사진과 앨범으로 저장하기", "개발할 때는 가짜 Google 서버로만 시험했어요. 실제 계정 로그인부터 안드로이드 앱에서 보이는지까지는 아직 확인하지 못했어요."]),
     ...sec("라이트룸에서 확인이 필요한 것", "warn", ["전달한 보정값과 프리셋이 내 라이트룸에서 열리는지", "PC에서 안드로이드로 동기화되는지", "'라이트룸 연동'의 테스트 파일로 확인할 수 있어요."]),
     ...sec("다음 단계에서 만들 것", "", ["2차: 내가 보정한 사진으로 색감 학습, 같은 장소 색감 통일, 매장별 프리셋", "3차: 사진 자동 선별, 수평과 크롭, 보정본 일괄 저장과 파일명 정리", "4차: 수정 습관 반영, 블로그 메이트 전달"]),
-    ...sec("만들 수 없는 것", "", ["버튼 하나로 라이트룸 안까지 완전 자동 전송: Adobe가 개인 프로그램에 그 통로를 열어 주지 않아요.", "Adobe와 100% 같은 미리보기 색", "렌즈 프로필 보정 미리보기: 값은 전달되고 라이트룸에서 적용돼요."])]);
+    ...sec("만들 수 없는 것", "", ["버튼 하나로 라이트룸 안까지 완전 자동 전송: Adobe가 개인 프로그램에 그 통로를 열어 주지 않아요.", "Adobe와 100% 같은 미리보기 색", "렌즈 프로필 보정 미리보기: 값은 전달되고 라이트룸에서 적용돼요.", "Google 포토의 새 사진을 알아서 가져오기: Google이 허용하지 않아서 직접 고른 사진만 받을 수 있어요."])]);
 }
