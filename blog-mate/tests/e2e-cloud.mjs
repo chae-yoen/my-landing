@@ -34,7 +34,7 @@ const fakeEditor = `<!doctype html><meta charset="utf-8"><body>
      else if (c['@ctype'] === 'text') { el.className = 'se-component se-text'; el.innerHTML = c.value.map((p) => '<p class="se-text-paragraph" style="text-align:' + ((p.style && p.style.align) || 'left') + '">' + (p.nodes.map((x) => (x.style && x.style.bold ? '<b>' + esc(x.value) + '</b>' : esc(x.value))).join('') || '<br>') + '</p>').join(''); }
      else if (c['@ctype'] === 'image') { el.className = 'se-component se-image'; el.innerHTML = '<div class="se-component-content' + (c.contentMode === 'extend' ? ' se-component-content-extend' : '') + '"><img class="se-image-resource"></div>'; el.querySelector('img').alt = c.fileName; }
      else if (c['@ctype'] === 'imageStrip') { el.className = 'se-component se-imageStrip se-imageStrip' + c.images.length; el.innerHTML = '<div class="se-component-content' + (c.contentMode === 'extend' ? ' se-component-content-extend' : '') + '">' + c.images.map(() => '<img class="se-image-resource">').join('') + '</div>'; el.querySelectorAll('img').forEach((im, k) => (im.alt = c.images[k].fileName)); }
-     else if (c['@ctype'] === 'horizontalLine') { el.className = 'se-component se-horizontalLine se-l-' + c.layout; el.innerHTML = '<hr>'; }
+     else if (c['@ctype'] === 'horizontalLine') { el.className = 'se-component se-horizontalLine se-l-' + c.layout; el.innerHTML = '<div class="se-section se-section-horizontalLine' + (c.align === 'center' ? ' se-section-align-center' : ' se-section-align-left') + '"><hr></div>'; }
      wrap.appendChild(el);
    }
  }
@@ -192,6 +192,7 @@ await step('클라우드: 네이버 자동입력 시작 → 북마크 클릭 →
   });
   assert.match(seq, /^천호역 맛집 골드참치\|\[a\.jpg\]\|안녕하세요~!.*---.*\[b\.jpg\]\|\[c\.jpg\]\|🍣 두툼했던 참치 코스\|참치가 정말\|두툼했구요/, seq);
   assert.ok(await f.locator('.se-horizontalLine.se-l-line2').count() >= 1, '구분선 모양 line2');
+  assert.equal(await f.locator('.se-horizontalLine .se-section-align-center').count(), await f.locator('.se-horizontalLine').count(), '구분선 모두 가운데 정렬');
   assert.equal(await f.locator('.se-imageStrip2').count(), 1, 'b·c 사진 2장 나란히');
   assert.equal(await f.locator('.se-component-content-extend').count(), 2, '사진 모두 옆트임 (대표 1 + 나란히 1)');
   // 사진 다음 글은 빈 줄 2개 뒤 소제목, 사진 앞 글은 빈 줄 2개로 끝남

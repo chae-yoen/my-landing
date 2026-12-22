@@ -409,7 +409,7 @@ export function bridgeMain(APP) {
           out.push(textComponent(paras, design));
           lastWasText = true;
         } else if (b.type === 'divider') {
-          out.push({ id: uid(), layout: design.divider || 'default', '@ctype': 'horizontalLine' });
+          out.push({ id: uid(), layout: design.divider || 'default', align: 'center', '@ctype': 'horizontalLine' });
           lastWasText = false;
         } else if (b.type === 'photos' && b.files && b.files.length) {
           const byId = new Map(b.files.map((f) => [f.id, f]));
@@ -479,6 +479,11 @@ export function bridgeMain(APP) {
     const pics = doc.querySelectorAll('.se-components-wrap .se-component.se-image, .se-components-wrap .se-component.se-imageStrip');
     const extended = doc.querySelectorAll('.se-components-wrap .se-component-content-extend').length;
     methods.extended = extended;
+    // 구분선 가운데 정렬 확인 (깨비 실제 글: se-section-align-center)
+    const lines = doc.querySelectorAll('.se-components-wrap .se-component.se-horizontalLine');
+    const centeredLines = doc.querySelectorAll('.se-components-wrap .se-component.se-horizontalLine .se-section-align-center').length;
+    methods.centeredLines = centeredLines;
+    if (lines.length && centeredLines < lines.length) manual.lineAlignFailed = lines.length - centeredLines;
     if (pics.length && extended < pics.length) manual.extendFailed = pics.length - extended;
     if (typeof ed.focusFirstText === 'function') {
       try {
@@ -523,6 +528,10 @@ export function bridgeMain(APP) {
     d.picContent = [...doc.querySelectorAll('.se-components-wrap .se-component.se-image, .se-components-wrap .se-component.se-imageStrip')].slice(0, 6).map((c) => {
       const cc = c.querySelector('.se-component-content');
       return c.className.replace(/\s+/g, ' ').slice(0, 60) + ' | ' + (cc ? cc.className : '');
+    });
+    d.lineSections = [...doc.querySelectorAll('.se-components-wrap .se-component.se-horizontalLine')].slice(0, 3).map((c) => {
+      const sec = c.querySelector('.se-section');
+      return sec ? sec.className : c.className;
     });
     return d;
   }
@@ -660,6 +669,7 @@ export function bridgeMain(APP) {
         trouble ? '일부만 들어갔어요 🥲 아래 [진단 정보 복사]를 눌러서 보내주면 고칠게요' : '다 넣었어요! 확인하고 직접 발행해 주세요 💗',
         manual.title ? '⚠️ 제목은 직접 써 주세요' : '',
         manual.extendFailed ? `⚠️ 사진 ${manual.extendFailed}개는 옆트임이 안 됐어요 (사진 누르고 ▭ 꽉 찬 버튼)` : '',
+        manual.lineAlignFailed ? `⚠️ 구분선 ${manual.lineAlignFailed}개가 가운데 정렬이 안 됐어요 (구분선 누르고 가운데 정렬)` : '',
         methods.textFailed ? `⚠️ 본문 ${methods.textFailed}덩어리가 안 들어갔어요` : '',
         `사진 ${after.images}장 / 구분선 ${after.dividers}개`,
         manual.photosFailed ? `⚠️ 사진 ${manual.photosFailed}장은 직접 넣어 주세요` : '',
