@@ -3,6 +3,7 @@ import * as viewer from "./viewer.js";
 import * as panel from "./panel.js";
 import { aiDialog, lightroomDialog, presetDialog, sendDialog, statusDialog } from "./dialogs.js";
 import { pcDialog } from "./cloud.js";
+import { exportDialog } from "./export.js";
 import { myPresetDialog } from "./my_preset.js";
 import * as google from "./google.js";
 
@@ -343,6 +344,7 @@ async function batchAuto(ids) {
 }
 $("#btn-auto").onclick = act(() => batchAuto(targets()));
 $("#btn-auto-all").onclick = act(() => batchAuto(A.photos.map((p) => p.id)));
+$("#btn-export").onclick = act(async () => { await flush(); await exportDialog(A, targets()); });
 $("#btn-lightroom").onclick = act(async () => { await flush(); await sendDialog(A, targets()); });
 $("#btn-mine").onclick = act(async () => {
   await flush();

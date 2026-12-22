@@ -80,6 +80,12 @@ class PresetIn(IdsIn):
     name: str | None = Field(None, max_length=80)
 
 
+class ExportIn(IdsIn):
+    edge: int | None = Field(None, ge=600, le=12000)      # 긴 변 길이. 없으면 원본 크기
+    no_gps: bool = False
+    prefix: str | None = Field(None, max_length=60)       # 있으면 '이름_01_유형.jpg'로 정리
+
+
 class CleanupIn(BaseModel):
     ids: list[int] | None = None
 
@@ -409,6 +415,21 @@ def create_app(home: Path | None = None, export_dir: Path | None = None, *, secr
         t[b.check] = b.result
         S().store.set_setting("lightroom_tests", t)
         return t
+
+    # --- 보정한 사진 저장 ---
+    @app.post("/api/export")
+    def export_start(b: ExportIn):
+        return S().start_export(b.ids, edge=b.edge, no_gps=b.no_gps, prefix=(b.prefix or "").strip() or None,
+                                finish=lambda folder: handed({"folder": folder}, "photos"))
+
+    @app.get("/api/export")
+    def export_state():
+        return S().export_job
+
+    @app.post("/api/export/stop")
+    def export_stop():
+        S().stop_export()
+        return {"ok": True}
 
     @app.post("/api/presets")
     def make_presets(b: PresetIn):

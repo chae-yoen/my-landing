@@ -104,6 +104,12 @@ def add_cloud_routes(app: FastAPI, state: dict, cloud: Cloud) -> None:
             return JSONResponse({"error": "이미 지워진 묶음이에요. 다시 만들어 주세요."}, 404)
         return FileResponse(r[0], media_type="application/zip", filename=r[1], background=BackgroundTask(r[0].unlink, missing_ok=True))
 
+    @app.get("/api/deliveries/{did}/file")
+    def one_file(did: int, name: str):
+        """폰에서 압축을 풀지 않고 한 장씩 받을 때."""
+        f = box().file(did, name)
+        return FileResponse(f, filename=f.name) if f else JSONResponse({"error": "이미 지워진 파일이에요. 다시 만들어 주세요."}, 404)
+
     @app.post("/api/devices")
     def add_device(b: DeviceIn):
         """전용 열쇠를 넣은 PC 도우미를 만든다. 열쇠는 묶음 받기에만 쓸 수 있다."""

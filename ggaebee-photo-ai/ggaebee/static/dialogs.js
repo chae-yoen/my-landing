@@ -2,9 +2,9 @@
 import { $, act, api, dialog, h, toast, usd } from "./util.js";
 import { deliveryBox, pcDialog } from "./cloud.js";
 
-const openBtn = (path) => h("button", { type: "button", onclick: act(() => api("/open-folder", { method: "POST", json: { path } })) }, "폴더 열기");
+export const openBtn = (path) => h("button", { type: "button", onclick: act(() => api("/open-folder", { method: "POST", json: { path } })) }, "폴더 열기");
 const made = (r) => (r.delivery ? [deliveryBox(r)] : [h("div", { className: "path" }, r.folder), openBtn(r.folder)]);
-const scopeRadio = (A, ids) => {
+export const scopeRadio = (A, ids) => {
   const all = A.photos.filter((p) => p.status === "done").map((p) => p.id);
   const mk = (v, t, n, on) => h("label", { className: "check" }, h("input", { type: "radio", name: "who", value: v, checked: on, disabled: !n }), `${t} (${n}장)`);
   const box = h("div", {}, mk("sel", "선택한 사진", ids.length, ids.length > 0), mk("all", "전체 사진", all.length, !ids.length));
@@ -155,9 +155,9 @@ export async function aiDialog(A, ids, refresh) {
 export function statusDialog(cloud) {
   const sec = (t, cls, items) => [h("h3", { className: cls }, t), h("ul", {}, items.map((i) => h("li", {}, i)))];
   return dialog("기능 현황", [
-    ...sec("지금 되는 것", "ok-t", ["여러 장 · 폴더 · 끌어다 놓기 업로드", "픽셀 분석과 사진 유형 분류", "음식 사진에 내 프리셋 그대로 넣기, 나머지는 사진마다 따로 계산하는 자동 보정", "슬라이더, 톤 커브, HSL, 색상 그레이딩, 강도 0~150%, 되돌리기", "전후 비교, 스타일 비교, 확대", "사진별 보정값을 담은 라이트룸 전달 폴더", "유형별 · 개인 · 사진별 XMP 프리셋", "Lightroom에서 내보낸 완성본 등록, 진행 단계", cloud ? "폰과 PC 어디서나 접속, PC 도우미로 전달 폴더 자동 받기" : "내 컴퓨터 폴더 지켜보기"]),
+    ...sec("지금 되는 것", "ok-t", ["여러 장 · 폴더 · 끌어다 놓기 업로드", "픽셀 분석과 사진 유형 분류", "음식 사진에 내 프리셋 그대로 넣기, 나머지는 사진마다 따로 계산하는 자동 보정", "슬라이더, 톤 커브, HSL, 색상 그레이딩, 강도 0~150%, 되돌리기", "전후 비교, 스타일 비교, 확대", "보정한 사진을 JPG로 한꺼번에 저장", "사진별 보정값을 담은 라이트룸 전달 폴더", "유형별 · 개인 · 사진별 XMP 프리셋", "Lightroom에서 내보낸 완성본 등록, 진행 단계", cloud ? "폰과 PC 어디서나 접속, PC 도우미로 전달 폴더 자동 받기" : "내 컴퓨터 폴더 지켜보기"]),
     ...sec("내 Google 계정에서 확인이 필요한 것", "warn", ["Google 포토에서 골라 가져오기, 완성 사진을 새 사진과 앨범으로 저장하기", "개발할 때는 가짜 Google 서버로만 시험했어요. 실제 계정 로그인부터 안드로이드 앱에서 보이는지까지는 아직 확인하지 못했어요."]),
     ...sec("라이트룸에서 확인이 필요한 것", "warn", ["전달한 보정값과 프리셋이 내 라이트룸에서 열리는지", "PC에서 안드로이드로 동기화되는지", "'라이트룸 연동'의 테스트 파일로 확인할 수 있어요."]),
-    ...sec("다음 단계에서 만들 것", "", ["2차: 내가 보정한 사진으로 색감 학습, 같은 장소 색감 통일, 매장별 프리셋", "3차: 사진 자동 선별, 수평과 크롭, 보정본 일괄 저장과 파일명 정리", "4차: 수정 습관 반영, 블로그 메이트 전달"]),
+    ...sec("다음 단계에서 만들 것", "", ["2차: 내가 보정한 사진으로 색감 학습, 같은 장소 색감 통일, 매장별 프리셋", "3차: 사진 자동 선별, 수평과 크롭, PNG · WebP 저장과 파일 순서 바꾸기", "4차: 수정 습관 반영, 블로그 메이트 전달"]),
     ...sec("만들 수 없는 것", "", [...(cloud ? ["서버에서 내 PC 폴더 지켜보기: 폰이나 PC에서 직접 올려 주세요."] : []), "버튼 하나로 라이트룸 안까지 완전 자동 전송: Adobe가 개인 프로그램에 그 통로를 열어 주지 않아요.", "Adobe와 100% 같은 미리보기 색", "렌즈 프로필 보정 미리보기: 값은 전달되고 라이트룸에서 적용돼요.", "Google 포토의 새 사진을 알아서 가져오기: Google이 허용하지 않아서 직접 고른 사진만 받을 수 있어요."])]);
 }

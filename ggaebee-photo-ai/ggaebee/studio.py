@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import base64
 import ctypes
+import errno
 import hashlib
 import json
 import os
 import re
+import shutil
 import statistics
 import threading
 import time
@@ -37,6 +39,7 @@ STYLE_GROUPS = {
     "travel": "GGAEBEE TRAVEL", "portrait": "GGAEBEE PORTRAIT", "product": "GGAEBEE PRODUCT",
     "space": "GGAEBEE SPACE", "night": "GGAEBEE NIGHT", "neutral": "GGAEBEE BASIC",
 }
+EXPORTS, EXPORT_TMP = "보정한 사진", ".만드는 중"
 TEMP_GROUP, PERSONAL_GROUP = "GGAEBEE TEMP", "GGAEBEE MY"
 
 
@@ -84,11 +87,19 @@ class Studio:
         self._mem: OrderedDict[tuple, np.ndarray] = OrderedDict()
         self._mem_lock = threading.Lock()
         self.claude_job = {"state": "idle", "done": 0, "total": 0, "error": None, "usd": 0.0}
+        self.export_job = {"state": "idle", "done": 0, "total": 0}
+        self._export_stop = threading.Event()
+        self._export_lock = threading.Lock()
+        self._export_thread: threading.Thread | None = None
+        shutil.rmtree(self.export_dir / EXPORTS / EXPORT_TMP, ignore_errors=True)      # 만들다 꺼진 묶음
         # 지난번에 처리하다 꺼진 사진은 이어서 처리한다
         for r in store.all("SELECT id FROM photos WHERE status IN ('queued','working') ORDER BY id"):
             self.enqueue(r["id"])
 
     def close(self) -> None:
+        self._export_stop.set()
+        if self._export_thread:
+            self._export_thread.join()
         self._pool.shutdown(wait=True, cancel_futures=True)
         self.store.close()
 
@@ -325,11 +336,14 @@ class Studio:
             if self._lean:
                 _trim()
 
-    def render_final(self, p: dict, no_gps: bool = False) -> bytes:
-        """보정을 입힌 새 JPG. 원본 해상도 그대로이고 촬영 정보는 남긴다."""
+    def render_final(self, p: dict, no_gps: bool = False, edge: int | None = None) -> bytes:
+        """보정을 입힌 새 JPG. 촬영 정보는 남기고, edge를 주면 긴 변을 거기까지 줄인다."""
         src = self.path(p)
         with self._big:
-            return finals.encode_final(self._develop_full(p, self.effective(p)), src, no_gps, (p["origin"] or {}).get("created"))
+            img = loader.shrink(self._develop_full(p, self.effective(p)), edge)
+            if img.dtype != np.uint8:
+                img = (np.clip(img, 0, 255) + 0.5).astype(np.uint8)
+            return finals.encode_final(img, src, no_gps, (p["origin"] or {}).get("created"))
 
     def _thumb_path(self, pid: int, kind: str) -> Path:
         return self.store.cache / f"thumb_{pid}_{kind}.jpg"
@@ -373,6 +387,60 @@ class Studio:
         if failed and not job["error"]:
             job["error"] = f"{failed}장은 결과를 받지 못해 기존 분석을 그대로 썼어요"
         job["state"] = "done"
+
+    # --- 보정한 사진 저장 ----------------------------------------------------------
+    def start_export(self, pids: list[int], *, edge: int | None = None, no_gps: bool = False, prefix: str | None = None, finish=None) -> dict:
+        """보정을 입힌 JPG를 한 폴더에 모은다. 오래 걸려서 뒤에서 만들고, 진행 상황은 export_job에 남긴다."""
+        photos = sorted(self._ready(pids), key=lambda p: p["id"])
+        with self._export_lock:
+            if self.export_job["state"] == "running":
+                raise ValueError("이미 사진을 만들고 있어요. 끝난 뒤에 다시 해 주세요.")
+            job = self.export_job = {"state": "running", "done": 0, "total": len(photos), "files": [], "failed": [], "error": None}
+            self._export_stop.clear()
+            self._export_thread = threading.Thread(target=self._export_loop, args=(job, photos, edge, no_gps, prefix, finish), daemon=True, name="export")
+            self._export_thread.start()
+        return job
+
+    def stop_export(self) -> None:
+        self._export_stop.set()
+
+    def _export_loop(self, job: dict, photos: list[dict], edge, no_gps, prefix, finish) -> None:
+        tmp = self.export_dir / EXPORTS / EXPORT_TMP
+        try:
+            proj = self.store.one("SELECT name FROM projects WHERE id=?", photos[0]["project_id"])["name"]
+            shutil.rmtree(tmp, ignore_errors=True)
+            tmp.mkdir(parents=True)
+            for i, old in enumerate(photos, 1):
+                if self._export_stop.is_set():
+                    job["state"] = "stopped"
+                    return
+                try:
+                    p = self.get(old["id"])
+                    stem = f"{prefix}_{i:02d}_{categories.label(p['category']).removeprefix('매장 ')}" if prefix else Path(p["name"]).stem
+                    f = embed.unique(tmp / (safe_name(stem) + ".jpg"))
+                    f.write_bytes(self.render_final(p, no_gps, edge))
+                    job["files"].append({"name": f.name, "size": f.stat().st_size})
+                except OSError as e:
+                    if e.errno == errno.ENOSPC:
+                        raise
+                    job["failed"].append({"name": old["name"], "error": "사진 파일을 읽지 못했어요"})
+                except Exception as e:
+                    job["failed"].append({"name": old["name"], "error": str(e.args[0]) if isinstance(e, (NotFound, loader.UnsupportedImage)) else f"문제가 생겼어요 ({type(e).__name__})"})
+                job["done"] = i
+            if not job["files"]:
+                raise ValueError("저장할 수 있는 사진이 없었어요")
+            d = embed.unique(self.export_dir / EXPORTS / safe_name(f"{proj}_{time.strftime('%Y%m%d_%H%M')}", "project"))
+            tmp.rename(d)
+            job.update(finish(str(d)) if finish else {"folder": str(d)})
+            job["state"] = "done"
+        except Exception as e:
+            if not isinstance(e, (ValueError, OSError)):
+                traceback.print_exc()
+            full = isinstance(e, OSError) and e.errno == errno.ENOSPC
+            job["error"] = "저장 공간이 가득 찼어요. 다 쓴 프로젝트를 지워 주세요." if full else str(e) if isinstance(e, ValueError) else f"사진을 만들다가 문제가 생겼어요 ({type(e).__name__})"
+            job["state"] = "error"
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
 
     # --- 라이트룸 내보내기 ----------------------------------------------------------
     def _ready(self, pids: list[int]) -> list[dict]:
