@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="ko" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>깨비 AI 포토 스튜디오</title>
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/style.css">
+<script type="module" src="/static/main.js"></script>
+</head>
+<body>
+<header class="top">
+  <strong class="brand"><img src="/static/icon.svg" alt="" width="22" height="22">깨비 AI 포토 스튜디오</strong>
+  <nav class="actions" aria-label="주요 작업">
+    <button id="btn-upload" class="primary">사진 업로드</button>
+    <button id="btn-folder">폴더 업로드</button>
+    <span class="sep"></span>
+    <button id="btn-auto" data-need="sel">AI 자동 보정</button>
+    <button id="btn-auto-all" data-need="photos">전체 사진 보정</button>
+    <span class="sep"></span>
+    <button id="btn-lightroom" data-need="photos">라이트룸으로 보내기</button>
+    <button id="btn-preset" data-need="photos">XMP 프리셋 만들기</button>
+  </nav>
+  <div class="right-actions">
+    <button id="btn-ai">AI 설정</button>
+    <button id="btn-lr-help">라이트룸 연동</button>
+    <button id="btn-status">기능 현황</button>
+    <button id="btn-theme" aria-label="테마 바꾸기">밝은 테마</button>
+  </div>
+  <input id="in-files" type="file" multiple hidden>
+  <input id="in-folder" type="file" webkitdirectory hidden>
+</header>
+
+<aside class="left" aria-label="탐색">
+  <section>
+    <h2>프로젝트 <button id="btn-new-project" class="small">새로 만들기</button></h2>
+    <ul id="projects" class="list"></ul>
+  </section>
+  <section id="folders-box" hidden><h2>사진 폴더</h2><ul id="folders" class="list"></ul></section>
+  <section id="types-box" hidden><h2>사진 유형</h2><ul id="types" class="list"></ul></section>
+</aside>
+
+<main class="center">
+  <div class="viewbar" role="toolbar" aria-label="보기 방식">
+    <div class="seg" id="modes" role="group">
+      <button data-mode="edit" aria-pressed="true">보정본</button>
+      <button data-mode="orig" aria-pressed="false">원본</button>
+      <button data-mode="split" aria-pressed="false">밀어서 비교</button>
+      <button data-mode="side" aria-pressed="false">나란히</button>
+      <button data-mode="styles" aria-pressed="false">스타일 비교</button>
+      <button data-mode="grid" aria-pressed="false">전체 비교</button>
+    </div>
+    <div class="zoom" id="zoom-box">
+      <button id="zoom-out" aria-label="축소">−</button>
+      <output id="zoom-val">맞춤</output>
+      <button id="zoom-in" aria-label="확대">+</button>
+      <button id="zoom-fit">맞춤</button>
+      <button id="zoom-full" title="원본 해상도로 다시 계산해서 보여줘요">원본 크기 100%</button>
+    </div>
+  </div>
+  <div class="stage" id="stage">
+    <div class="pane" id="pane-e"><img id="img-e" alt="보정한 사진" draggable="false"><span class="tag">보정본</span></div>
+    <div class="pane" id="pane-o"><img id="img-o" alt="원본 사진" draggable="false"><span class="tag">원본</span></div>
+    <div class="divider" id="divider" role="slider" tabindex="0" aria-label="비교 위치" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50"><i></i></div>
+    <div class="cards" id="cards"></div>
+    <div class="empty" id="empty">
+      <h1>사진을 여기로 끌어다 놓으세요</h1>
+      <p>여러 장이나 폴더째로 올려도 돼요. JPG · PNG · HEIC · WebP · DNG와 카메라 RAW를 읽을 수 있고, 원본 파일은 바꾸지 않아요.</p>
+      <button class="primary" id="empty-upload">사진 고르기</button>
+    </div>
+    <div class="busy" id="busy" hidden></div>
+  </div>
+  <p class="note" id="render-note">미리보기는 이 프로그램이 계산한 결과예요. Adobe의 렌더링 방식은 공개돼 있지 않아서 라이트룸에서 보는 색과 조금 다를 수 있어요.</p>
+</main>
+
+<aside class="right" aria-label="보정" id="right"></aside>
+
+<footer class="strip">
+  <div class="stripbar">
+    <span id="strip-info"></span>
+    <span id="progress" class="progress" hidden><i></i><b></b></span>
+    <span class="grow"></span>
+    <button id="btn-select-all" class="small" data-need="photos">전체 선택</button>
+    <button id="btn-remove" class="small" data-need="sel">목록에서 빼기</button>
+  </div>
+  <div class="thumbs" id="thumbs" role="listbox" aria-multiselectable="true" aria-label="사진 목록"></div>
+</footer>
+
+<div class="drop" id="drop" hidden><b>놓으면 업로드를 시작해요</b></div>
+<div class="toasts" id="toasts" role="status" aria-live="polite"></div>
+<dialog id="dialog"><form method="dialog"><h2 id="dlg-title"></h2><div id="dlg-body"></div><footer id="dlg-actions"></footer></form></dialog>
+</body>
+</html>

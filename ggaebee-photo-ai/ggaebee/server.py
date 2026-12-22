@@ -1,0 +1,374 @@
+"""로컬 웹 서버. 이 컴퓨터(127.0.0.1)에서만 접속할 수 있다."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import os
+import subprocess
+import sys
+import tempfile
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Literal
+from urllib.parse import unquote, urlsplit
+
+from fastapi import FastAPI, Request
+from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from . import __version__, auto, categories, params
+from .ai import claude_vision
+from .imaging import analyze as pixel
+from .imaging import loader
+from .lightroom import detect, embed
+from .store import Store, data_home, export_home
+from .studio import NotFound, Studio
+
+STATIC = Path(__file__).with_name("static")
+MAX_UPLOAD = 1024 * 1024 * 1024
+
+
+class NameIn(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+
+
+class EditIn(BaseModel):
+    values: dict
+    strength: float = 100
+
+
+class RenderIn(EditIn):
+    size: int = Field(1000, ge=200, le=4096)
+    full: bool = False
+
+
+class AutoIn(BaseModel):
+    style: str | None = None
+
+
+class PhotoPatch(BaseModel):
+    category: str
+
+
+class IdsIn(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=5000)
+
+
+class BatchAutoIn(IdsIn):
+    overwrite_edits: bool = False
+
+
+class PresetIn(IdsIn):
+    scope: Literal["photo", "category", "personal"]
+    name: str | None = Field(None, max_length=80)
+
+
+class CleanupIn(BaseModel):
+    ids: list[int] | None = None
+
+
+class KeyIn(BaseModel):
+    key: str = Field(min_length=10, max_length=300)
+
+
+class ClaudeIn(IdsIn):
+    model: str = claude_vision.DEFAULT_MODEL
+    consent: bool = False
+
+
+class TestResultIn(BaseModel):
+    check: Literal["desktop_metadata", "desktop_preset", "android_edit", "android_preset"]
+    result: Literal["ok", "fail", "unknown"]
+
+
+def create_app(home: Path | None = None, export_dir: Path | None = None) -> FastAPI:
+    state: dict = {}
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        state["studio"] = Studio(Store(Path(home or data_home())), Path(export_dir or export_home()))
+        app.state.studio = state["studio"]
+        yield
+        state["studio"].close()
+
+    app = FastAPI(title="깨비 AI 포토 스튜디오", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    S = lambda: state["studio"]  # noqa: E731
+
+    @app.middleware("http")
+    async def guard(request: Request, call_next):
+        """다른 웹사이트가 내 사진을 읽거나 조작하지 못하게 막는다."""
+        host = urlsplit("//" + request.headers.get("host", "")).hostname
+        origin = request.headers.get("origin")
+        if (host not in ("127.0.0.1", "localhost")
+                or request.headers.get("sec-fetch-site") in ("cross-site", "same-site") and request.url.path != "/"
+                or origin and urlsplit(origin).netloc != request.headers["host"]):
+            return JSONResponse({"error": "이 컴퓨터의 프로그램 화면에서만 사용할 수 있어요"}, 403)
+        r = await call_next(request)
+        r.headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'"
+        r.headers["X-Content-Type-Options"] = "nosniff"
+        r.headers.setdefault("Cache-Control", "no-store")
+        return r
+
+    def _error(status):
+        async def handler(_, exc):
+            return JSONResponse({"error": str(exc.args[0]) if exc.args else "문제가 생겼어요"}, status)
+        return handler
+
+    app.add_exception_handler(NotFound, _error(404))
+    for exc in (loader.UnsupportedImage, embed.EmbedError, claude_vision.ClaudeError, ValueError):
+        app.add_exception_handler(exc, _error(400))
+
+    # --- 화면 ---
+    @app.get("/")
+    def index():
+        return FileResponse(STATIC / "index.html")
+
+    app.mount("/static", StaticFiles(directory=STATIC), name="static")
+
+    # --- 상태 ---
+    @app.get("/api/config")
+    def config():
+        return {
+            "version": __version__,
+            "spec": params.spec_json(),
+            "categories": [{"key": k, "label": v[0], "style": v[1]} for k, v in categories.CATEGORIES.items()],
+            "styles": [{"key": s.key, "label": s.label, "note": s.note} for s in auto.STYLES.values()],
+            "extensions": sorted(loader.SUPPORTED_EXTS),
+            "models": [{"id": k, "label": v["label"], "price": v["price"]} for k, v in claude_vision.MODELS.items()],
+            "default_model": claude_vision.DEFAULT_MODEL,
+        }
+
+    @app.get("/api/status")
+    def status():
+        s = S()
+        use = s.store.one("SELECT COUNT(*) n, COALESCE(SUM(input),0) tin, COALESCE(SUM(output),0) tout, COALESCE(SUM(usd),0) usd FROM usage")
+        month = s.store.one("SELECT COALESCE(SUM(usd),0) usd FROM usage WHERE strftime('%Y-%m',created,'unixepoch','localtime')=strftime('%Y-%m','now','localtime')")
+        return {
+            "local_ai": {"available": s.clip.available, **s.clip.download},
+            "claude": {"key_source": claude_vision.get_key()[1], "job": s.claude_job, "calls": use["n"],
+                       "input": use["tin"], "output": use["tout"], "usd": use["usd"], "usd_month": month["usd"]},
+        }
+
+    # --- 프로젝트 ---
+    @app.get("/api/projects")
+    def projects():
+        return S().store.all(
+            "SELECT p.id, p.name, p.created, COUNT(f.id) photos FROM projects p LEFT JOIN photos f ON f.project_id=p.id GROUP BY p.id ORDER BY p.created DESC")
+
+    @app.post("/api/projects")
+    def add_project(b: NameIn):
+        import time
+
+        return {"id": S().store.run("INSERT INTO projects(name,created) VALUES(?,?)", b.name.strip() or "새 프로젝트", time.time())}
+
+    @app.patch("/api/projects/{pid}")
+    def rename_project(pid: int, b: NameIn):
+        S().store.run("UPDATE projects SET name=? WHERE id=?", b.name.strip(), pid)
+        return {"ok": True}
+
+    @app.delete("/api/projects/{pid}")
+    def delete_project(pid: int):
+        S().remove_project(pid)
+        return {"ok": True}
+
+    # --- 사진 ---
+    def brief(p: dict) -> dict:
+        return {k: p[k] for k in ("id", "name", "folder", "status", "error", "category", "category_by", "style", "strength", "edited", "rev", "is_raw", "width", "height")}
+
+    @app.get("/api/projects/{pid}/photos")
+    def photos(pid: int):
+        return [brief(p) for p in S().store.all("SELECT * FROM photos WHERE project_id=? ORDER BY id", pid)]
+
+    @app.post("/api/projects/{pid}/photos")
+    async def upload(pid: int, request: Request):
+        name = unquote(request.headers.get("x-filename", ""))
+        if Path(name).suffix.lower() not in loader.SUPPORTED_EXTS:
+            raise loader.UnsupportedImage(f"지원하지 않는 형식이에요: {Path(name).suffix or '확장자 없음'}")
+        h, size = hashlib.sha256(), 0
+        fd, tmp = tempfile.mkstemp(dir=S().store.cache, suffix=".upload")
+        try:
+            with os.fdopen(fd, "wb") as f:
+                async for chunk in request.stream():
+                    size += len(chunk)
+                    if size > MAX_UPLOAD:
+                        raise loader.UnsupportedImage("파일이 너무 커요 (최대 1GB)")
+                    f.write(chunk)
+                    h.update(chunk)
+            if not size:
+                raise loader.UnsupportedImage("빈 파일이에요")
+            r = S().register(pid, name, Path(tmp), h.hexdigest())
+        finally:
+            Path(tmp).unlink(missing_ok=True)
+        return {"id": abs(r), "duplicate": r < 0}
+
+    @app.get("/api/photos/{pid}")
+    def photo(pid: int):
+        s = S()
+        p = s.get(pid)
+        ai = s.ai_result(p["sha"])
+        if ai:
+            ai = {k: v for k, v in ai.items() if k != "embedding"}
+        return {
+            **brief(p), "bytes": p["bytes"], "meta": p["meta"], "as_shot": p["as_shot"], "style_user": p["style_user"],
+            "values": s._full(p, p["vals"]) if p["vals"] is not None else None,
+            "base": s.base(p), "reasons": (p["auto"] or {}).get("reasons", []), "check": (p["auto"] or {}).get("check"),
+            "analysis": s.store.get_analysis(p["sha"], "pixel", pixel.VERSION), "ai": ai,
+        }
+
+    @app.patch("/api/photos/{pid}")
+    def patch_photo(pid: int, b: PhotoPatch):
+        if b.category not in categories.CATEGORIES:
+            raise ValueError("알 수 없는 사진 유형이에요")
+        s = S()
+        edited = s.get(pid)["edited"]
+        s.store.update_photo(pid, category=b.category, category_by="user")
+        if not edited:      # 직접 만진 값은 유형을 바꿔도 덮어쓰지 않는다
+            s.auto(pid)
+        return {"ok": True}
+
+    @app.delete("/api/photos/{pid}")
+    def delete_photo(pid: int):
+        S().remove(pid)
+        return {"ok": True}
+
+    @app.get("/api/photos/{pid}/thumb/{kind}")
+    def thumb(pid: int, kind: Literal["o", "e"]):
+        f = S()._thumb_path(pid, kind)
+        if not f.exists():
+            raise NotFound("아직 준비 중이에요")
+        return FileResponse(f, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=31536000"})
+
+    @app.get("/api/photos/{pid}/original")
+    def original(pid: int, size: int = 2048, full: bool = False):
+        s = S()
+        data = s.render_full(pid, None, None, original=True) if full else s.original(pid, max(200, size))
+        return Response(data, media_type="image/jpeg")
+
+    @app.post("/api/photos/{pid}/render")
+    def render(pid: int, b: RenderIn):
+        s = S()
+        data = s.render_full(pid, b.values, b.strength) if b.full else s.render(pid, b.values, b.strength, b.size)
+        return Response(data, media_type="image/jpeg")
+
+    @app.put("/api/photos/{pid}/edit")
+    def save(pid: int, b: EditIn):
+        return brief(S().save_edit(pid, b.values, b.strength))
+
+    @app.post("/api/photos/{pid}/auto")
+    def auto_one(pid: int, b: AutoIn):
+        if b.style and b.style not in auto.STYLES:
+            raise ValueError("알 수 없는 스타일이에요")
+        return S().auto(pid, b.style)
+
+    @app.get("/api/photos/{pid}/style/{key}")
+    def style_preview(pid: int, key: str):
+        if key not in auto.STYLES:
+            raise ValueError("알 수 없는 스타일이에요")
+        s = S()
+        r = s.suggest(s.get(pid), key)
+        return {"values": r["values"], "image": "data:image/jpeg;base64," + base64.b64encode(s.render(pid, r["values"], 100, 420)).decode()}
+
+    @app.post("/api/auto")
+    def auto_many(b: BatchAutoIn):
+        s, n, skipped = S(), 0, 0
+        for pid in b.ids:
+            p = s.store.photo(pid)
+            if not p or p["status"] in ("queued", "working"):
+                continue
+            if p["edited"] and not b.overwrite_edits:
+                skipped += 1
+                continue
+            s.store.update_photo(pid, status="queued")
+            s.enqueue(pid, force_auto=True)
+            n += 1
+        return {"queued": n, "skipped_edited": skipped}
+
+    # --- AI ---
+    @app.post("/api/ai/local/download")
+    def clip_download():
+        S().clip.start_download()
+        return {"ok": True}
+
+    @app.put("/api/ai/claude/key")
+    def set_key(b: KeyIn):
+        claude_vision.save_key(b.key)
+        return {"ok": True}
+
+    @app.delete("/api/ai/claude/key")
+    def del_key():
+        claude_vision.delete_key()
+        return {"ok": True}
+
+    def _new_for_claude(ids):
+        s = S()
+        ps = [s.get(i) for i in ids]
+        return [p for p in ps if p["width"] and not s.store.get_analysis(p["sha"], "claude", claude_vision.VERSION)]
+
+    @app.post("/api/ai/claude/estimate")
+    def claude_estimate(b: ClaudeIn):
+        if b.model not in claude_vision.MODELS:
+            raise ValueError("알 수 없는 모델이에요")
+        ps = _new_for_claude(b.ids)
+        return {**claude_vision.estimate(b.model, [(p["width"], p["height"]) for p in ps]), "cached": len(b.ids) - len(ps)}
+
+    @app.post("/api/ai/claude/run")
+    def claude_run(b: ClaudeIn):
+        if not b.consent:
+            raise ValueError("사진을 외부로 보내려면 먼저 확인이 필요해요")
+        if b.model not in claude_vision.MODELS:
+            raise ValueError("알 수 없는 모델이에요")
+        if not claude_vision.get_key()[0]:
+            raise claude_vision.ClaudeError("Claude API 키가 설정되지 않았어요")
+        return S().start_claude([p["id"] for p in _new_for_claude(b.ids)], b.model)
+
+    # --- 라이트룸 ---
+    @app.get("/api/lightroom")
+    def lightroom():
+        return {**detect.detect(), "tests": S().store.setting("lightroom_tests", {})}
+
+    @app.post("/api/lightroom/send")
+    def lr_send(b: IdsIn):
+        return S().send_to_lightroom(b.ids)
+
+    @app.post("/api/lightroom/testkit")
+    def lr_testkit():
+        return S().make_testkit()
+
+    @app.put("/api/lightroom/test")
+    def lr_test(b: TestResultIn):
+        t = S().store.setting("lightroom_tests", {})
+        t[b.check] = b.result
+        S().store.set_setting("lightroom_tests", t)
+        return t
+
+    @app.post("/api/presets")
+    def make_presets(b: PresetIn):
+        return S().export_presets(b.ids, b.scope, b.name)
+
+    @app.get("/api/presets")
+    def list_presets():
+        return [{**r, "exists": Path(r["file"]).exists()} for r in S().store.all("SELECT * FROM presets ORDER BY id DESC LIMIT 500")]
+
+    @app.post("/api/presets/cleanup")
+    def cleanup(b: CleanupIn):
+        return {"removed": S().cleanup_presets(b.ids)}
+
+    @app.post("/api/open-folder")
+    def open_folder(b: dict):
+        """내보내기 폴더 안쪽만 파일 탐색기로 연다."""
+        root = S().export_dir.resolve()
+        target = Path(str(b.get("path") or root)).resolve()
+        if target != root and root not in target.parents or not target.is_dir():
+            raise ValueError("열 수 없는 폴더예요")
+        try:
+            if sys.platform == "win32":
+                os.startfile(target)  # noqa: S606
+            else:
+                subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(target)])
+        except OSError as e:
+            raise ValueError(f"폴더를 열지 못했어요. 직접 열어 주세요: {target}") from e
+        return {"ok": True}
+
+    return app

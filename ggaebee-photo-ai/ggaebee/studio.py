@@ -1,0 +1,447 @@
+"""사진 처리 흐름: 등록 → 측정 → 분류 → 자동 보정 → 미리보기 → 내보내기."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import os
+import re
+import statistics
+import threading
+import time
+import traceback
+import uuid
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from . import auto, categories
+from .ai import claude_vision, local_clip
+from .imaging import analyze as pixel
+from .imaging import loader
+from .imaging.develop import develop
+from .lightroom import embed, xmp
+from .params import CURVES, LINEAR_CURVE, apply_strength, defaults, sanitize
+from .store import Store
+
+PREVIEW_EDGE = 2048
+ANALYSIS_EDGE = 1024
+STYLE_GROUPS = {
+    "food": "GGAEBEE FOOD", "cafe": "GGAEBEE CAFE", "restaurant": "GGAEBEE RESTAURANT",
+    "travel": "GGAEBEE TRAVEL", "portrait": "GGAEBEE PORTRAIT", "product": "GGAEBEE PRODUCT",
+    "space": "GGAEBEE SPACE", "night": "GGAEBEE NIGHT", "neutral": "GGAEBEE BASIC",
+}
+TEMP_GROUP, PERSONAL_GROUP = "GGAEBEE TEMP", "GGAEBEE MY"
+
+
+class NotFound(LookupError):
+    pass
+
+
+def safe_name(name: str, fallback: str = "photo") -> str:
+    """윈도우에서도 쓸 수 있는 파일 이름으로. 경로 구분자는 모두 제거한다."""
+    name = re.sub(r"[\x00-\x1f]", "", name.replace("\\", "/").split("/")[-1])
+    name = re.sub(r'[<>:"|?*]', "_", name).strip(" .")
+    stem, dot, ext = name.rpartition(".")
+    if not dot:
+        stem, ext = name, ""
+    if re.fullmatch(r"(?i)con|prn|aux|nul|com\d|lpt\d", stem):
+        stem = "_" + stem
+    return (stem[:120] or fallback) + (dot + ext if dot else "")
+
+
+def encode_jpeg(rgb: np.ndarray, quality: int = 90) -> bytes:
+    ok, buf = cv2.imencode(".jpg", (rgb[..., ::-1] * 255 + 0.5).astype(np.uint8), [cv2.IMWRITE_JPEG_QUALITY, quality])
+    if not ok:
+        raise RuntimeError("미리보기를 만들지 못했어요")
+    return buf.tobytes()
+
+
+class Studio:
+    def __init__(self, store: Store, export_dir: Path, workers: int | None = None):
+        self.store, self.export_dir = store, Path(export_dir)
+        self.clip = local_clip.LocalClip(store.models)
+        self._pool = ThreadPoolExecutor(workers or max(1, min(3, (os.cpu_count() or 2) // 2)), thread_name_prefix="studio")
+        self._mem: OrderedDict[tuple, np.ndarray] = OrderedDict()
+        self._mem_lock = threading.Lock()
+        self.claude_job = {"state": "idle", "done": 0, "total": 0, "error": None, "usd": 0.0}
+        # 지난번에 처리하다 꺼진 사진은 이어서 처리한다
+        for r in store.all("SELECT id FROM photos WHERE status IN ('queued','working') ORDER BY id"):
+            self.enqueue(r["id"])
+
+    def close(self) -> None:
+        self._pool.shutdown(wait=True, cancel_futures=True)
+        self.store.close()
+
+    def get(self, pid: int) -> dict:
+        p = self.store.photo(pid)
+        if not p:
+            raise NotFound("사진을 찾을 수 없어요")
+        return p
+
+    def path(self, p: dict) -> Path:
+        return self.store.originals / p["file"]
+
+    # --- 등록 -------------------------------------------------------------------
+    def register(self, project_id: int, name: str, tmp: Path, sha: str) -> int:
+        folder = "/".join(x for x in name.replace("\\", "/").split("/")[:-1] if x not in ("", ".", ".."))[:200]
+        name = safe_name(name)
+        ext = Path(name).suffix.lower()
+        if ext not in loader.SUPPORTED_EXTS:
+            raise loader.UnsupportedImage(f"지원하지 않는 형식이에요: {ext or '확장자 없음'}")
+        if not self.store.one("SELECT id FROM projects WHERE id=?", project_id):
+            raise NotFound("프로젝트를 찾을 수 없어요")
+        dup = self.store.one("SELECT id FROM photos WHERE project_id=? AND sha=?", project_id, sha)
+        if dup:
+            return -dup["id"]
+        size = tmp.stat().st_size
+        rel = Path(sha[:2]) / f"{sha}{ext}"
+        dest = self.store.originals / rel
+        if not dest.exists():
+            dest.parent.mkdir(exist_ok=True)
+            os.replace(tmp, dest)
+            dest.chmod(0o444)
+        pid = self.store.run(
+            "INSERT INTO photos(project_id,name,folder,sha,file,bytes,is_raw,created) VALUES(?,?,?,?,?,?,?,?)",
+            project_id, name, folder, sha, rel.as_posix(), size, int(loader.is_raw_name(name)), time.time())
+        self.enqueue(pid)
+        return pid
+
+    def remove(self, pid: int) -> None:
+        """목록에서 뺀다. 지워지는 것은 프로그램 안의 복사본뿐이다."""
+        p = self.get(pid)
+        self.store.run("DELETE FROM photos WHERE id=?", pid)
+        self._drop_files([p])
+
+    def remove_project(self, project_id: int) -> None:
+        photos = self.store.all("SELECT * FROM photos WHERE project_id=?", project_id)
+        self.store.run("DELETE FROM projects WHERE id=?", project_id)
+        self._drop_files(photos)
+
+    def _drop_files(self, photos: list[dict]) -> None:
+        for p in photos:
+            for kind in "oe":
+                self._thumb_path(p["id"], kind).unlink(missing_ok=True)
+            if self.store.one("SELECT 1 AS x FROM photos WHERE sha=?", p["sha"]):
+                continue
+            f = self.path(p)
+            if f.exists():
+                f.chmod(0o666)      # 윈도우는 읽기 전용 파일을 지우지 못한다
+                f.unlink()
+            (self.store.cache / f"{p['sha']}.png").unlink(missing_ok=True)
+
+    # --- 처리 -------------------------------------------------------------------
+    def enqueue(self, pid: int, force_auto: bool = False) -> None:
+        self._pool.submit(self._process, pid, force_auto)
+
+    def _process(self, pid: int, force_auto: bool) -> None:
+        p = self.store.photo(pid)
+        if not p:
+            return
+        try:
+            self.store.update_photo(pid, status="working", error=None)
+            self._analyze(pid)
+            p = self.get(pid)
+            if force_auto or not p["edited"] or not p["vals"]:
+                self.auto(pid)
+            else:
+                self._write_thumb(pid)
+            self.store.update_photo(pid, status="done")
+        except NotFound:
+            pass
+        except loader.UnsupportedImage as e:
+            self.store.update_photo(pid, status="error", error=str(e))
+        except Exception as e:
+            traceback.print_exc()
+            self.store.update_photo(pid, status="error", error=f"처리 중 문제가 생겼어요 ({type(e).__name__})")
+
+    def _analyze(self, pid: int) -> None:
+        p = self.get(pid)
+        if p["width"] is None or not self._thumb_path(pid, "o").exists() or not self.store.get_analysis(p["sha"], "pixel", pixel.VERSION):
+            photo = loader.load(self.path(p), PREVIEW_EDGE)
+            self._remember(p, photo.rgb)
+            self.store.update_photo(pid, width=photo.full_size[0], height=photo.full_size[1],
+                                    as_shot=photo.as_shot, meta=photo.meta)
+            p = self.get(pid)
+            small = loader.shrink(photo.rgb, ANALYSIS_EDGE)
+            if not self.store.get_analysis(p["sha"], "pixel", pixel.VERSION):
+                self.store.put_analysis(p["sha"], "pixel", pixel.VERSION, pixel.analyze(small, photo.meta))
+            self._thumb_path(pid, "o").write_bytes(encode_jpeg(loader.shrink(small, 360), 84))
+        if self.clip.available and not self.store.get_analysis(p["sha"], "local", local_clip.VERSION):
+            r = self.clip.classify(self.pixels(p, ANALYSIS_EDGE))
+            r["embedding"] = base64.b64encode(r["embedding"].tobytes()).decode()   # 3차 유사 사진 묶기에서 재사용
+            self.store.put_analysis(p["sha"], "local", local_clip.VERSION, r)
+        ai = self.ai_result(p["sha"])
+        if p["category_by"] != "user" and ai:
+            self.store.update_photo(pid, category=ai["category"], category_by=ai["source"])
+
+    def ai_result(self, sha: str) -> dict | None:
+        return (self.store.get_analysis(sha, "claude", claude_vision.VERSION)
+                or self.store.get_analysis(sha, "local", local_clip.VERSION))
+
+    # --- 픽셀 캐시 ---------------------------------------------------------------
+    def _remember(self, p: dict, rgb: np.ndarray) -> None:
+        if p["is_raw"]:   # RAW 디코딩은 느려서 16비트로 저장해 둔다
+            cv2.imwrite(str(self.store.cache / f"{p['sha']}.png"), (rgb[..., ::-1] * 65535 + 0.5).astype(np.uint16),
+                        [cv2.IMWRITE_PNG_COMPRESSION, 1])
+        self._put_mem((p["sha"], PREVIEW_EDGE), rgb)
+
+    def _put_mem(self, key, rgb) -> None:
+        with self._mem_lock:
+            self._mem[key] = rgb
+            self._mem.move_to_end(key)
+            while len(self._mem) > 1 and sum(a.nbytes for a in self._mem.values()) > 500e6:
+                self._mem.popitem(last=False)
+
+    def pixels(self, p: dict, edge: int) -> np.ndarray:
+        edge = min(edge, PREVIEW_EDGE)
+        for key in ((p["sha"], edge), (p["sha"], PREVIEW_EDGE)):
+            with self._mem_lock:
+                hit = self._mem.get(key)
+                if hit is not None:
+                    self._mem.move_to_end(key)
+            if hit is not None:
+                break
+        else:
+            cached = self.store.cache / f"{p['sha']}.png"
+            im = cv2.imread(str(cached), cv2.IMREAD_UNCHANGED) if cached.exists() else None
+            if im is not None:
+                hit = im[..., ::-1].astype(np.float32) / 65535
+                self._put_mem((p["sha"], PREVIEW_EDGE), hit)
+            else:
+                hit = loader.load(self.path(p), PREVIEW_EDGE).rgb
+                self._remember(p, hit)
+        if max(hit.shape[:2]) > edge:
+            hit = loader.shrink(hit, edge)
+            self._put_mem((p["sha"], edge), hit)
+        return hit
+
+    # --- 보정 -------------------------------------------------------------------
+    def base(self, p: dict) -> dict:
+        return defaults(bool(p["is_raw"]), tuple(p["as_shot"]) if p["as_shot"] else None)
+
+    def effective(self, p: dict, values: dict | None = None, strength: float | None = None) -> dict:
+        """강도까지 반영한 최종 보정값. 미리보기와 라이트룸 전달이 모두 이 값을 쓴다."""
+        return apply_strength(values if values is not None else (p["vals"] or {}),
+                              p["strength"] if strength is None else strength,
+                              bool(p["is_raw"]), tuple(p["as_shot"]) if p["as_shot"] else None)
+
+    def suggest(self, p: dict, style: str) -> dict:
+        ai = self.ai_result(p["sha"]) or {}
+        a = self.store.get_analysis(p["sha"], "pixel", pixel.VERSION)
+        if not a:
+            raise loader.UnsupportedImage("아직 분석이 끝나지 않았어요")
+        return auto.suggest(self.pixels(p, ANALYSIS_EDGE), a, style, is_raw=bool(p["is_raw"]),
+                            as_shot=tuple(p["as_shot"]) if p["as_shot"] else None, moody=ai.get("moody", 0.0),
+                            wb_known=not (p["meta"] or {}).get("as_shot_estimated"))
+
+    def auto(self, pid: int, style: str | None = None) -> dict:
+        p = self.get(pid)
+        if style is not None:
+            p["style_user"] = style or None      # 빈 문자열 = 유형에 맞는 기본 스타일로 복귀
+        key = p["style_user"] or categories.style_of(p["category"])
+        s = self.suggest(p, key)
+        self.store.update_photo(pid, style=key, style_user=p["style_user"], auto=s, vals=s["values"], strength=100, edited=0)
+        self._write_thumb(pid)
+        return s
+
+    def save_edit(self, pid: int, values: dict, strength: float) -> dict:
+        p = self.get(pid)
+        clean = sanitize(values, bool(p["is_raw"]))
+        strength = min(150.0, max(0.0, float(strength)))
+        same = p["auto"] is not None and self._full(p, clean) == self._full(p, p["auto"]["values"]) and strength == 100
+        self.store.update_photo(pid, vals=clean, strength=strength, edited=int(not same))
+        self._write_thumb(pid)
+        return self.get(pid)
+
+    def _wb_untouched(self, p: dict) -> bool:
+        if not p["is_raw"]:
+            return False
+        now, base = (sanitize(v, True) for v in (self.effective(p), self.base(p)))
+        return all(now.get(k, base[k]) == base[k] for k in ("Temperature", "Tint"))
+
+    def _full(self, p: dict, values: dict) -> dict:
+        return sanitize({**self.base(p), **values}, bool(p["is_raw"]))
+
+    def render(self, pid: int, values: dict | None, strength: float | None, edge: int) -> bytes:
+        p = self.get(pid)
+        v = self.effective(p, values, strength)
+        return encode_jpeg(develop(self.pixels(p, edge), v, bool(p["is_raw"]), p["as_shot"]))
+
+    def original(self, pid: int, edge: int) -> bytes:
+        return encode_jpeg(self.pixels(self.get(pid), edge))
+
+    def render_full(self, pid: int, values: dict | None, strength: float | None, original: bool = False) -> bytes:
+        """100% 확대용. 원본 해상도로 다시 계산한다."""
+        p = self.get(pid)
+        rgb = loader.load(self.path(p)).rgb
+        if not original:
+            rgb = develop(rgb, self.effective(p, values, strength), bool(p["is_raw"]), p["as_shot"])
+        return encode_jpeg(rgb, 92)
+
+    def _thumb_path(self, pid: int, kind: str) -> Path:
+        return self.store.cache / f"thumb_{pid}_{kind}.jpg"
+
+    def _write_thumb(self, pid: int) -> None:
+        p = self.get(pid)
+        img = develop(self.pixels(p, 512), self.effective(p), bool(p["is_raw"]), p["as_shot"])
+        self._thumb_path(pid, "e").write_bytes(encode_jpeg(loader.shrink(img, 360), 84))
+
+    # --- Claude 분석 -------------------------------------------------------------
+    def start_claude(self, pids: list[int], model: str) -> dict:
+        if self.claude_job["state"] == "running":
+            raise claude_vision.ClaudeError("이미 분석하고 있어요")
+        todo = [p for p in map(self.get, pids) if not self.store.get_analysis(p["sha"], "claude", claude_vision.VERSION)]
+        self.claude_job = {"state": "running", "done": 0, "total": len(todo), "error": None, "usd": 0.0}
+        threading.Thread(target=self._claude_loop, args=(todo, model), daemon=True, name="claude").start()
+        return self.claude_job
+
+    def _claude_loop(self, photos: list[dict], model: str) -> None:
+        job, failed = self.claude_job, 0
+        for p in photos:
+            try:
+                data, use = claude_vision.analyze(self.pixels(p, ANALYSIS_EDGE), model)
+                self.store.run("INSERT INTO usage(created,model,input,output,usd) VALUES(?,?,?,?,?)",
+                               time.time(), use["model"], use["input"], use["output"], use["usd"])
+                job["usd"] += use["usd"]
+                if data:
+                    self.store.put_analysis(p["sha"], "claude", claude_vision.VERSION, data)
+                    self.enqueue(p["id"])
+                else:
+                    failed += 1
+            except claude_vision.ClaudeError as e:
+                failed += 1
+                job["error"] = str(e)
+                if e.fatal:
+                    break
+            except Exception as e:
+                failed += 1
+                job["error"] = f"분석 중 문제가 생겼어요 ({type(e).__name__})"
+            job["done"] += 1
+        if failed and not job["error"]:
+            job["error"] = f"{failed}장은 결과를 받지 못해 기존 분석을 그대로 썼어요"
+        job["state"] = "done"
+
+    # --- 라이트룸 내보내기 ----------------------------------------------------------
+    def _ready(self, pids: list[int]) -> list[dict]:
+        out = [p for p in map(self.get, pids) if p["status"] == "done" and p["vals"] is not None]
+        if not out:
+            raise embed.EmbedError("보정이 끝난 사진이 없어요")
+        return out
+
+    def _new_dir(self, *parts: str) -> Path:
+        d = embed.unique(self.export_dir.joinpath(*parts))
+        d.mkdir(parents=True)
+        return d
+
+    def send_to_lightroom(self, pids: list[int]) -> dict:
+        photos = self._ready(pids)
+        proj = self.store.one("SELECT name FROM projects WHERE id=?", photos[0]["project_id"])["name"]
+        d = self._new_dir("라이트룸 전달", safe_name(f"{proj}_{time.strftime('%Y%m%d_%H%M')}", "project"))
+        results = []
+        for p in photos:
+            try:
+                r = embed.deliver(self.path(p), d, p["name"], self.effective(p), bool(p["is_raw"]), self._wb_untouched(p))
+                results.append({"id": p["id"], "name": p["name"], "ok": True, **r})
+            except Exception as e:
+                results.append({"id": p["id"], "name": p["name"], "ok": False, "error": str(e)})
+        return {"folder": str(d), "results": results, "labels": embed.METHOD_LABELS}
+
+    def _write_preset(self, folder: Path, name: str, group: str, scope: str, values: dict, is_raw: bool, **kw) -> dict:
+        text = xmp.build_preset(values, name, group, is_raw=is_raw, **kw)
+        errs = xmp.validate(text, kind="preset", is_raw=is_raw)
+        if errs:
+            raise embed.EmbedError("프리셋 검사에 실패했어요: " + ", ".join(errs))
+        f = embed.unique(folder / (safe_name(name, "preset") + ".xmp"))
+        f.write_text(text, encoding="utf-8")
+        pid = self.store.run("INSERT INTO presets(name,grp,scope,file,temp,created) VALUES(?,?,?,?,?,?)",
+                             name, group, scope, str(f), int(scope == "photo"), time.time())
+        return {"id": pid, "name": name, "group": group, "file": f.name}
+
+    def export_presets(self, pids: list[int], scope: str, name: str | None = None) -> dict:
+        photos = self._ready(pids)
+        d = self._new_dir("프리셋", time.strftime("%Y%m%d_%H%M%S"))
+        made = []
+        if scope == "photo":
+            # 사진 한 장에만 맞는 값이라 임시 그룹에 모아 두고 나중에 한꺼번에 정리한다
+            for p in photos:
+                made.append(self._write_preset(d, f"{Path(p['name']).stem}", TEMP_GROUP, scope,
+                                               self.effective(p), bool(p["is_raw"])))
+        elif scope == "personal":
+            p = photos[0]
+            made.append(self._write_preset(d, xmp.clean_name(name or "나만의 색감"), PERSONAL_GROUP, scope, self.effective(p),
+                                           bool(p["is_raw"]), include_wb=False, include_exposure=False))
+        elif scope == "category":
+            groups: dict[str, list[dict]] = {}
+            for p in photos:
+                groups.setdefault(p["category"] or "etc", []).append(p)
+            for cat, ps in groups.items():
+                v = common_values([self.effective(p) for p in ps])
+                made.append(self._write_preset(
+                    d, f"{categories.label(cat)} 공통", STYLE_GROUPS[categories.style_of(cat)], scope, v, False,
+                    include_wb=False, include_exposure=False))
+        else:
+            raise ValueError("알 수 없는 프리셋 종류예요")
+        return {"folder": str(d), "presets": made}
+
+    def cleanup_presets(self, ids: list[int] | None = None) -> int:
+        """임시 프리셋 파일 정리. ids가 없으면 임시 프리셋 전체."""
+        rows = self.store.all("SELECT * FROM presets")
+        n = 0
+        for r in rows:
+            if (r["id"] in ids) if ids is not None else r["temp"]:
+                f = Path(r["file"])
+                if f.suffix == ".xmp" and self.export_dir in f.parents:
+                    f.unlink(missing_ok=True)
+                    if f.parent.is_dir() and not any(f.parent.iterdir()):
+                        f.parent.rmdir()
+                self.store.run("DELETE FROM presets WHERE id=?", r["id"])
+                n += 1
+        return n
+
+    def make_testkit(self) -> dict:
+        """실제 라이트룸에서 한눈에 확인할 수 있는, 일부러 과한 테스트 파일."""
+        d = self._new_dir("라이트룸 호환성 테스트")
+        card = _test_card()
+        ok, buf = cv2.imencode(".jpg", card[..., ::-1], [cv2.IMWRITE_JPEG_QUALITY, 95])
+        assert ok
+        plain = buf.tobytes()
+        look = {"Saturation": -100, "Exposure2012": 0.5, "Contrast2012": 20}
+        full = {**defaults(False), **look}
+        (d / "1_보정값이_담긴_사진.jpg").write_bytes(embed.write_jpeg_xmp(
+            plain, xmp.packet_bytes(xmp.build_edit(full, is_raw=False, raw_file_name="1.jpg"))))
+        (d / "2_프리셋을_적용해볼_사진.jpg").write_bytes(plain)
+        (d / "3_GGAEBEE_테스트_프리셋.xmp").write_text(
+            xmp.build_preset(look, "흑백으로 바뀌면 성공", "GGAEBEE TEST", is_raw=False), encoding="utf-8")
+        return {"folder": str(d)}
+
+
+def common_values(all_values: list[dict]) -> dict:
+    """여러 사진의 공통 성향. 튀는 사진에 끌려가지 않게 중앙값을 쓴다."""
+    out = {}
+    for k in all_values[0]:
+        if k in CURVES:
+            curves = [v.get(k, LINEAR_CURVE) for v in all_values]
+            out[k] = max(curves, key=lambda c: sum(c == o for o in curves))
+        else:
+            out[k] = statistics.median(v[k] for v in all_values if k in v)
+    return out
+
+
+def _test_card() -> np.ndarray:
+    h, w = 800, 1200
+    hue = np.linspace(0, 359, w, dtype=np.float32)
+    hsv = np.stack([np.broadcast_to(hue, (h, w)), np.full((h, w), 0.8, np.float32),
+                    np.broadcast_to(np.linspace(0.95, 0.35, h, dtype=np.float32)[:, None], (h, w))], 2)
+    img = (cv2.cvtColor(hsv.astype(np.float32), cv2.COLOR_HSV2RGB) * 255).astype(np.uint8)
+    img[-160:] = np.linspace(0, 255, w)[None, :, None].astype(np.uint8)
+    cv2.putText(img, "GGAEBEE TEST CARD " + uuid.uuid4().hex[:4], (40, 90), cv2.FONT_HERSHEY_SIMPLEX, 1.8, (255, 255, 255), 5)
+    return img
+
+
+def hash_file(path: Path) -> str:
+    with open(path, "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()

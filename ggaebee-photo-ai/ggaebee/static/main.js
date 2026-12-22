@@ -1,0 +1,383 @@
+import { $, $$, act, api, dialog, h, toast } from "./util.js";
+import * as viewer from "./viewer.js";
+import * as panel from "./panel.js";
+import { aiDialog, lightroomDialog, presetDialog, sendDialog, statusDialog } from "./dialogs.js";
+
+const A = { config: null, projects: [], pid: null, photos: [], sel: new Set(), cur: null, anchor: null, filter: { folder: null, type: null }, E: null, up: null, hist: new Map() };
+const photo = (id) => A.photos.find((p) => p.id === id);
+const visible = () => A.photos.filter((p) => (A.filter.folder == null || p.folder === A.filter.folder) && (A.filter.type == null || (p.category || "") === A.filter.type));
+const catLabel = (k) => A.config.categories.find((c) => c.key === k)?.label || "미분류";
+const targets = () => (A.sel.size ? [...A.sel] : A.cur ? [A.cur] : []);
+
+// --- 테마 ---
+function setTheme(t) {
+  document.documentElement.dataset.theme = t;
+  $("#btn-theme").textContent = t === "dark" ? "밝은 테마" : "어두운 테마";
+  localStorage.setItem("theme", t);
+}
+setTheme(localStorage.getItem("theme") === "light" ? "light" : "dark");
+$("#btn-theme").onclick = () => setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
+
+// --- 편집 상태와 저장 ---
+let saveTimer = null, saving = Promise.resolve();
+const snap = (e) => ({ values: structuredClone(e.values), strength: e.strength });
+function flush() {
+  if (!saveTimer) return saving;
+  clearTimeout(saveTimer); saveTimer = null;
+  const e = A.E, body = snap(e);
+  saving = saving.then(async () => {
+    A.saving = true;
+    try { merge([await api(`/photos/${e.id}/edit`, { method: "PUT", json: body })]); }
+    catch (err) { toast(`수정한 내용을 저장하지 못했어요. ${err.message}`, true); }
+    finally { A.saving = false; }
+  });
+  return saving;
+}
+function changed(done) {
+  const e = A.E;
+  viewer.render(e.values, e.strength, !done);
+  if (done) {
+    // 키보드로 같은 슬라이더를 이어서 움직이면 되돌리기 한 번으로 묶는다
+    const now = snap(e), diff = Object.keys(now.values).filter((k) => JSON.stringify(now.values[k]) !== JSON.stringify(e.last.values[k])).join() || "strength";
+    const t = Date.now(), same = e.diff === diff && t - e.at < 700 && e.undo.length;
+    e.diff = diff; e.at = t;
+    if (!same) e.undo.push(e.last);
+    if (e.undo.length > 60) e.undo.shift();
+    e.redo.length = 0; e.last = now;
+    clearTimeout(saveTimer); saveTimer = setTimeout(flush, 500);
+    undoButtons();
+  }
+}
+function restore(from, to) {
+  const e = A.E;
+  if (!e?.values || !from.length) return;
+  to.push(snap(e));
+  Object.assign(e, structuredClone(from.pop())); e.last = snap(e); e.diff = null;
+  panel.refresh(); viewer.render(e.values, e.strength);
+  clearTimeout(saveTimer); saveTimer = setTimeout(flush, 500);
+  undoButtons();
+}
+function undoButtons() {
+  if ($("#undo")) { $("#undo").disabled = !A.E?.undo.length; $("#redo").disabled = !A.E?.redo.length; }
+}
+async function serverChange(fn) {       // 서버가 값을 새로 계산하는 동작도 되돌릴 수 있게
+  await flush();
+  const e = A.E, before = e.values ? snap(e) : null;
+  await fn(e.id);
+  if (before && A.E === e) { e.undo.push(before); e.redo.length = 0; }
+  await loadDetail(e.id);
+  await refreshPhotos();
+}
+
+async function loadDetail(id) {
+  const d = await api(`/photos/${id}`);
+  if (A.cur !== id) return;
+  const old = A.hist.get(id) || { undo: [], redo: [] };
+  A.E = { id, detail: d, values: d.values, base: d.base, strength: d.strength, undo: old.undo, redo: old.redo };
+  A.E.last = d.values ? snap(A.E) : null;
+  A.hist.set(id, A.E);
+  viewer.open(photo(id) || d);
+  panel.show(A.E);
+  if (d.values) viewer.render(d.values, d.strength);
+  undoButtons();
+  if (viewer.mode() === "styles") styleCards();
+}
+
+async function select(id, ev) {
+  const list = visible().map((p) => p.id);
+  if (ev?.shiftKey && A.anchor) {
+    const [a, b] = [list.indexOf(A.anchor), list.indexOf(id)].sort((x, y) => x - y);
+    A.sel = new Set(list.slice(Math.max(0, a), b + 1));
+  } else if (ev?.ctrlKey || ev?.metaKey) {
+    A.sel.has(id) && A.sel.size > 1 ? A.sel.delete(id) : A.sel.add(id);
+    A.anchor = id;
+  } else { A.sel = new Set(id ? [id] : []); A.anchor = id; }
+  const next = A.sel.has(id) ? id : [...A.sel][0] ?? null;
+  if (next !== A.cur) {
+    flush();
+    A.cur = next; A.E = null;
+    viewer.open(photo(next));
+    if (next) await loadDetail(next); else panel.show(null);
+  }
+  paintSelection();
+}
+
+// --- 목록 그리기 ---
+const thumbs = $("#thumbs"), nodes = new Map();
+const src = (p, k) => `/api/photos/${p.id}/thumb/${k}?r=${k === "e" ? p.rev : 0}`;
+function thumbNode(p) {
+  let n = nodes.get(p.id);
+  if (!n) {
+    n = h("button", { className: "th", role: "option", onclick: (e) => act(() => select(p.id, e))(), ondragstart: (e) => e.preventDefault() }, h("img", { alt: "", loading: "lazy", draggable: false }), h("b"), h("span"));
+    nodes.set(p.id, n);
+  }
+  const key = `${p.rev}|${p.status}|${p.category}`;
+  if (n.dataset.k !== key) {
+    n.dataset.k = key;
+    const [img, b, s] = n.children;
+    if (p.status === "done") img.src = src(p, "e"); 
+    b.textContent = { queued: "대기", working: "분석 중", error: "오류", done: p.edited ? "수정함" : "" }[p.status];
+    b.hidden = !b.textContent;
+    s.textContent = p.status === "error" ? p.name : p.category ? catLabel(p.category) : p.name;
+    n.title = p.error ? `${p.name}\n${p.error}` : p.name;
+    n.setAttribute("aria-label", `${p.name}, ${b.textContent || "보정 완료"}`);
+    n.classList.toggle("error", p.status === "error");
+  }
+  return n;
+}
+function paintSelection() {
+  for (const [id, n] of nodes) { n.classList.toggle("sel", A.sel.has(id)); n.classList.toggle("cur", id === A.cur); n.setAttribute("aria-selected", A.sel.has(id)); }
+  nodes.get(A.cur)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  const v = visible();
+  $("#strip-info").textContent = A.photos.length ? `${v.length}장${v.length < A.photos.length ? ` (전체 ${A.photos.length}장)` : ""} · ${A.sel.size}장 선택` : "";
+  buttons();
+}
+function paintList() {
+  const v = visible(), want = v.map(thumbNode);
+  if (want.length !== thumbs.children.length || want.some((n, i) => thumbs.children[i] !== n)) thumbs.replaceChildren(...want);
+  $("#empty").hidden = A.photos.length > 0;
+  sidebar(); paintSelection(); progress();
+  if (viewer.mode() === "grid") gridCards();
+}
+function sidebar() {
+  const row = (on, text, n, click, more) => h("li", { className: on ? "on" : "" }, h("button", { onclick: click }, h("span", {}, text), h("em", {}, String(n))), more);
+  $("#projects").replaceChildren(...A.projects.map((p) => row(p.id === A.pid, p.name, p.id === A.pid ? A.photos.length : p.photos, act(() => openProject(p.id)),
+    h("button", { className: "more", "aria-label": `${p.name} 관리`, onclick: act(() => manageProject(p)) }, "관리"))));
+  const box = (key, id, all, label) => {
+    const count = new Map(); A.photos.forEach((p) => { const k = key === "folder" ? p.folder : p.category || ""; count.set(k, (count.get(k) || 0) + 1); });
+    $(`#${id}-box`).hidden = key === "folder" ? count.size < 2 : !A.photos.length;
+    const pick = (v) => () => { A.filter[key] = v; paintList(); };
+    $(`#${id}`).replaceChildren(row(A.filter[key] == null, all, A.photos.length, pick(null)), ...[...count].sort((a, b) => b[1] - a[1]).map(([k, n]) => row(A.filter[key] === k, label(k), n, pick(k))));
+  };
+  box("folder", "folders", "모든 폴더", (k) => k || "폴더 없음");
+  box("type", "types", "모든 유형", catLabel);
+}
+function buttons() {
+  for (const b of $$("[data-need]")) b.disabled = b.dataset.need === "sel" ? !A.sel.size : !A.photos.length;
+  undoButtons();
+}
+document.addEventListener("refresh-buttons", buttons);
+function progress() {
+  const box = $("#progress"), busy = A.photos.filter((p) => ["queued", "working"].includes(p.status)).length;
+  let text, pct;
+  if (A.up) { pct = A.up.done / A.up.total; text = `업로드 ${A.up.done} / ${A.up.total}`; }
+  else if (busy) { pct = 1 - busy / A.photos.length; text = `분석·보정 ${A.photos.length - busy} / ${A.photos.length}`; }
+  box.hidden = !text;
+  if (text) { box.children[0].style.setProperty("--p", `${Math.round(pct * 100)}%`); box.children[1].textContent = text; }
+}
+
+// --- 카드 보기: 전체 전후 비교 · 스타일 비교 ---
+let gridKey = "";
+function gridCards() {
+  const key = visible().map((p) => `${p.id}:${p.rev}:${p.status}:${p.category}`).join() + A.cur;
+  if (key === gridKey && $("#cards").children.length) return;
+  gridKey = key;
+  $("#cards").replaceChildren(...visible().filter((p) => p.status === "done").map((p) => h("button", { className: "card" + (p.id === A.cur ? " on" : ""), onclick: act(async () => { await select(p.id); setMode("split"); }) },
+    h("div", { className: "pics two" }, h("img", { src: src(p, "o"), alt: "원본", loading: "lazy" }), h("img", { src: src(p, "e"), alt: "보정본", loading: "lazy" })),
+    h("div", {}, p.name, h("small", {}, `${catLabel(p.category)} · 왼쪽 원본, 오른쪽 보정본`)))));
+}
+let styleRun = 0;
+async function styleCards() {
+  const run = ++styleRun, e = A.E, box = $("#cards");
+  gridKey = "";
+  if (!e?.values) { box.replaceChildren(); return; }
+  box.replaceChildren(h("p", {}, "스타일마다 이 사진에 맞는 값을 계산하는 중이에요."));
+  const cards = [];
+  for (const s of A.config.styles) {
+    let r; try { r = await api(`/photos/${e.id}/style/${s.key}`); } catch (err) { toast(err.message, true); return; }
+    if (run !== styleRun || A.E !== e || viewer.mode() !== "styles") return;
+    cards.push(h("button", { className: "card" + (e.detail.style === s.key ? " on" : ""), onclick: act(async () => { await serverChange((id) => api(`/photos/${id}/auto`, { method: "POST", json: { style: s.key } })); setMode("split"); }) },
+      h("div", { className: "pics" }, h("img", { src: r.image, alt: s.label })), h("div", {}, s.label, h("small", {}, s.note))));
+    box.replaceChildren(...cards);
+  }
+}
+function setMode(m) {
+  viewer.setMode(m);
+  if (m === "grid") gridCards();
+  if (m === "styles") styleCards();
+}
+$$("#modes button").forEach((b) => (b.onclick = () => setMode(b.dataset.mode)));
+
+// --- 서버와 맞추기 ---
+function merge(list) { for (const p of list) { const i = A.photos.findIndex((q) => q.id === p.id); if (i >= 0) A.photos[i] = p; } paintList(); }
+async function refreshPhotos() {
+  if (!A.pid) return;
+  const pid = A.pid, list = await api(`/projects/${pid}/photos`);
+  if (pid !== A.pid) return;
+  const was = A.cur && photo(A.cur);
+  A.photos = list;
+  for (const id of nodes.keys()) if (!photo(id)) nodes.delete(id);
+  for (const id of [...A.sel]) if (!photo(id)) A.sel.delete(id);
+  paintList();
+  const now = A.cur && photo(A.cur);
+  if (A.cur && !now) await select(null);
+  if (!A.cur) { const first = visible().find((p) => p.status === "done"); if (first) await select(first.id); }
+  else if (now && was && ["done", "error"].includes(now.status) && !saveTimer && !A.saving &&
+    (now.status !== was.status || now.rev !== was.rev || now.category !== was.category)) await loadDetail(A.cur);
+}
+let ticking = false;
+setInterval(async () => {
+  const busy = A.up || A.photos.some((p) => ["queued", "working"].includes(p.status));
+  if (ticking || !busy || document.hidden) return;
+  ticking = true;
+  try { await refreshPhotos(); } catch { /* 다음 차례에 다시 시도 */ } finally { ticking = false; }
+}, 900);
+
+// --- 프로젝트 ---
+async function loadProjects() { A.projects = await api("/projects"); }
+async function openProject(id) {
+  await flush();
+  Object.assign(A, { pid: id, photos: [], sel: new Set(), cur: null, E: null, filter: { folder: null, type: null } });
+  nodes.clear(); viewer.open(null); panel.show(null);
+  if (id) localStorage.setItem("project", id);
+  await refreshPhotos(); paintList();
+}
+async function askName(title, value, ok) {
+  const i = h("input", { type: "text", id: "ask-name", maxLength: 80, value, autofocus: true, placeholder: "예: 녹향뭉티기" });
+  const r = await dialog(title, h("label", { className: "fields" }, "이름", i), [["취소", null], [ok, "ok", "primary"]]);
+  return r && i.value.trim();
+}
+async function newProject() {
+  const name = await askName("새 프로젝트", "", "만들기");
+  if (!name) return false;
+  const { id } = await api("/projects", { method: "POST", json: { name } });
+  await loadProjects(); await openProject(id);
+  return true;
+}
+async function manageProject(p) {
+  const i = h("input", { type: "text", maxLength: 80, value: p.name });
+  const r = await dialog("프로젝트 관리", h("label", { className: "fields" }, "이름", i), [["프로젝트 삭제", "del", "danger"], ["취소", null], ["이름 저장", "ok", "primary"]]);
+  if (r === "ok" && i.value.trim()) await api(`/projects/${p.id}`, { method: "PATCH", json: { name: i.value.trim() } });
+  else if (r === "del") {
+    const n = p.id === A.pid ? A.photos.length : p.photos;
+    if (!(await dialog(`'${p.name}' 프로젝트를 삭제할까요?`, h("p", {}, `이 프로그램에 복사해 둔 사진 ${n}장과 보정 기록이 지워져요. 내 컴퓨터의 원본 사진과 이미 내보낸 파일은 그대로예요.`), [["취소", null], ["삭제", "ok", "danger"]]))) return;
+    if (p.id === A.pid) { clearTimeout(saveTimer); saveTimer = null; }
+    await api(`/projects/${p.id}`, { method: "DELETE" });
+    if (p.id === A.pid) { await loadProjects(); await openProject(A.projects[0]?.id ?? null); return; }
+  } else return;
+  await loadProjects(); sidebar();
+}
+$("#btn-new-project").onclick = act(newProject);
+
+// --- 업로드 ---
+async function upload(items) {
+  const ok = items.filter(({ name }) => A.config.extensions.includes(name.slice(name.lastIndexOf(".")).toLowerCase()));
+  const skipped = items.filter((i) => !ok.includes(i) && !/(^|\/)(\.|Thumbs\.db|desktop\.ini)/.test(i.path)).length;
+  if (!ok.length) throw new Error("올릴 수 있는 사진이 없어요. JPG, PNG, HEIC, WebP, DNG, 카메라 RAW를 골라 주세요.");
+  if (!A.pid) {
+    const { id } = await api("/projects", { method: "POST", json: { name: ok[0].path.includes("/") ? ok[0].path.split("/")[0] : `${new Date().toLocaleDateString("ko-KR")} 사진` } });
+    await loadProjects(); await openProject(id);
+  }
+  if (A.up) { A.up.queue.push(...ok); A.up.total += ok.length; return; }
+  const up = (A.up = { queue: [...ok], total: ok.length, done: 0, dup: 0, bad: [], pid: A.pid });
+  const worker = async () => {
+    for (let it; (it = up.queue.shift()); ) {
+      try {
+        const file = it.file || (await new Promise((y, n) => it.entry.file(y, n)));
+        await file.slice(0, 1).arrayBuffer().catch(() => { throw new Error("파일을 읽을 수 없어요. 옮겨졌거나 클라우드에만 있는 사진일 수 있어요."); });
+        const r = await api(`/projects/${up.pid}/photos`, { method: "POST", body: file, headers: { "X-Filename": encodeURIComponent(it.path), "Content-Type": "application/octet-stream" } });
+        if (r.duplicate) up.dup++;
+      } catch (e) { up.bad.push(`${it.name}: ${e.message}`); }
+      up.done++; progress();
+    }
+  };
+  progress();
+  await Promise.all([worker(), worker(), worker()]);
+  A.up = null;
+  await loadProjects(); await refreshPhotos();
+  const extra = [up.dup && `중복 ${up.dup}장은 건너뛰었어요`, skipped && `지원하지 않는 파일 ${skipped}개는 뺐어요`].filter(Boolean).join(", ");
+  toast(`${up.done - up.dup - up.bad.length}장을 올렸어요.${extra ? ` ${extra}.` : ""}`);
+  if (up.bad.length) dialog(`${up.bad.length}장을 올리지 못했어요`, h("ul", { className: "scroll" }, up.bad.map((b) => h("li", {}, b))));
+}
+const fromInput = (e) => { const l = [...e.target.files].map((file) => ({ file, name: file.name, path: file.webkitRelativePath || file.name })); e.target.value = ""; if (l.length) act(() => upload(l))(); };
+$("#in-files").onchange = $("#in-folder").onchange = fromInput;
+const pickFiles = () => { $("#in-files").accept = A.config.extensions.join(","); $("#in-files").click(); };
+$("#btn-upload").onclick = $("#empty-upload").onclick = pickFiles;
+$("#btn-folder").onclick = () => $("#in-folder").click();
+async function walk(entry, path = "") {
+  const full = path + entry.name;
+  if (entry.isFile) return [{ entry, name: entry.name, path: full }];
+  const rd = entry.createReader(), out = [];
+  for (;;) {      // readEntries는 한 번에 100개까지만 준다
+    const batch = await new Promise((y, n) => rd.readEntries(y, n));
+    if (!batch.length) break;
+    for (const e of batch) out.push(...(await walk(e, full + "/")));
+  }
+  return out;
+}
+let depth = 0;
+const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes("Files");
+addEventListener("dragenter", (e) => { if (hasFiles(e)) { depth++; $("#drop").hidden = false; } });
+addEventListener("dragleave", (e) => { if (hasFiles(e) && --depth <= 0) { depth = 0; $("#drop").hidden = true; } });
+addEventListener("dragover", (e) => { if (hasFiles(e)) e.preventDefault(); });
+addEventListener("drop", (e) => {
+  if (!hasFiles(e)) return;
+  e.preventDefault(); depth = 0; $("#drop").hidden = true;
+  const entries = [...e.dataTransfer.items].map((i) => i.webkitGetAsEntry?.()).filter(Boolean), files = [...e.dataTransfer.files];
+  act(async () => upload(entries.length ? (await Promise.all(entries.map((x) => walk(x)))).flat() : files.map((file) => ({ file, name: file.name, path: file.name }))))();
+});
+
+// --- 주요 버튼 ---
+async function batchAuto(ids) {
+  await flush();
+  const edited = ids.filter((i) => photo(i)?.edited).length;
+  let overwrite = false;
+  if (edited) {
+    const r = await dialog("직접 수정한 사진이 있어요", h("p", {}, `${edited}장은 직접 값을 고친 사진이에요. 이 사진들도 AI 보정값으로 바꿀까요?`), [["취소", null], ["모두 바꾸기", "all"], ["수정한 사진은 그대로", "keep", "primary"]]);
+    if (!r) return;
+    overwrite = r === "all";
+  }
+  const r = await api("/auto", { method: "POST", json: { ids, overwrite_edits: overwrite } });
+  toast(r.queued ? `${r.queued}장을 사진마다 따로 계산해서 보정할게요.` : "새로 보정할 사진이 없어요.");
+  await refreshPhotos();
+}
+$("#btn-auto").onclick = act(() => batchAuto(targets()));
+$("#btn-auto-all").onclick = act(() => batchAuto(A.photos.map((p) => p.id)));
+$("#btn-lightroom").onclick = act(async () => { await flush(); await sendDialog(A, targets()); });
+$("#btn-preset").onclick = act(async () => { await flush(); await presetDialog(A, targets()); });
+$("#btn-lr-help").onclick = act(() => lightroomDialog());
+$("#btn-ai").onclick = act(() => aiDialog(A, targets(), refreshPhotos));
+$("#btn-status").onclick = act(() => statusDialog());
+$("#btn-select-all").onclick = () => { A.sel = new Set(visible().map((p) => p.id)); paintSelection(); };
+$("#btn-remove").onclick = act(async () => {
+  const ids = targets();
+  if (!(await dialog(`${ids.length}장을 목록에서 뺄까요?`, h("p", {}, "이 프로그램의 복사본과 보정 기록만 지워져요. 내 컴퓨터의 원본 사진은 그대로예요."), [["취소", null], ["목록에서 빼기", "ok", "danger"]]))) return;
+  clearTimeout(saveTimer); saveTimer = null;
+  for (const id of ids) await api(`/photos/${id}`, { method: "DELETE" });
+  A.cur = null; A.E = null; A.sel.clear();
+  await refreshPhotos();
+  if (!A.photos.length) { viewer.open(null); panel.show(null); }
+});
+$("#zoom-full").onclick = act(async () => { if (A.E?.values) await viewer.zoomFull(A.E.values, A.E.strength); });
+
+addEventListener("keydown", (e) => {
+  if ($("#dialog").open || /INPUT|SELECT|TEXTAREA/.test(e.target.tagName) && e.target.type !== "range") return;
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") { e.preventDefault(); const x = A.E; if (x) e.shiftKey ? restore(x.redo, x.undo) : restore(x.undo, x.redo); return; }
+  if (e.target.type === "range" || e.ctrlKey || e.metaKey || e.altKey) return;
+  const step = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+  if (step) { const v = visible(), n = v[v.findIndex((p) => p.id === A.cur) + step]; if (n) { e.preventDefault(); act(() => select(n.id))(); } }
+});
+addEventListener("beforeunload", (e) => { if (A.up || saveTimer) { flush(); e.preventDefault(); } });
+
+// --- 시작 ---
+act(async () => {
+  viewer.open(null); setMode("edit");
+  A.config = await api("/config");
+  viewer.setOnImage(panel.drawHistogram);
+  panel.init(A.config, {
+    change: changed,
+    undo: () => restore(A.E.undo, A.E.redo), redo: () => restore(A.E.redo, A.E.undo),
+    reset: () => { const e = A.E; e.values = structuredClone(e.base); e.strength = 100; changed(true); panel.refresh(); },
+    regenerate: act(() => serverChange((id) => api(`/photos/${id}/auto`, { method: "POST", json: {} }))),
+    style: (s) => act(() => serverChange((id) => api(`/photos/${id}/auto`, { method: "POST", json: { style: s } })))(),
+    category: (c) => act(async () => {
+      const keep = A.E.detail.edited;
+      await serverChange((id) => api(`/photos/${id}`, { method: "PATCH", json: { category: c } }));
+      if (keep) toast("직접 수정한 값은 그대로 뒀어요. 새 유형에 맞추려면 'AI 보정 다시'를 눌러 주세요.");
+    })(),
+  });
+  panel.show(null);
+  await loadProjects();
+  const last = Number(localStorage.getItem("project"));
+  await openProject(A.projects.find((p) => p.id === last)?.id ?? A.projects[0]?.id ?? null);
+})();
