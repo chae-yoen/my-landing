@@ -325,11 +325,12 @@ class Studio:
         with self._big:
             return encode_jpeg(self._develop_full(p, {} if original else self.effective(p, values, strength)), 92)
 
-    def _develop_full(self, p: dict, values: dict) -> np.ndarray:
+    def _develop_full(self, p: dict, values: dict, edge: int | None = None) -> np.ndarray:
+        """edge를 주면 먼저 줄인 뒤에 계산한다. 화면의 미리보기와 같은 방식이고 훨씬 빠르다."""
         if self._lean:
             self.clip.release()
             _trim()
-        px = loader.open_pixels(self.path(p))
+        px = loader.open_pixels(self.path(p), edge)
         try:
             return develop_large(px.rgb, px.to_float, values, bool(p["is_raw"]), p["as_shot"])
         finally:
@@ -340,10 +341,7 @@ class Studio:
         """보정을 입힌 새 JPG. 촬영 정보는 남기고, edge를 주면 긴 변을 거기까지 줄인다."""
         src = self.path(p)
         with self._big:
-            img = loader.shrink(self._develop_full(p, self.effective(p)), edge)
-            if img.dtype != np.uint8:
-                img = (np.clip(img, 0, 255) + 0.5).astype(np.uint8)
-            return finals.encode_final(img, src, no_gps, (p["origin"] or {}).get("created"))
+            return finals.encode_final(self._develop_full(p, self.effective(p), edge), src, no_gps, (p["origin"] or {}).get("created"))
 
     def _thumb_path(self, pid: int, kind: str) -> Path:
         return self.store.cache / f"thumb_{pid}_{kind}.jpg"

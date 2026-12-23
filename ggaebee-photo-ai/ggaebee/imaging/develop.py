@@ -13,6 +13,7 @@ import cv2
 import numpy as np
 
 from ..params import COLORS, CURVES, LINEAR_CURVE
+from . import fast
 from . import whitebalance as wb
 
 LUMA = np.array([0.2126, 0.7152, 0.0722], np.float32)
@@ -176,6 +177,27 @@ def _hue_table(v, prefix):
     return np.interp(np.linspace(0, 360, 721), _HUE_CENTERS, np.append(vals, vals[0])).astype(np.float32) / 100
 
 
+def _look(v, luts):
+    """C 계산에 넘길 값 묶음. 뒤의 목록은 계산이 끝날 때까지 붙잡고 있어야 하는 표들이다."""
+    k = fast.Look(tex=v.get("Texture", 0) / 100, cla=v.get("Clarity2012", 0) / 100, deh=v.get("Dehaze", 0) / 100,
+                  vib=v.get("Vibrance", 0) / 100, sat=v.get("Saturation", 0) / 100)
+    tables = [_hue_table(v, p) for p in ("HueAdjustment", "SaturationAdjustment", "LuminanceAdjustment")]
+    for name, t in zip(("hue", "hsat", "hlum"), tables):
+        if t is not None:
+            setattr(k, name, fast.ptr(t))
+    k.has_color = bool(k.vib or k.sat or any(t is not None for t in tables))
+    for ch, lut in luts:
+        k.curve[ch + 1] = fast.ptr(lut)
+    k.mid = 0.5 - v.get("SplitToningBalance", 0) / 100 * 0.25
+    k.width = 0.15 + 0.35 * v.get("ColorGradeBlending", 50) / 100
+    for i, (hue, sat, lum, _) in enumerate(_ZONES):
+        s, b = v.get(sat, 0) / 100, v.get(lum, 0) / 100
+        if s or b:
+            k.has_grade = 1
+            k.tint[3 * i:3 * i + 3] = _tint(v.get(hue, 0), s, b).tolist()
+    return k, tables, luts
+
+
 def _color(img, v):
     vib, sat = v.get("Vibrance", 0) / 100, v.get("Saturation", 0) / 100
     h_t, s_t, l_t = (_hue_table(v, p) for p in ("HueAdjustment", "SaturationAdjustment", "LuminanceAdjustment"))
@@ -207,14 +229,21 @@ def _color(img, v):
     return np.clip(out, 0, 1).astype(np.float32)
 
 
+_ZONES = [
+    ("SplitToningShadowHue", "SplitToningShadowSaturation", "ColorGradeShadowLum", "s"),
+    ("ColorGradeMidtoneHue", "ColorGradeMidtoneSat", "ColorGradeMidtoneLum", "m"),
+    ("SplitToningHighlightHue", "SplitToningHighlightSaturation", "ColorGradeHighlightLum", "h"),
+    ("ColorGradeGlobalHue", "ColorGradeGlobalSat", "ColorGradeGlobalLum", "g"),
+]
+
+
+def _tint(hue, s, b):
+    c = cv2.cvtColor(np.array([[[float(hue) % 360, 1, 1]]], np.float32), cv2.COLOR_HSV2RGB)[0, 0]
+    return (c - float(c @ LUMA)) * s * 0.28 + b * 0.18
+
+
 def _grading(img, v):
-    zones = [
-        ("SplitToningShadowHue", "SplitToningShadowSaturation", "ColorGradeShadowLum", "s"),
-        ("ColorGradeMidtoneHue", "ColorGradeMidtoneSat", "ColorGradeMidtoneLum", "m"),
-        ("SplitToningHighlightHue", "SplitToningHighlightSaturation", "ColorGradeHighlightLum", "h"),
-        ("ColorGradeGlobalHue", "ColorGradeGlobalSat", "ColorGradeGlobalLum", "g"),
-    ]
-    if not any(v.get(s) or v.get(lum) for _, s, lum, _ in zones):
+    if not any(v.get(s) or v.get(lum) for _, s, lum, _ in _ZONES):
         return img
     y = luma(img)
     mid = 0.5 - v.get("SplitToningBalance", 0) / 100 * 0.25
@@ -222,13 +251,12 @@ def _grading(img, v):
     hi = smoothstep(mid - width, mid + width, y)
     masks = {"h": hi, "s": 1 - hi, "m": np.clip(1 - np.abs(2 * y - 1), 0, 1), "g": np.ones_like(y)}
     out = img
-    for hue, sat, lum, m in zones:
+    for hue, sat, lum, m in _ZONES:
         s, b = v.get(sat, 0) / 100, v.get(lum, 0) / 100
         if not s and not b:
             continue
-        c = cv2.cvtColor(np.array([[[float(v.get(hue, 0)) % 360, 1, 1]]], np.float32), cv2.COLOR_HSV2RGB)[0, 0]
-        tint = (c - float(c @ LUMA)) * s * 0.28 + b * 0.18
-        out = out + masks[m][..., None] * (4 * y * (1 - y))[..., None] ** 0.5 * tint
+        tint = _tint(v.get(hue, 0), s, b)
+        out = out + masks[m][..., None] * (4 * y * (1 - y))[..., None].clip(0) ** 0.5 * tint
     return np.clip(out, 0, 1).astype(np.float32)
 
 
@@ -247,11 +275,18 @@ def _detail(img, v, unit):
         img = np.clip(cv2.cvtColor(cv2.merge([y, cr, cb]), cv2.COLOR_YCrCb2RGB), 0, 1)
     if sh:
         y = luma(img)
-        d = y - cv2.GaussianBlur(y, (0, 0), max(0.45, v.get("SharpenRadius", 1) * unit))
-        mask = v.get("SharpenEdgeMasking", 0) / 100
+        blur = cv2.GaussianBlur(y, (0, 0), max(0.45, v.get("SharpenRadius", 1) * unit))
+        mask, edge = v.get("SharpenEdgeMasking", 0) / 100, None
         if mask:
             g = cv2.magnitude(cv2.Sobel(y, cv2.CV_32F, 1, 0), cv2.Sobel(y, cv2.CV_32F, 0, 1))
-            d = d * (1 - mask + mask * smoothstep(0.03, 0.03 + 0.4 * mask, cv2.GaussianBlur(g, (0, 0), 1.2)))
+            edge = np.float32(1 - mask) + np.float32(mask) * smoothstep(0.03, 0.03 + 0.4 * mask, cv2.GaussianBlur(g, (0, 0), 1.2))
+        if fast.C:
+            img = np.ascontiguousarray(img)
+            _strips(lambda s: fast.C.gg_sharpen(fast.ptr(img[s]), fast.ptr(y[s]), fast.ptr(blur[s]), None if edge is None else fast.ptr(edge[s]), y[s].size, sh * 2.2), len(y))
+            return img
+        d = y - blur
+        if mask:
+            d = d * edge
         img = np.clip(img + (np.clip(d, -0.12, 0.12) * sh * 2.2)[..., None], 0, 1)
     return img
 
@@ -269,19 +304,22 @@ def develop_large(pixels: np.ndarray, to_float, values: dict, is_raw: bool = Fal
     unit = max(h, w) / 2000
     # 넓게 보는 계산(명료도 등)이 띠 경계에서 어긋나지 않을 만큼 위아래를 더 읽는다
     pad = int(60 * unit) + 16
-    step = max(256, pad)
+    # 띠가 두꺼울수록 겹쳐 읽는 낭비가 적다. 한 번에 약 400만 화소까지만 올린다
+    step = max(256, pad, 4_000_000 // w - 2 * pad)
     out = np.empty((h, w, 3), np.uint8)
     for a in range(0, h, step):
         b, a0, b0 = min(h, a + step), max(0, a - pad), min(h, a + step + pad)
-        part = develop(to_float(pixels[a0:b0]), values, is_raw, as_shot, frame=(h, a0))
-        out[a:b] = part[a - a0:b - a0] * 255 + 0.5
+        part = develop(to_float(pixels[a0:b0]), values, is_raw, as_shot, frame=(h, a0), keep=(a - a0, b - a0))
+        out[a:b] = cv2.convertScaleAbs(part, alpha=255)
     return out
 
 
-def develop(img: np.ndarray, values: dict, is_raw: bool = False, as_shot=None, frame: tuple[int, int] | None = None) -> np.ndarray:
+def develop(img: np.ndarray, values: dict, is_raw: bool = False, as_shot=None, frame: tuple[int, int] | None = None,
+            keep: tuple[int, int] | None = None) -> np.ndarray:
     """sRGB float32(0~1) 사진에 보정값을 적용해 같은 형식으로 돌려준다.
 
-    img가 큰 사진의 일부면 frame에 (전체 높이, 이 부분이 시작하는 줄)을 넣는다."""
+    img가 큰 사진의 일부면 frame에 (전체 높이, 이 부분이 시작하는 줄)을 넣는다.
+    keep=(처음, 끝)이면 그 줄들만 돌려준다. 나머지는 둘레를 볼 때만 쓰므로 뒤쪽 계산을 건너뛴다."""
     v = values
     src = np.ascontiguousarray(img, np.float32)
     h, w = src.shape[:2]
@@ -295,7 +333,11 @@ def develop(img: np.ndarray, values: dict, is_raw: bool = False, as_shot=None, f
     if g is not None or ev != 1:
         mul = (np.ones(3, np.float32) if g is None else g.astype(np.float32)) * np.float32(ev)
 
+        mul = np.ascontiguousarray(mul, np.float32)
+
         def expose(s):
+            if fast.C:
+                return fast.C.gg_expose(fast.ptr(src[s]), fast.ptr(out[s]), out[s].size // 3, fast.ptr(mul), float(mul.max()), fast.ptr(_TO_LIN), fast.ptr(_TO_GAM))
             out[s] = to_gamma(_shoulder(to_linear(src[s]) * mul, float(mul.max())))
         _strips(expose, h)
 
@@ -307,7 +349,11 @@ def develop(img: np.ndarray, values: dict, is_raw: bool = False, as_shot=None, f
         q = np.linspace(0, 1, 4096)
         con_lut = (q - 0.75 * con * np.sin(2 * np.pi * q) / (2 * np.pi)).astype(np.float32)
 
+        amounts = np.array([v.get(k, 0) / 100 for k in ("Highlights2012", "Shadows2012", "Whites2012", "Blacks2012")], np.float32)
+
         def tone(s):
+            if fast.C:
+                return fast.C.gg_tone(fast.ptr(out[s]), fast.ptr(base[s]) if zones else None, out[s].size // 3, fast.ptr(amounts), fast.ptr(con_lut) if con else None)
             part = _tone(out[s], base[s], v) if zones else out[s]
             out[s] = _take(con_lut, part) if con else part
         _strips(tone, h)
@@ -329,8 +375,20 @@ def develop(img: np.ndarray, values: dict, is_raw: bool = False, as_shot=None, f
             luts.append((i - 1, curve_lut(pts, 4096)))
     vig = v.get("PostCropVignetteAmount", 0) / 100
     at = lambda a, s: None if a is None else a[s]  # noqa: E731
+    first = last = None
+    if keep:            # 노이즈 감소와 선명도가 둘레를 조금 더 본다
+        more = int(24 * unit) + 8
+        first, last = max(0, keep[0] - more), min(h, keep[1] + more)
+        out, y, veil, coarse, fine = (at(a, slice(first, last)) for a in (out, y, veil, coarse, fine))
+        h, top = last - first, top + first
+    look = _look(v, luts) if fast.C else None
 
     def color(s):
+        if fast.C:
+            fast.C.gg_color(fast.ptr(out[s]), *(fast.ptr(at(a, s)) for a in (y, veil, coarse, fine)), out[s].size // 3, look[0])
+            if vig:
+                out[s] = _vignette(out[s], vig, s, full_h, w, top)
+            return
         part = _presence(out[s], at(y, s), at(veil, s), at(coarse, s), at(fine, s), v)
         for ch, lut in luts:
             if ch < 0:
@@ -343,4 +401,7 @@ def develop(img: np.ndarray, values: dict, is_raw: bool = False, as_shot=None, f
     _strips(color, h)
 
     # 4) 노이즈 감소 · 선명도
-    return np.clip(_detail(out, v, unit), 0, 1).astype(np.float32)
+    out = _detail(out, v, unit)
+    if keep:
+        out = out[keep[0] - first:keep[1] - first]
+    return np.clip(out, 0, 1, out=out) if out.dtype == np.float32 else np.clip(out, 0, 1).astype(np.float32)
