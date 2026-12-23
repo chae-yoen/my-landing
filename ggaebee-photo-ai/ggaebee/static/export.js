@@ -12,7 +12,7 @@ export async function exportDialog(A, ids) {
   const [box, who] = scopeRadio(A, ids), project = A.projects.find((p) => p.id === A.pid)?.name || "";
   // 여러 장을 직접 고르지 않았으면 전체가 기본이다 (지금 보는 한 장만 나가면 놀란다)
   const all = $("input[value=all]", box);
-  if (ids.length < 2 && !all.disabled) all.checked = true;
+  if (!A.picking && !all.disabled) all.checked = true;
   const prefix = h("input", { type: "text", maxLength: 60, id: "ex-prefix", value: project, "aria-label": "가게 이름", onfocus: () => { $("input[value=tidy]", names).checked = true; } });
   const size = h("div", {}, pick("ex-size", "", "원본 크기 그대로", true), pick("ex-size", "2048", "블로그용 (긴 변 2048px, 용량이 작아요)"));
   const names = h("div", {}, pick("ex-name", "keep", "원래 파일 이름 그대로", true), pick("ex-name", "tidy", "가게 이름으로 정리 (이름_01_한식.jpg)"), prefix);

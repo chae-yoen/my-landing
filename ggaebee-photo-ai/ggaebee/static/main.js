@@ -7,11 +7,11 @@ import { exportDialog } from "./export.js";
 import { myPresetDialog } from "./my_preset.js";
 import * as google from "./google.js";
 
-const A = { config: null, projects: [], pid: null, photos: [], sel: new Set(), cur: null, anchor: null, filter: { folder: null, type: null }, E: null, up: null, hist: new Map() };
+const A = { config: null, projects: [], pid: null, photos: [], sel: new Set(), picking: false, cur: null, anchor: null, filter: { folder: null, type: null }, E: null, up: null, hist: new Map() };
 const photo = (id) => A.photos.find((p) => p.id === id);
 const visible = () => A.photos.filter((p) => (A.filter.folder == null || p.folder === A.filter.folder) && (A.filter.type == null || (p.category || "") === A.filter.type));
 const catLabel = (k) => A.config.categories.find((c) => c.key === k)?.label || "미분류";
-const targets = () => (A.sel.size ? [...A.sel] : A.cur ? [A.cur] : []);
+const targets = () => A.photos.filter((p) => (A.sel.size ? A.sel.has(p.id) : p.id === A.cur)).map((p) => p.id);      // 고른 차례가 아니라 목록 차례로
 
 // --- 테마 ---
 function setTheme(t) {
@@ -87,16 +87,32 @@ async function loadDetail(id) {
   if (viewer.mode() === "styles") styleCards();
 }
 
+/** 체크 동그라미로 하나씩 고르기. 고르는 중(picking)에는 사진을 눌러 봐도 고른 것이 풀리지 않는다. */
+function pick(id) {
+  if (!A.picking) { A.sel = new Set(); A.picking = true; }
+  A.sel.has(id) ? A.sel.delete(id) : A.sel.add(id);
+  A.anchor = id;
+  if (!A.sel.size) unpick(); else paintSelection();
+}
+function unpick() { A.picking = false; A.sel = new Set(A.cur ? [A.cur] : []); paintSelection(); }
+const tick = () => h("i", { className: "ck", title: "눌러서 고르기" });
+/** 동그라미 둘레까지 눌러도 되게 해서 손가락으로도 잘 눌린다. */
+function onTick(e) {
+  const c = $(".ck", e.currentTarget), r = c.getBoundingClientRect(), m = 9;
+  return e.detail > 0 && e.clientX >= r.left - m && e.clientX <= r.right + m && e.clientY >= r.top - m && e.clientY <= r.bottom + m;
+}
+
 async function select(id, ev) {
   const list = visible().map((p) => p.id);
   if (ev?.shiftKey && A.anchor) {
     const [a, b] = [list.indexOf(A.anchor), list.indexOf(id)].sort((x, y) => x - y);
-    A.sel = new Set(list.slice(Math.max(0, a), b + 1));
+    A.sel = new Set(list.slice(Math.max(0, a), b + 1)); A.picking = true;
   } else if (ev?.ctrlKey || ev?.metaKey) {
     A.sel.has(id) && A.sel.size > 1 ? A.sel.delete(id) : A.sel.add(id);
-    A.anchor = id;
-  } else { A.sel = new Set(id ? [id] : []); A.anchor = id; }
-  const next = A.sel.has(id) ? id : [...A.sel][0] ?? null;
+    A.anchor = id; A.picking = true;
+  } else if (A.picking && id) A.anchor = id;
+  else { A.picking = false; A.sel = new Set(id ? [id] : []); A.anchor = id; }
+  const next = A.sel.has(id) || (A.picking && !ev?.ctrlKey && !ev?.metaKey) ? id : [...A.sel][0] ?? null;
   if (next !== A.cur) {
     flush();
     A.cur = next; A.E = null;
@@ -112,7 +128,8 @@ const src = (p, k) => `/api/photos/${p.id}/thumb/${k}?r=${k === "e" ? p.rev : 0}
 function thumbNode(p) {
   let n = nodes.get(p.id);
   if (!n) {
-    n = h("button", { className: "th", role: "option", onclick: (e) => act(() => select(p.id, e))(), ondragstart: (e) => e.preventDefault() }, h("img", { alt: "", loading: "lazy", draggable: false }), h("b"), h("span"));
+    n = h("button", { className: "th", role: "option", onclick: (e) => (onTick(e) && !e.shiftKey ? pick(p.id) : act(() => select(p.id, e))()), ondragstart: (e) => e.preventDefault(),
+      onkeydown: (e) => { if (e.key === " ") { e.preventDefault(); pick(p.id); } }, onkeyup: (e) => { if (e.key === " ") e.preventDefault(); } }, h("img", { alt: "", loading: "lazy", draggable: false }), h("b"), h("span"), tick());
     nodes.set(p.id, n);
   }
   const key = `${p.rev}|${p.status}|${p.category}`;
@@ -129,11 +146,17 @@ function thumbNode(p) {
   }
   return n;
 }
+let shown = null;
 function paintSelection() {
+  if (A.picking && !A.sel.size) return unpick();
+  thumbs.classList.toggle("picking", A.picking);
+  for (const c of $("#cards").children) if (c.dataset.id) c.classList.toggle("picked", A.picking && A.sel.has(+c.dataset.id));
+  $("#btn-unselect").hidden = !A.picking;
   for (const [id, n] of nodes) { n.classList.toggle("sel", A.sel.has(id)); n.classList.toggle("cur", id === A.cur); n.setAttribute("aria-selected", A.sel.has(id)); }
-  nodes.get(A.cur)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  // 보는 사진이 바뀔 때만 따라간다. 매번 하면 뒤쪽 사진을 고르는 동안 목록이 되돌아간다
+  if (A.cur !== shown) { shown = A.cur; nodes.get(A.cur)?.scrollIntoView({ block: "nearest", inline: "nearest" }); }
   const v = visible();
-  $("#strip-info").textContent = A.photos.length ? `${v.length}장${v.length < A.photos.length ? ` (전체 ${A.photos.length}장)` : ""} · ${A.sel.size}장 선택` : "";
+  $("#strip-info").textContent = !A.photos.length ? "" : A.picking ? `${A.sel.size}장 선택` : `${v.length}장${v.length < A.photos.length ? ` (전체 ${A.photos.length}장)` : ""} · 동그라미를 눌러 골라요`;
   buttons();
 }
 function paintList() {
@@ -176,9 +199,10 @@ function gridCards() {
   const key = visible().map((p) => `${p.id}:${p.rev}:${p.status}:${p.category}`).join() + A.cur;
   if (key === gridKey && $("#cards").children.length) return;
   gridKey = key;
-  $("#cards").replaceChildren(...visible().filter((p) => p.status === "done").map((p) => h("button", { className: "card" + (p.id === A.cur ? " on" : ""), onclick: act(async () => { await select(p.id); setMode("split"); }) },
+  $("#cards").replaceChildren(...visible().filter((p) => p.status === "done").map((p) => h("button", { className: "card" + (p.id === A.cur ? " on" : "") + (A.picking && A.sel.has(p.id) ? " picked" : ""), onclick: (e) => (onTick(e) ? pick(p.id) : act(async () => { await select(p.id); setMode("split"); })()) }, tick(),
     h("div", { className: "pics two" }, h("img", { src: src(p, "o"), alt: "원본", loading: "lazy" }), h("img", { src: src(p, "e"), alt: "보정본", loading: "lazy" })),
     h("div", {}, p.name, h("small", {}, `${catLabel(p.category)} · 왼쪽 원본, 오른쪽 보정본`)))));
+  visible().filter((p) => p.status === "done").forEach((p, i) => { $("#cards").children[i].dataset.id = p.id; });
 }
 let styleRun = 0;
 async function styleCards() {
@@ -231,7 +255,7 @@ setInterval(async () => {
 async function loadProjects() { A.projects = await api("/projects"); }
 async function openProject(id) {
   await flush();
-  Object.assign(A, { pid: id, photos: [], sel: new Set(), cur: null, E: null, filter: { folder: null, type: null } });
+  Object.assign(A, { pid: id, photos: [], sel: new Set(), picking: false, cur: null, E: null, filter: { folder: null, type: null } });
   nodes.clear(); viewer.open(null); panel.show(null);
   if (id) localStorage.setItem("project", id);
   await refreshPhotos(); paintList();
@@ -362,13 +386,14 @@ $("#btn-google").onclick = act(() => google.googleDialog());
 $("#btn-gsave").onclick = act(() => google.saveDialog());
 $("#btn-flow").onclick = act(async () => { await flush(); await google.flowDialog(); });
 $("#btn-status").onclick = act(() => statusDialog(A.config.cloud));
-$("#btn-select-all").onclick = () => { A.sel = new Set(visible().map((p) => p.id)); paintSelection(); };
+$("#btn-select-all").onclick = () => { A.sel = new Set(visible().map((p) => p.id)); A.picking = true; paintSelection(); };
+$("#btn-unselect").onclick = unpick;
 $("#btn-remove").onclick = act(async () => {
   const ids = targets();
   if (!(await dialog(`${ids.length}장을 목록에서 뺄까요?`, h("p", {}, "이 프로그램의 복사본과 보정 기록만 지워져요. 내 컴퓨터의 원본 사진은 그대로예요."), [["취소", null], ["목록에서 빼기", "ok", "danger"]]))) return;
   clearTimeout(saveTimer); saveTimer = null;
   for (const id of ids) await api(`/photos/${id}`, { method: "DELETE" });
-  A.cur = null; A.E = null; A.sel.clear();
+  A.cur = null; A.E = null; A.sel.clear(); A.picking = false;
   await refreshPhotos();
   if (!A.photos.length) { viewer.open(null); panel.show(null); }
 });

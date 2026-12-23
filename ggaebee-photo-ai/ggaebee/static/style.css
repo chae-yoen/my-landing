@@ -104,6 +104,11 @@ input[type=checkbox],input[type=radio]{accent-color:var(--accent);width:16px;hei
 .th.sel{border-color:var(--dim)}.th.cur{border-color:var(--accent)}
 .th span{position:absolute;left:0;right:0;bottom:0;background:#000b;color:#fff;font-size:12px;padding:0 5px;overflow:hidden;text-overflow:ellipsis;text-align:left}
 .th b{position:absolute;right:3px;top:3px;background:#000b;color:#fff;font-size:12px;font-weight:400;border-radius:3px;padding:0 4px}
+.ck{position:absolute;left:5px;top:5px;width:22px;height:22px;border-radius:50%;border:2px solid #fff;background:#0006;box-shadow:0 0 3px #000a}
+.th:hover .ck,.card:hover .ck{border-color:var(--accent)}
+.picking .th.sel .ck,.card.picked .ck{background:var(--accent);border-color:#fff}
+.picking .th.sel .ck::after,.card.picked .ck::after{content:"";position:absolute;left:6px;top:2px;width:5px;height:10px;border:solid var(--on-accent);border-width:0 2.5px 2.5px 0;transform:rotate(45deg)}
+.picking .th.sel:not(.cur){border-color:var(--ink)}.card{position:relative}.card .ck{left:9px;top:9px}
 .th.error{border-color:var(--bad)}
 .progress{display:flex;align-items:center;gap:8px}.progress i{width:160px;height:6px;border-radius:3px;background:linear-gradient(var(--accent),var(--accent)) 0/var(--p,0%) 100% no-repeat var(--line)}.progress b{font-weight:400}
 

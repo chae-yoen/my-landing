@@ -7,7 +7,7 @@ const made = (r) => (r.delivery ? [deliveryBox(r)] : [h("div", { className: "pat
 export const scopeRadio = (A, ids) => {
   const all = A.photos.filter((p) => p.status === "done").map((p) => p.id);
   const mk = (v, t, n, on) => h("label", { className: "check" }, h("input", { type: "radio", name: "who", value: v, checked: on, disabled: !n }), `${t} (${n}장)`);
-  const box = h("div", {}, mk("sel", "선택한 사진", ids.length, ids.length > 0), mk("all", "전체 사진", all.length, !ids.length));
+  const box = h("div", {}, mk("sel", A.picking ? "선택한 사진" : "지금 보는 사진", ids.length, ids.length > 0), mk("all", "전체 사진", all.length, !ids.length));
   return [box, () => ($("input:checked", box)?.value === "sel" ? ids : all)];
 };
 
