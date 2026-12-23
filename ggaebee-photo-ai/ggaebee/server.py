@@ -61,6 +61,13 @@ class MyPresetIn(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     categories: list[str]
     photo: int | None = None      # 이 사진의 지금 보정값으로 바꾼다
+    values: dict | None = None    # 화면에서 직접 조절한 값
+
+
+class MyPresetTry(BaseModel):
+    photo: int
+    values: dict
+    size: int = Field(900, ge=200, le=2048)
 
 
 class PhotoPatch(BaseModel):
@@ -204,7 +211,9 @@ def create_app(home: Path | None = None, export_dir: Path | None = None, *, secr
 
     # --- 내 음식 프리셋 ---
     def preset_view(p: dict) -> dict:
-        return {k: p[k] for k in ("on", "name", "source", "categories", "missing")} | {"list": my_preset.describe(p["values"])}
+        return {k: p[k] for k in ("on", "name", "source", "categories", "missing")} | {
+            "list": my_preset.describe(p["values"]), "base": my_preset.blank(), "values": my_preset.blank() | p["values"],
+            "first": my_preset.blank() | my_preset.DEFAULT["values"]}
 
     @app.get("/api/my-preset")
     def get_my_preset():
@@ -218,7 +227,16 @@ def create_app(home: Path | None = None, export_dir: Path | None = None, *, secr
             p = s.get(b.photo)
             base = s._full(p, {})       # 손대지 않은 항목은 프리셋에 넣지 않는다
             change |= {"values": {k: v for k, v in s.effective(p).items() if v != base[k]}, "missing": [], "source": f"{p['name']} 사진의 보정값"}
+        elif b.values is not None:
+            change |= my_preset.tuned(my_preset.load(s.store), b.values)
         return preset_view(my_preset.save(s.store, **change))
+
+    @app.post("/api/my-preset/preview")
+    def try_my_preset(b: MyPresetTry):
+        """저장하기 전에 이 값이 사진에 들어가면 어떻게 보이는지."""
+        s = S()
+        got = my_preset.result({**my_preset.load(s.store), "values": my_preset.clean(b.values)}, bool(s.get(b.photo)["is_raw"]))
+        return Response(s.render(b.photo, got["values"], 100, b.size), media_type="image/jpeg")
 
     @app.post("/api/my-preset/xmp")
     async def upload_my_preset(request: Request):

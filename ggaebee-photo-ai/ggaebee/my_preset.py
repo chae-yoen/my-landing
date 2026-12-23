@@ -27,10 +27,15 @@ DEFAULT = {
 }
 
 
+def blank() -> dict:
+    """아무 일도 하지 않는 값. RAW의 색온도는 사진마다 달라서 뺀다."""
+    return {**defaults(False), **{k: v for k, v in defaults(True).items() if k not in _RAW_WB}, "Sharpness": 0, "ColorNoiseReduction": 0}
+
+
 def clean(values: dict) -> dict:
     """RAW와 JPG의 색온도는 단위가 다르므로 둘 다 따로 남기고, 아무 일도 하지 않는 값은 뺀다."""
     raw, jpg = sanitize(values, True), sanitize(values, False)
-    base = {**defaults(False), **{k: v for k, v in defaults(True).items() if k not in _RAW_WB}, "Sharpness": 0, "ColorNoiseReduction": 0}
+    base = blank()
     return {k: v for k, v in {**raw, **jpg}.items() if v != base.get(k)}
 
 
@@ -47,6 +52,16 @@ def save(store, **change) -> dict:
     now["values"] = clean(now["values"])
     store.set_setting(_SETTING, now)
     return now
+
+
+def tuned(preset: dict, values: dict) -> dict:
+    """화면에서 조절한 값을 저장할 모양으로. 바꾸지 않았으면 어디서 온 값인지도 그대로 둔다."""
+    values = clean(values)
+    if values == clean(preset["values"]):
+        return {}
+    if values == clean(DEFAULT["values"]):      # 처음 값으로 되돌렸으면 기본 상태로 본다
+        return {"values": values, "source": DEFAULT["source"], "missing": []}
+    return {"values": values, "source": "직접 조절한 값"}
 
 
 def covers(preset: dict, category: str | None) -> bool:

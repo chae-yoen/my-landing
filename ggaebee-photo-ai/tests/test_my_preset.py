@@ -109,3 +109,30 @@ def test_updated_default_reaches_people_who_only_changed_the_types(app, tmp_path
     assert now["values"]["Vibrance"] == 30 and now["name"] == "맛집" and now["categories"] == ["meat"]
     my_preset.save(store, values={"Vibrance": 12}, source="food.xmp 파일")      # 직접 바꾼 값은 건드리지 않는다
     assert my_preset.load(store)["values"] == {"Vibrance": 12}
+
+
+def test_values_can_be_tuned_by_hand(app, tmp_path):
+    project, a, before = photo(app, tmp_path, "korean")
+    form = {"on": True, "name": "맛집", "categories": ["korean"]}
+    p = app.get("/api/my-preset").json()
+    assert {k: v for k, v in p["values"].items() if v != p["base"][k]} == MINE and p["values"] == p["first"]
+    # 미리보기는 아무것도 저장하지 않는다
+    bright = {**p["values"], "Exposure2012": 1.2, "Saturation": 0, "Clarity2012": 500}
+    old, new = (app.post("/api/my-preset/preview", json={"photo": a, "values": v}) for v in (p["values"], bright))
+    assert old.headers["content-type"] == "image/jpeg" and old.content != new.content
+    assert app.get("/api/my-preset").json()["values"] == p["values"]
+    # 값을 안 건드리고 저장하면 어디서 온 값인지 그대로다
+    assert app.put("/api/my-preset", json={**form, "values": p["values"]}).json()["source"] == p["source"]
+    r = app.put("/api/my-preset", json={**form, "values": bright}).json()
+    assert r["source"] == "직접 조절한 값" and r["values"]["Exposure2012"] == 1.2 and r["values"]["Clarity2012"] == 100
+    assert app.get("/api/my-preset").json() == r
+    # 이미 보정한 사진은 그대로고, 다시 보정하면 새 값이 그대로 들어간다
+    assert app.get(f"/api/photos/{a}").json()["values"] == before["values"]
+    app.post(f"/api/photos/{a}/auto", json={})
+    want = {k: v for k, v in MINE.items() if k != "Saturation"} | {"Exposure2012": 1.2, "Clarity2012": 100}
+    assert moved(app.get(f"/api/photos/{a}").json()) == want
+    assert app.post(f"/api/photos/{a}/render", json={"values": want, "size": 900}).content == new.content
+    # 처음 값으로 돌아갈 수 있고, 이상한 값은 받지 않는다
+    assert app.put("/api/my-preset", json={**form, "values": r["first"]}).json()["source"] == my_preset.DEFAULT["source"]
+    assert app.put("/api/my-preset", json={**form, "values": {"Exposure2012": "x"}}).status_code == 400
+    assert app.get("/api/my-preset").json()["values"] == r["first"]
