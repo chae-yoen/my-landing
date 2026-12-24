@@ -57,7 +57,7 @@ def test_everything_is_closed_until_login(web):
 
 def test_every_route_needs_a_login(web):
     """주소를 새로 만들어도 문이 열린 채로 남지 않는지 전부 훑어본다."""
-    free = {"/login", "/healthz", "/"}
+    free = {"/login", "/healthz", "/", "/sw.js", "/share"}
     for r in web.app.routes:
         for m in getattr(r, "methods", None) or ():
             if r.path not in free and m != "HEAD":
@@ -220,3 +220,14 @@ def test_old_deliveries_are_cleaned(web, tmp_path, monkeypatch):
     web.post("/api/lightroom/testkit")
     assert not d.exists() and web.get(f"/api/deliveries/{r['delivery']}/zip").status_code == 404
     assert Path(tmp_path / "exp").is_dir()
+
+
+def test_phone_share_sheet(web):
+    """공유로 온 사진은 화면 쪽(sw.js)이 맡는다. 서버까지 오면 아무것도 저장하지 않고 다시 공유해 달라고 돌려보낸다."""
+    t = web.get("/static/app.webmanifest").json()["share_target"]
+    assert (t["action"], t["method"], t["enctype"]) == ("/share", "POST", "multipart/form-data") and "image/*" in t["params"]["files"][0]["accept"]
+    js = web.get("/sw.js")
+    assert js.status_code == 200 and "javascript" in js.headers["content-type"] and f'getAll("{t["params"]["files"][0]["name"]}")' in js.text
+    r = web.post("/share", files={"photos": ("a.jpg", b"x")}, headers={"Origin": "null"}, follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/?shared=again"
+    assert "비밀번호" in web.get("/?shared=again").text and web.post("/share", headers={"Host": "evil.com"}).status_code == 403

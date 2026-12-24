@@ -6,6 +6,7 @@ import { pcDialog } from "./cloud.js";
 import { exportDialog } from "./export.js";
 import { myPresetDialog } from "./my_preset.js";
 import * as google from "./google.js";
+import * as share from "./share.js";
 
 const A = { config: null, projects: [], pid: null, photos: [], sel: new Set(), picking: false, cur: null, anchor: null, filter: { folder: null, type: null }, E: null, up: null, hist: new Map() };
 const photo = (id) => A.photos.find((p) => p.id === id);
@@ -124,7 +125,7 @@ async function select(id, ev) {
 
 // --- 목록 그리기 ---
 const thumbs = $("#thumbs"), nodes = new Map();
-const src = (p, k) => `/api/photos/${p.id}/thumb/${k}?r=${k === "e" ? p.rev : 0}`;
+const src = (p, k) => `/api/photos/${p.id}/thumb/${k}?v=${p.v}&r=${k === "e" ? p.rev : 0}`;
 function thumbNode(p) {
   let n = nodes.get(p.id);
   if (!n) {
@@ -132,7 +133,7 @@ function thumbNode(p) {
       onkeydown: (e) => { if (e.key === " ") { e.preventDefault(); pick(p.id); } }, onkeyup: (e) => { if (e.key === " ") e.preventDefault(); } }, h("img", { alt: "", loading: "lazy", draggable: false }), h("b"), h("span"), tick());
     nodes.set(p.id, n);
   }
-  const key = `${p.rev}|${p.status}|${p.category}`;
+  const key = `${p.v}|${p.rev}|${p.status}|${p.category}`;
   if (n.dataset.k !== key) {
     n.dataset.k = key;
     const [img, b, s] = n.children;
@@ -429,8 +430,15 @@ act(async () => {
     })(),
   });
   panel.show(null);
-  google.init({ A, refresh: async () => { await loadProjects(); await refreshPhotos(); sidebar(); }, ensureProject, pickFiles, pickFolder, flush, targets });
+  google.init({ A, refresh: async () => { await loadProjects(); await refreshPhotos(); sidebar(); }, ensureProject, pickFiles, pickFolder, flush, targets, phone });
   await loadProjects();
   const last = Number(localStorage.getItem("project"));
   await openProject(A.projects.find((p) => p.id === last)?.id ?? A.projects[0]?.id ?? null);
+  if (!A.config.cloud) return;
+  share.listen();
+  await share.receive(A.config.extensions, A.projects.find((p) => p.id === A.pid)?.name, async (items, where) => {
+    if (where === "new" && !(await newProject())) return false;
+    await upload(items);
+    return true;
+  });
 })();

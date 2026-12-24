@@ -132,8 +132,10 @@ class Studio:
             dest.parent.mkdir(exist_ok=True)
             os.replace(tmp, dest)
             dest.chmod(0o444)
+        # 지운 사진의 번호를 다시 쓰면 화면에 남아 있던 그림이나 되돌리기 기록이 새 사진에 붙는다
         pid = self.store.run(
-            "INSERT INTO photos(project_id,name,folder,sha,file,bytes,is_raw,created,origin) VALUES(?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO photos(id,project_id,name,folder,sha,file,bytes,is_raw,created,origin) VALUES("
+            "1+MAX(COALESCE((SELECT MAX(id) FROM photos),0),COALESCE((SELECT CAST(value AS INTEGER) FROM settings WHERE key='last_photo'),0)),?,?,?,?,?,?,?,?,?)",
             project_id, name, folder, sha, rel.as_posix(), size, int(loader.is_raw_name(name)), time.time(),
             json.dumps(origin, ensure_ascii=False) if origin else None)
         self.enqueue(pid)

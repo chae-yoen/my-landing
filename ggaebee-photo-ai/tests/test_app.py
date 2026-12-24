@@ -188,3 +188,19 @@ def test_packages_are_installed_outside_the_program_folder():
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
     assert m.ENV == Path.home() / ".ggaebee" / "venv" and root not in m.ENV.parents
+
+
+def test_deleted_photo_numbers_are_never_used_again(app, tmp_path):
+    """번호를 다시 쓰면 브라우저가 기억해 둔 예전 사진의 작은 그림이 새 사진 자리에 나온다."""
+    def add(name, gain):
+        f = tmp_path / name
+        save_jpg(f, scene(gain=gain))
+        project, r = upload(app, f)
+        wait(app, project)
+        return project, app.get(f"/api/projects/{project}/photos").json()[0]
+    p1, one = add("a.jpg", 1.0)
+    app.delete(f"/api/projects/{p1}")
+    p2, two = add("b.jpg", .5)
+    app.delete(f"/api/photos/{two['id']}")
+    _, three = add("a.jpg", 1.0)
+    assert one["id"] < two["id"] < three["id"] and len({one["v"], two["v"], three["v"]}) == 3

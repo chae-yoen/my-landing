@@ -42,6 +42,8 @@ def refuse(request: Request, cloud: Cloud, gate) -> Response | None:
         d = gate.check(h.get("authorization", "").removeprefix("Bearer "), "device")
         request.state.device = d
         return None if d else JSONResponse({"error": "연결이 끊긴 기기예요"}, 401)
+    if path == "/sw.js" or path == "/share" and request.method == "POST":      # 내용이 없는 주소라 로그인 전에도 열어 둔다
+        return None
     origin, came = h.get("origin"), h.get("sec-fetch-site")
     entering = request.method == "GET" and path in ("/", "/api/google/callback")
     if origin and origin != cloud.url or came in ("cross-site", "same-site") and not entering:

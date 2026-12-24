@@ -1,4 +1,5 @@
 // 사진 가져오기 선택, Google 포토 연결 · 가져오기 · 저장, 폴더 지켜보기, 진행 단계
+import { android, guide as shareGuide } from "./share.js";
 import { $, act, api, dialog, h, toast } from "./util.js";
 
 const mb = (n) => `${(n / 1048576).toFixed(n < 1e7 ? 1 : 0)}MB`;
@@ -48,9 +49,10 @@ export async function importDialog() {
   let next = null;
   const choice = (title, note, fn) => h("button", { type: "button", className: "choice", onclick: () => { next = fn; $("#dialog").close(); } }, h("b", {}, title), h("small", {}, note));
   await dialog("어디에서 가져올까요?", h("div", { className: "choices" },
-    choice("PC에서 사진 가져오기", "사진 파일을 여러 장 골라요. JPG, PNG, HEIC, WebP, DNG, 카메라 RAW", hooks.pickFiles),
-    choice("폴더 단위 가져오기", "폴더 안의 사진을 한꺼번에 올려요", hooks.pickFolder),
-    choice("Google 포토에서 가져오기", "Google 화면에서 내가 고른 사진만 받아요", importFromGoogle),
+    choice(hooks.phone ? "폰에서 사진 고르기" : "PC에서 사진 가져오기", "사진 파일을 여러 장 골라요. JPG, PNG, HEIC, WebP, DNG, 카메라 RAW", hooks.pickFiles),
+    hooks.phone ? null : choice("폴더 단위 가져오기", "폴더 안의 사진을 한꺼번에 올려요", hooks.pickFolder),
+    android && cloud() ? choice("Google 포토 앱에서 가져오기", "앱에서 [공유]를 눌러 바로 보내요. 연결 설정이 필요 없어요", shareGuide) : null,
+    choice(android ? "Google 포토 웹에서 가져오기" : "Google 포토에서 가져오기", "Google 화면에서 내가 고른 사진만 받아요", importFromGoogle),
     choice("Lightroom에서 내보낸 사진 가져오기", "보정이 끝난 완성본을 등록해서 Google 포토에 저장할 수 있게 해요", finalsDialog),
     cloud() ? null : choice("새 사진 자동으로 받기", "내 컴퓨터의 폴더를 지켜보다가 새 사진이 생기면 보정 대기에 넣어요", watchDialog)));
   if (next) await next();

@@ -46,6 +46,8 @@ CREATE TABLE IF NOT EXISTS deliveries(
   id INTEGER PRIMARY KEY, folder TEXT NOT NULL, kind TEXT NOT NULL, files TEXT NOT NULL, created REAL NOT NULL,
   taken REAL, place TEXT, gone INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
+CREATE TRIGGER IF NOT EXISTS photos_last AFTER INSERT ON photos BEGIN
+  INSERT INTO settings(key,value) VALUES('last_photo',NEW.id) ON CONFLICT(key) DO UPDATE SET value=excluded.value; END;
 """
 JSON_COLS = {"as_shot", "meta", "auto", "vals", "origin"}
 

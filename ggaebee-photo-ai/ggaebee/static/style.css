@@ -120,13 +120,13 @@ dialog::backdrop{background:#000a}
 dialog form>*{padding:0 22px}dialog h2{font-size:18px;padding-top:18px}
 #dlg-body{padding-block:12px;display:grid;gap:12px}#dlg-body h3{font-size:14px;margin-top:4px}
 #dlg-body ul,#dlg-body ol{margin:0;padding-left:20px}#dlg-body p{max-width:62ch}
-dialog footer{display:flex;justify-content:flex-end;gap:8px;padding-block:12px 18px;position:sticky;bottom:0;background:var(--panel)}
+dialog footer{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;padding-block:12px 18px;position:sticky;bottom:0;background:var(--panel)}
 .opt{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;border:1px solid var(--line);border-radius:8px;padding:10px 12px;cursor:pointer}
 .opt:has(:checked){border-color:var(--accent)}.opt small{grid-column:2;color:var(--dim);font-size:13px}
 .path{font-family:ui-monospace,Consolas,monospace;font-size:13px;background:var(--panel2);border-radius:6px;padding:8px 10px;overflow-wrap:anywhere}
 .warn{color:var(--warn)}.bad-t{color:var(--bad)}.ok-t{color:var(--ok)}
 .tune{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:0 16px;align-items:start}.tune.solo{grid-template-columns:minmax(0,1fr)}
-#dlg-body .row button{min-width:max-content}
+#dlg-body .row button,dialog footer button{min-width:max-content}
 .look{position:sticky;top:0;z-index:1;background:var(--panel);padding-bottom:8px}.look figure{margin:0;background:var(--stage);border-radius:8px;overflow:hidden}
 .look img{display:block;width:100%;height:min(52vh,460px);object-fit:contain;user-select:none;-webkit-touch-callout:none}.look .row{margin-top:8px}
 dialog:has(.tune:not(.solo)){width:min(960px,calc(100vw - 32px))}

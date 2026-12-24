@@ -13,7 +13,7 @@ from typing import Literal
 from urllib.parse import unquote, urlsplit
 
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -182,6 +182,15 @@ def create_app(home: Path | None = None, export_dir: Path | None = None, *, secr
     def index():
         return FileResponse(STATIC / "index.html")
 
+    @app.get("/sw.js")
+    def worker():
+        return FileResponse(STATIC / "sw.js", media_type="text/javascript")
+
+    @app.post("/share")
+    def shared():
+        """폰의 공유는 sw.js가 받는다. 여기까지 왔다면 아직 준비가 안 된 것이라 다시 공유해 달라고 한다."""
+        return RedirectResponse("/?shared=again", 303)
+
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
     # --- 상태 ---
@@ -272,7 +281,7 @@ def create_app(home: Path | None = None, export_dir: Path | None = None, *, secr
 
     # --- 사진 ---
     def brief(p: dict) -> dict:
-        return {"source": (p["origin"] or {}).get("type", "pc")} | {k: p[k] for k in ("id", "name", "folder", "status", "error", "category", "category_by", "style", "strength", "edited", "rev", "is_raw", "width", "height")}
+        return {"source": (p["origin"] or {}).get("type", "pc"), "v": int(p["created"] * 1000)} | {k: p[k] for k in ("id", "name", "folder", "status", "error", "category", "category_by", "style", "strength", "edited", "rev", "is_raw", "width", "height")}
 
     @app.get("/api/projects/{pid}/photos")
     def photos(pid: int):

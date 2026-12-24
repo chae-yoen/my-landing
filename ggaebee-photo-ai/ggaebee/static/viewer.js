@@ -74,7 +74,7 @@ export function open(photo) {
   V.full = false;
   stage.classList.toggle("none", !photo);
   if (!photo) { imgE.removeAttribute("src"); imgO.removeAttribute("src"); return; }
-  if (changed) { V.zoom = V.min = 1; V.x = V.y = 0; imgE.src = imgO.src = `/api/photos/${photo.id}/thumb/o`; }
+  if (changed) { V.zoom = V.min = 1; V.x = V.y = 0; imgE.src = imgO.src = `/api/photos/${photo.id}/thumb/o?v=${photo.v || ""}`; }
   V.w = photo.width || 3; V.h = photo.height || 2;
   imgO.src = `/api/photos/${photo.id}/original?size=2048`;
   layout();
