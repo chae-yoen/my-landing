@@ -256,20 +256,19 @@ def parse_post_html(html_text: str, sel: dict) -> dict:
     }
 
 
-def fetch_has_my_comment(blog_id: str, blog_no: str, log_no: str, my_blog_id: str,
-                         timeout: float = 8.0) -> bool | None:
-    """이 글에 내 댓글이 이미 있는지(같은 글에 두 번 쓰지 않으려고). 모르면 None.
+MY_COMMENT_PAGES = 10  # 댓글이 많은 글도 1000개까지는 다 본다(인기 글은 내 댓글이 둘째 쪽 뒤에 있을 수 있음)
+MY_LIKE_PAGES = 3  # 공감은 최근 300명까지
+REASON_COMMENT = "이미 내가 댓글을 단 게시글이에요"
+REASON_LIKE = "이미 내가 공감을 누른 게시글이에요"
 
-    공개 댓글 목록 첫 쪽(최신 100개)에서 '내 블로그 아이디'로 쓴 댓글이 있는지만 본다.
-    다른 사람 댓글 내용은 저장하지도 AI 에 보내지도 않는다. 로그인 정보는 쓰지 않는다.
-    """
-    if not (blog_no and my_blog_id):
-        return None
-    from .comments import parse_jsonp
 
-    req = urllib.request.Request(urls.cbox_list_api_url(blog_no, log_no, 1), headers={
-        "User-Agent": _UA, "Referer": urls.comment_list_url(blog_id, log_no), "Accept-Encoding": "gzip",
-    })
+def trace_reason(trace) -> str:
+    """fetch_my_trace 결과 → 건너뛴 이유."""
+    return REASON_LIKE if trace == "like" else REASON_COMMENT
+
+
+def _get_text(url: str, referer: str, timeout: float) -> str | None:
+    req = urllib.request.Request(url, headers={"User-Agent": _UA, "Referer": referer, "Accept-Encoding": "gzip"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             raw, enc = r.read(), r.headers.get("Content-Encoding")
@@ -277,17 +276,123 @@ def fetch_has_my_comment(blog_id: str, blog_no: str, log_no: str, my_blog_id: st
         if e.code == 429:
             raise TooManyRequests() from e
         return None
+    except (OSError, ValueError):
+        return None
     if enc == "gzip":
         raw = gzip.decompress(raw)
+    return raw.decode("utf-8", "replace")
+
+
+def _cbox_result(blog_id: str, blog_no: str, log_no: str, page: int, timeout: float) -> dict | None:
+    from .comments import parse_jsonp
+
+    text = _get_text(urls.cbox_list_api_url(blog_no, log_no, page), urls.comment_list_url(blog_id, log_no), timeout)
+    if text is None:
+        return None
     try:
-        data = parse_jsonp(raw.decode("utf-8", "replace"))
+        data = parse_jsonp(text)
     except Exception:  # noqa: BLE001
         return None
     if not isinstance(data, dict) or data.get("success") is not True:
         return None
-    for c in (data.get("result") or {}).get("commentList") or []:
+    return data.get("result") or {}
+
+
+def _has_mine(result: dict, my_blog_id: str) -> bool:
+    for c in result.get("commentList") or []:
         if not isinstance(c, dict) or c.get("deleted"):
             continue
         if c.get("mine") or (c.get("profileUserId") or "") == my_blog_id:
             return True
     return False
+
+
+def fetch_has_my_comment(blog_id: str, blog_no: str, log_no: str, my_blog_id: str,
+                         timeout: float = 8.0, max_pages: int = MY_COMMENT_PAGES) -> bool | None:
+    """이 글에 내 댓글이 이미 있는지(같은 글에 두 번 쓰지 않으려고). 모르면 None.
+
+    공개 댓글 목록(100개씩)에서 '내 블로그 아이디'로 쓴 댓글이 있는지만 본다. 첫 쪽에서 전체 쪽 수를 알고
+    나머지 쪽은 한꺼번에 받는다(댓글 300개인 글도 1초 남짓). 다른 사람 댓글 내용은 저장하지도 AI 에 보내지도 않는다.
+    로그인 정보는 쓰지 않는다.
+    """
+    if not (blog_no and my_blog_id):
+        return None
+    first = _cbox_result(blog_id, blog_no, log_no, 1, timeout)
+    if first is None:
+        return None
+    if _has_mine(first, my_blog_id):
+        return True
+    try:
+        last = int((first.get("pageModel") or {}).get("lastPage") or 1)
+    except (TypeError, ValueError):
+        last = 1
+    rest = list(range(2, min(last, max(1, int(max_pages))) + 1))
+    if not rest:
+        return False
+    from concurrent.futures import ThreadPoolExecutor
+
+    unknown = last > max_pages  # 1000개 넘는 글은 다 못 봄
+    with ThreadPoolExecutor(max_workers=min(4, len(rest))) as ex:
+        for res in ex.map(lambda pg: _cbox_result(blog_id, blog_no, log_no, pg, timeout), rest):
+            if res is None:
+                unknown = True
+            elif _has_mine(res, my_blog_id):
+                return True
+    return None if unknown else False
+
+
+def fetch_has_my_like(blog_id: str, log_no: str, my_blog_id: str, timeout: float = 8.0,
+                      max_pages: int = MY_LIKE_PAGES) -> bool | None:
+    """이 글에 내가 이미 공감을 눌렀는지. 모르면 None.
+
+    누구나 볼 수 있는 '공감한 사람' 목록(최근 공감부터)에서 내 블로그 아이디만 찾는다. 로그인 정보는 쓰지 않고,
+    목록의 다른 사람 아이디는 저장하지 않는다. 공감은 프로그램이 누르지 않는다(보기만 함).
+    """
+    import json
+
+    if not my_blog_id:
+        return None
+    before = "9999999999999"
+    referer = f"https://m.blog.naver.com/SympathyHistoryList.naver?blogId={blog_id}&logNo={log_no}"
+    for _ in range(max(1, int(max_pages))):
+        text = _get_text(urls.sympathy_users_api_url(blog_id, log_no, before), referer, timeout)
+        if text is None:
+            return None
+        try:
+            data = json.loads(text)
+        except ValueError:
+            return None
+        if not isinstance(data, dict) or data.get("isSuccess") is not True:
+            return None
+        res = data.get("result") or {}
+        users = res.get("sympathyUserViewList") or []
+        if any(isinstance(u, dict) and u.get("userId") == my_blog_id for u in users):
+            return True
+        nxt = res.get("nextTimeStamp")
+        if len(users) < 100 or not nxt or nxt == -1:
+            return False
+        before = str(nxt)
+    return None  # 공감한 사람이 아주 많아 다 못 봄
+
+
+def fetch_my_trace(blog_id: str, blog_no: str, log_no: str, my_blog_id: str, timeout: float = 8.0):
+    """이 글에 내가 이미 다녀간 흔적이 있는지: 'comment'(내 댓글) / 'like'(내 공감) / False(없음) / None(모름).
+
+    댓글 목록과 공감 목록을 동시에 본다(보통 1초 안팎). 둘 다 공개 정보만 읽고, 아무것도 누르거나 쓰지 않는다.
+    """
+    if not my_blog_id:
+        return None
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=1) as ex:
+        like_fut = ex.submit(fetch_has_my_like, blog_id, log_no, my_blog_id, timeout)
+        mine = fetch_has_my_comment(blog_id, blog_no, log_no, my_blog_id, timeout)
+        if mine:
+            like_fut.cancel()
+            return "comment"
+        liked = like_fut.result()
+    if liked:
+        return "like"
+    if mine is False and liked is False:
+        return False
+    return None

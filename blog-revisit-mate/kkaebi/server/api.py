@@ -27,7 +27,7 @@ EDITABLE = {
     "model": (str, 0, 40),
     "effort": (str, 0, 10),
     "daily_comment_limit": (int, 1, 200),
-    "min_comment_interval_sec": (int, 10, 600),
+    "min_comment_interval_sec": (int, 1, 600),
     "max_blogs_per_run": (int, 1, 500),
     "min_post_comments": (int, 0, 1000),
     "max_post_age_days": (int, 0, 365),

@@ -102,3 +102,18 @@ def test_bg_verify_never_falls_back_to_slow_browser_when_list_unreadable(tmp_pat
     eng._bg_verify_tick()
     assert _tick_until(eng, lambda: eng._bg_job is None, 5)
     assert db.get_visit(vid).status == "approved"  # 못 읽었으면 완료로 바꾸지 않고 나중에 다시
+
+
+def test_review_queue_drops_post_i_already_liked(tmp_path, monkeypatch):
+    import kkaebi.engine as engmod
+    from kkaebi.naver.postfetch import REASON_LIKE
+
+    eng, db, vid = _engine(tmp_path, SlowAnon(0.1, [{"commentNo": 1, "contents": "남의 댓글", "profileUserId": "x"}]))
+    db.update_visit(vid, status="review", comment_text=None, approved_at=None)
+    monkeypatch.setattr(engmod, "fetch_has_my_like", lambda bid, log_no, my, timeout=4.0: my == ME)
+    eng._review_last = 0.0
+    t = time.time()
+    eng._bg_review_tick()
+    assert time.time() - t < 0.5  # 엔진 스레드는 기다리지 않음
+    assert _tick_until(eng, lambda: db.get_visit(vid).status == "skipped", 5)
+    assert db.get_visit(vid).error_reason == REASON_LIKE

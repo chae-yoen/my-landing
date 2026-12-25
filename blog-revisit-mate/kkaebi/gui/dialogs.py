@@ -150,7 +150,7 @@ class SettingsDialog(QDialog):
         self.nav_gap = spin(s.nav_gap_sec, 1.0, 30, " 초", True)
         self.max_blogs = spin(s.max_blogs_per_run, 1, 200, " 개")
         self.daily = spin(s.daily_comment_limit, 1, 200, " 개")
-        self.interval = spin(s.min_comment_interval_sec, 10, 600, " 초")
+        self.interval = spin(s.min_comment_interval_sec, 1, 600, " 초")
         self.max_err = spin(s.max_consecutive_errors, 1, 10, " 회")
         self.max_pages = spin(s.max_comment_pages, 1, 50, " 회")
         self.post_age = spin(s.max_post_age_days, 0, 365, " 일")

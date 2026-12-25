@@ -31,7 +31,8 @@ from .naver.comments import (CommentReader, find_my_comment, html_to_text, parse
                              unique_commenters)
 from .naver.errors import STEP_STOPS, BlockedByNaver, BrowserUnavailable, SkipVisit, StepTooSlow, UserSkipped, YieldToUser, is_closed_error
 from .naver.posts import PostReader, ref_url
-from .naver.postfetch import TooManyRequests, fetch_has_my_comment, fetch_post_html, parse_post_html
+from .naver.postfetch import (MY_COMMENT_PAGES, REASON_LIKE, TooManyRequests, fetch_has_my_like, fetch_my_trace,
+                               fetch_post_html, parse_post_html, trace_reason)
 from .naver.prefetch import PostListPrefetcher, fetch_post_list
 
 log = logging.getLogger("kkaebi")
@@ -453,8 +454,8 @@ class Engine(QThread):
             # 분석 중엔 '등록 확인 중' 이웃 확인을 조금 느긋하게(12초에 한 번) → 분석이 덜 끊긴다
             if time.time() >= self._hurry_until:
                 self._bg_verify_tick(min_gap=12.0 if (self.pipeline_on and not self.paused) else None)
-            if not self.pipeline_on or self.paused:
-                self._bg_review_tick()
+            # '검토 대기' 이웃 다시 보기(내 댓글·공감이 생겼으면 대기열에서 뺌): 브라우저 밖 일꾼이라 분석 중에도 OK
+            self._bg_review_tick()
         else:
             # 휴대폰으로 등록하는 중인 댓글은 PC 댓글 창이 열려 있어도 자주 확인하고,
             # 지난 '등록 확인 중' 이웃들도 조금 느긋하게(8초에 한 번) 계속 확인한다.
@@ -1496,13 +1497,14 @@ class Engine(QThread):
         self.sig.visit_changed.emit(visit_id)
         self.sig.run_changed.emit(v.run_id)
 
-    _REVIEW_GAP = 30.0  # '검토 대기' 이웃 확인 사이 간격(쉬는 중일 때만)
+    _REVIEW_GAP = 8.0  # '검토 대기' 이웃 확인 사이 간격(브라우저 밖 일꾼이 공개 목록만 읽음)
     _REVIEW_EACH = 600.0  # 같은 이웃은 10분에 한 번만
 
     def _bg_review_tick(self):
         """승인 전 '검토 대기' 이웃도 가끔 확인: 다른 곳(휴대폰 등)에서 직접 댓글을 달았으면 알아서 완료 처리."""
         t = time.time()
-        if not self.logged_in or self._watch or t - getattr(self, "_review_last", 0.0) < self._REVIEW_GAP:
+        demo = self.browser is not None and self.browser.demo
+        if (demo and not self.logged_in) or self._watch or t - getattr(self, "_review_last", 0.0) < self._REVIEW_GAP:
             return
         self._review_last = t
         seen = getattr(self, "_review_seen", None)
@@ -1521,8 +1523,8 @@ class Engine(QThread):
         if self._bg_job is not None:
             seen[vid] = 0.0
             return
-        if not (self.browser is not None and self.browser.demo):
-            self._bg_start("review", v, 4)
+        if not demo:
+            self._bg_start("review", v, MY_COMMENT_PAGES, fn=self._anon_review)
             return
         try:
             b = self._ensure_browser()
@@ -1556,9 +1558,16 @@ class Engine(QThread):
             return None
         return read_comments_direct(_Timed(self._anon_reader(), 4000), blog_id, no, log_no, pages)
 
-    def _bg_start(self, kind: str, v, pages: int, t: float = 0.0):
+    def _anon_review(self, blog_id: str, log_no: str, pages: int):
+        """'검토 대기' 이웃 다시 보기: 댓글 목록 + (내 댓글이 없으면) 공감한 사람 목록. → (댓글 목록, 공감 여부)"""
+        cpage = self._anon_comments(blog_id, log_no, pages)
+        if cpage is not None and find_my_comment(cpage, self.my_blog_id):
+            return cpage, None
+        return cpage, fetch_has_my_like(blog_id, log_no, self.my_blog_id or "", timeout=4.0)
+
+    def _bg_start(self, kind: str, v, pages: int, t: float = 0.0, fn=None):
         self._bg_job = {"kind": kind, "vid": v.id, "t": t or time.time(), "pages": pages, "started": time.time(),
-                        "fut": self._bg_pool.submit(self._anon_comments, v.blog_id, v.target_log_no, pages)}
+                        "fut": self._bg_pool.submit(fn or self._anon_comments, v.blog_id, v.target_log_no, pages)}
 
     def _bg_collect(self):
         """일꾼이 읽어 온 결과를 엔진 스레드에서 반영(완료 처리·탭 정리는 여기서)."""
@@ -1569,11 +1578,14 @@ class Engine(QThread):
                 log.warning("bg check %s for %s took too long; dropped", j["kind"], j["vid"])
             return
         self._bg_job = None
+        liked = None
         try:
             cpage = j["fut"].result()
         except Exception as e:  # noqa: BLE001
             log.info("bg check failed: %s", e)
             cpage = None
+        if isinstance(cpage, tuple):
+            cpage, liked = cpage
         v = self.db.get_visit(j["vid"])
         want = "approved" if j["kind"] == "verify" else "review"
         if v is None or v.status != want:
@@ -1582,7 +1594,7 @@ class Engine(QThread):
             return
         if cpage is None:
             cpage = self._quick_browser_comments(v, 1)
-        if cpage is None:
+        if cpage is None and not liked:
             return
         if j["kind"] == "verify":
             mine = find_my_comment(cpage, self.my_blog_id, v.comment_text)
@@ -1595,9 +1607,14 @@ class Engine(QThread):
             if e is not None:
                 self._maybe_revert_unposted(v.id, e, j["t"])
         else:
-            mine = find_my_comment(cpage, self.my_blog_id)
+            mine = find_my_comment(cpage, self.my_blog_id) if cpage is not None else None
             if mine:
                 self._mark_done(v, mine.text or None, "직접 단 댓글을 목록에서 확인")
+            elif liked:
+                self.db.update_visit(v.id, status="skipped", error_reason=REASON_LIKE, target_body=None)
+                self._log(f"{v.nickname}님 건너뜀: {REASON_LIKE} (대기열에서 뺐어요)")
+                self.sig.visit_changed.emit(v.id)
+                self.sig.run_changed.emit(v.run_id)
 
     def _quick_browser_comments(self, v, pages: int):
         """공개 목록으로 못 읽은 글(이웃 공개 등)만: 로그인한 브라우저 탭에서 목록을 짧게(3초) 읽어 본다.
@@ -2165,7 +2182,7 @@ class Engine(QThread):
                             return True
                 return False
             return demo_mine
-        return fetch_has_my_comment
+        return fetch_my_trace  # 내 댓글 또는 내 공감이 이미 있는지
 
     def _read_post_http(self, b, ref) -> dict | None:
         """이웃 글 본문을 브라우저 없이 받는다. 못 받으면(로그인해야 보이는 글 등) None → 브라우저로 읽기.
@@ -2191,7 +2208,7 @@ class Engine(QThread):
                     log.info("my-comment check failed for %s: %s", ref.blog_id, e)
                     mine = None
                 if mine:
-                    raise SkipVisit("이미 내가 댓글을 단 게시글이에요")
+                    raise SkipVisit(trace_reason(mine))
         except TooManyRequests:
             self._http_off_until = time.time() + 600
             log.info("post http: 429, using browser for 10 min")

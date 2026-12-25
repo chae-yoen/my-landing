@@ -171,7 +171,7 @@ def test_settings_migrates_old_slow_defaults(tmp_path):
     p.write_text(json.dumps({"min_delay_sec": 4.0, "max_delay_sec": 9.0, "nav_gap_sec": 2.5,
                              "min_comment_interval_sec": 40, "daily_comment_limit": 25}), encoding="utf-8")
     s = SettingsStore(p).get()
-    assert (s.min_delay_sec, s.max_delay_sec, s.nav_gap_sec, s.min_comment_interval_sec) == (0.8, 1.6, 1.2, 20)
+    assert (s.min_delay_sec, s.max_delay_sec, s.nav_gap_sec, s.min_comment_interval_sec) == (0.8, 1.6, 1.2, 1)
     assert s.daily_comment_limit == 25  # 사용자가 바꾼 값은 유지
     p.write_text(json.dumps({"min_delay_sec": 6.0, "settings_rev": 1}), encoding="utf-8")
     assert SettingsStore(p).get().min_delay_sec == 6.0  # 직접 바꾼 값은 그대로

@@ -90,6 +90,12 @@ def rss_url(blog_id: str) -> str:
     return f"https://rss.blog.naver.com/{blog_id}.xml"
 
 
+def sympathy_users_api_url(blog_id: str, log_no: str, before: str = "9999999999999") -> str:
+    """글의 '공감한 사람' 목록(최근 공감부터 100명씩, 누구나 볼 수 있는 공개 목록)."""
+    return (f"https://m.blog.naver.com/api/blogs/{blog_id}/posts/{log_no}/sympathy-users?"
+            + urlencode({"itemCount": 100, "timeStamp": before}))
+
+
 def cbox_list_api_url(blog_no: str, log_no: str, page: int = 1) -> str:
     """네이버 블로그 댓글 창이 부르는 댓글 목록(100개씩, 최신 댓글이 앞)."""
     return "https://apis.naver.com/commentBox/cbox/web_naver_list_json.json?" + urlencode({

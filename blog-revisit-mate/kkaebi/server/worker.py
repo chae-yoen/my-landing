@@ -30,7 +30,7 @@ from ..db import now
 from ..naver import urls
 from ..naver.comments import find_my_comment, read_comments_direct, unique_commenters
 from ..naver.errors import SkipVisit
-from ..naver.postfetch import TooManyRequests, fetch_has_my_comment, fetch_post_html, parse_post_html
+from ..naver.postfetch import TooManyRequests, fetch_my_trace, fetch_post_html, parse_post_html, trace_reason
 from ..naver.posts import PostReader
 from ..naver.prefetch import fetch_post_list
 from .naverhttp import NaverHttp, Throttled
@@ -49,7 +49,8 @@ class Fetchers:
     def __init__(self):
         self.post_list = fetch_post_list
         self.post_html = fetch_post_html
-        self.has_my_comment = fetch_has_my_comment
+        # 내 댓글이나 내 공감이 이미 있는지: 'comment' / 'like' / False / None(모름)
+        self.has_my_comment = fetch_my_trace
 
 
 class Worker:
@@ -82,6 +83,8 @@ class Worker:
         self._checking: set[int] = set()  # 같은 댓글을 두 곳에서 동시에 확인하지 않게
         self._check_lock = threading.Lock()
         self._v_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="verify")
+        self._review_seen: dict[int, float] = {}  # '검토 대기' 이웃을 마지막으로 다시 본 때
+        self._review_last = 0.0
         self._off_until = 0.0  # 네이버가 쉬어 달라고 하면 잠깐 멈춤
         self._ai_errors = 0
         self._threads: dict[str, threading.Thread] = {}
@@ -448,13 +451,13 @@ class Worker:
                                         s.my_blog_id or "")
         html_text = self.f.post_html(ref.blog_id, ref.log_no, timeout=4.0)
         try:
-            mine = mine_fut.result(timeout=4.0)
+            mine = mine_fut.result(timeout=5.0)
         except (TooManyRequests, Throttled):
             raise
         except Exception:
             mine = None
         if mine:
-            raise SkipVisit("이미 내가 댓글을 단 게시글이에요")
+            raise SkipVisit(trace_reason(mine))
         if not html_text:
             raise SkipVisit("게시글을 읽을 수 없어요(삭제·비공개 글일 수 있어요)")
         data = parse_post_html(html_text, self.http.sel)
@@ -548,11 +551,49 @@ class Worker:
                 due.append(vid)
         # 여러 개를 한꺼번에(병렬로) 확인해서 하나가 느려도 다른 댓글 확인이 밀리지 않게
         futs = [self._v_pool.submit(self.check_registered, vid) for vid in due[:6]]
+        futs += [self._v_pool.submit(self.recheck_review, vid) for vid in self._review_due(t, len(futs))]
         for f in futs:
             try:
                 f.result(10)
             except Exception:  # noqa: BLE001
                 pass
+
+    REVIEW_GAP = 8.0  # '검토 대기' 다시 보기: 이만큼마다
+    REVIEW_BATCH = 3  # 한 번에 이만큼씩
+    REVIEW_EACH = 600.0  # 같은 이웃은 10분에 한 번
+
+    def _review_due(self, t: float, busy: int) -> list[int]:
+        if busy >= 4 or t - self._review_last < self.REVIEW_GAP:
+            return []
+        self._review_last = t
+        ids = [vid for vid in self.db.review_unconfirmed() if t - self._review_seen.get(vid, 0.0) >= self.REVIEW_EACH]
+        for vid in ids[:self.REVIEW_BATCH]:
+            self._review_seen[vid] = t
+        return ids[:self.REVIEW_BATCH]
+
+    def recheck_review(self, vid: int) -> str | None:
+        """'검토 대기' 이웃 글에 그사이 내 댓글이나 공감이 생겼으면(다른 곳에서 직접 했거나 노트북에서 분석한 뒤)
+        대기열에서 빼 준다(건너뜀 + 이유). 공개 목록만 읽고, 아무것도 누르거나 쓰지 않는다."""
+        v = self.db.get_visit(vid)
+        s = self.store.get()
+        if v is None or v.status != "review" or not v.target_log_no or not s.my_blog_id:
+            return None
+        no = self._blog_no(v.blog_id)
+        if not no:
+            return None
+        try:
+            trace = self.f.has_my_comment(v.blog_id, no, v.target_log_no, s.my_blog_id, timeout=6.0)
+        except (TooManyRequests, Throttled):
+            self._off_until = time.time() + 120
+            return None
+        except Exception:  # noqa: BLE001
+            return None
+        if not trace or not self._still(vid, "review"):
+            return None
+        reason = trace_reason(trace)
+        self.skip(vid, reason)
+        self.log(f"{v.nickname}님 건너뜀: {reason} (대기열에서 뺐어요)")
+        return trace
 
     def check_registered(self, vid: int) -> bool:
         """승인한 댓글이 실제로 올라왔는지 공개 댓글 목록에서 확인. 확인되면 '답방 완료'."""
