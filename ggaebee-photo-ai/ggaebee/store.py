@@ -39,12 +39,14 @@ CREATE TABLE IF NOT EXISTS google_albums(id TEXT PRIMARY KEY, title TEXT, url TE
 CREATE TABLE IF NOT EXISTS google_uploads(
   id INTEGER PRIMARY KEY, project_id INTEGER, photo_id INTEGER, final_id INTEGER, name TEXT, key TEXT, album_id TEXT, album TEXT,
   account TEXT, client TEXT, no_gps INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL, token TEXT, token_at REAL,
-  media_id TEXT, url TEXT, error TEXT, created REAL);
+  media_id TEXT, url TEXT, error TEXT, created REAL, edge INTEGER);
 CREATE INDEX IF NOT EXISTS google_uploads_key ON google_uploads(key, state);
 CREATE TABLE IF NOT EXISTS sessions(hash TEXT UNIQUE NOT NULL, kind TEXT NOT NULL, name TEXT, created REAL NOT NULL, seen REAL);
 CREATE TABLE IF NOT EXISTS deliveries(
   id INTEGER PRIMARY KEY, folder TEXT NOT NULL, kind TEXT NOT NULL, files TEXT NOT NULL, created REAL NOT NULL,
   taken REAL, place TEXT, gone INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS records(
+  id INTEGER PRIMARY KEY, project TEXT, name TEXT, category TEXT, created REAL NOT NULL, sha TEXT, todo TEXT);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
 CREATE TRIGGER IF NOT EXISTS photos_last AFTER INSERT ON photos BEGIN
   INSERT INTO settings(key,value) VALUES('last_photo',NEW.id) ON CONFLICT(key) DO UPDATE SET value=excluded.value; END;
@@ -83,6 +85,8 @@ class Store:
         self._db.executescript(SCHEMA)
         if "origin" not in {r["name"] for r in self._db.execute("PRAGMA table_info(photos)")}:   # 0.1.x에서 만든 보관함
             self._db.execute("ALTER TABLE photos ADD COLUMN origin TEXT")
+        if "edge" not in {r["name"] for r in self._db.execute("PRAGMA table_info(google_uploads)")}:      # 0.7.0까지
+            self._db.execute("ALTER TABLE google_uploads ADD COLUMN edge INTEGER")
 
     def close(self) -> None:
         with self._lock:

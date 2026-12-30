@@ -205,10 +205,11 @@ async function uploadProgress() {
     if (!j) return { sig: "none", nodes: [h("p", {}, "저장하는 작업이 없어요.")], end: true };
     const nodes = [], run = j.state === "running";
     const where = j.album ? h("p", {}, "앨범: ", j.album.url ? link(j.album.url, j.album.title) : j.album.title) : null;
-    if (run) nodes.push(h("p", {}, `${j.done} / ${j.total}장 처리함 · 보낸 용량 ${mb(j.bytes)}`), bar(j.done, j.total), where, h("p", { className: "hint" }, "50장씩 묶어서 저장해요. 이 창을 닫아도 계속 진행돼요."),
+    if (run) nodes.push(h("p", {}, `${j.sent} / ${j.total}장 보냄 · ${mb(j.bytes)}${j.sent === j.total ? " · 앨범에 넣는 중" : ""}`), bar(j.sent, j.total), where, h("p", { className: "hint" }, "여러 장을 한꺼번에 보내고 있어요. 이 창을 닫아도 계속 진행돼요."),
       h("div", { className: "row" }, btn("멈추기", async () => { await api("/google/cancel/upload", { method: "POST" }); })));
-    else nodes.push(h("p", { className: j.state === "done" && !j.failed.length ? "ok-t" : "warn" }, j.state === "error" ? j.error : j.state === "cancelled" ? "저장을 멈췄어요." : `${j.added}장을 저장했어요.`),
-      j.dup ? h("p", {}, `이미 저장한 ${j.dup}장은 다시 올리지 않았어요.`) : null, where, j.added ? h("p", {}, "안드로이드 Google 포토 앱의 [컬렉션 > 앨범]에서도 보이는지 한 번 확인해 주세요.") : null, j.failed.length ? failed(j) : null,
+    else nodes.push(h("p", { className: j.state === "done" && !j.failed.length ? "ok-t" : "warn" }, j.state === "error" ? j.error : j.state === "cancelled" ? "저장을 멈췄어요." : `${j.total}장 중 ${j.added}장을 ${j.dup ? "새로 " : ""}저장했어요.`),
+      j.dup ? h("div", {}, h("p", {}, `${j.dup}장은 전에 저장한 적이 있어서 다시 올리지 않았어요. Google 포토에서 지운 사진이라면 다시 올려 주세요.`),
+        h("div", { className: "row" }, btn(`건너뛴 ${j.dup}장 다시 올리기`, async () => { await api("/google/upload", { method: "POST", json: { ...j.redo, again: true, consent: true } }); await redraw(); }))) : null, where, j.added ? h("p", {}, "안드로이드 Google 포토 앱의 [컬렉션 > 앨범]에서도 보이는지 한 번 확인해 주세요.") : null, j.failed.length ? failed(j) : null,
       h("div", { className: "row" }, j.failed.length ? btn("실패한 사진 다시 저장", async () => { await api("/google/upload/retry", { method: "POST", json: { project_id: j.project_id } }); await redraw(); }, "primary") : null,
         btn("저장 내역 보기", () => historyDialog(j.project_id))));
     if (j.note) nodes.push(h("p", { className: "hint" }, j.note));
@@ -228,7 +229,8 @@ export async function saveDialog() {
   const s = await api("/google");
   if (s.upload?.state === "running") return uploadProgress();
   if (!(await connected("upload"))) return;
-  const [now, done] = await Promise.all([api("/google"), api(`/projects/${pid}/finals`)]);
+  if (!(await hooks.settled())) return;
+  const [now, done, log] = await Promise.all([api("/google"), api(`/projects/${pid}/finals`), api(`/projects/${pid}/uploads`)]), missed = log.filter((r) => r.state === "error").length;
   const sel = hooks.targets().filter((i) => A.photos.find((p) => p.id === i)?.status === "done"), all = A.photos.filter((p) => p.status === "done").map((p) => p.id);
   const radio = (name, value, text, on, off) => h("label", { className: "check" }, h("input", { type: "radio", name, value, checked: on, disabled: off, onchange: () => update() }), text);
   const chosen = (name) => $(`input[name=${name}]:checked`, body)?.value;
@@ -238,9 +240,11 @@ export async function saveDialog() {
   const date = h("input", { type: "checkbox", onchange: () => update() }), gps = h("input", { type: "checkbox" });
   const gpsRow = h("label", { className: "check" }, gps, "위치 정보 빼고 저장"), dateRow = h("label", { className: "check" }, date, h("span")), info = h("p", { className: "hint" });
   const src = h("div", {}, radio("src", "app", "이 프로그램에서 보정한 사진", true, !all.length), radio("src", "lightroom", `Lightroom에서 내보낸 완성본 (${done.length}장)`, false, !done.length));
-  const who = h("div", {}, radio("who", "sel", "", sel.length > 0, !sel.length), radio("who", "all", "", !sel.length));
+  const who = h("div", {}, radio("who", "sel", "", A.picking && sel.length > 0, !sel.length), radio("who", "all", "", !A.picking || !sel.length));
+  const size = h("div", {}, h("h3", {}, "크기"), radio("size", "", "원본 크기 그대로", true), radio("size", "2048", "블로그용 (긴 변 2048px, 더 빨리 끝나요)"));
   const albums = h("div", { className: "album-pick" }, radio("alb", "new", "새 앨범", true), title, dateRow, now.albums.length ? [radio("alb", "old", "만들어 둔 앨범에 추가", false), exist] : null, radio("alb", "none", "앨범 없이 저장", false));
-  const body = h("div", { className: "live" }, h("h3", {}, "어떤 사진"), src, who, h("h3", {}, "어디에"), albums, gpsRow, info,
+  const rest = missed ? h("div", { className: "warn" }, h("p", {}, `지난번에 저장하지 못한 사진이 ${missed}장 있어요.`), h("div", { className: "row" }, btn("그 사진만 이어서 저장", async () => { await api("/google/upload/retry", { method: "POST", json: { project_id: pid } }); uploadProgress(); }, "primary"))) : null;
+  const body = h("div", { className: "live" }, rest, h("h3", {}, "어떤 사진"), src, who, size, h("h3", {}, "어디에"), albums, gpsRow, info,
     list("ul", ["새 사진으로 저장해요. 원래 있던 사진은 바뀌거나 지워지지 않아요.", "Google 계정의 저장 용량을 써요. 큰 사진이 여러 장이면 금방 25MB를 넘을 수 있어요.", "똑같은 보정본을 이미 저장했다면 다시 올리지 않아요."]),
     h("p", { className: "hint" }, `연결된 계정: ${now.email || "확인하지 못함"}`));
   const ids = () => {
@@ -250,9 +254,9 @@ export async function saveDialog() {
   let day = "", asked = 0;
   async function update() {
     const lr = chosen("src") === "lightroom", mine = done.filter((f) => sel.includes(f.photo_id)).length;
-    who.children[0].lastChild.data = `선택한 사진 (${lr ? mine : sel.length}장)`;
+    who.children[0].lastChild.data = `${A.picking ? "선택한" : "지금 보는"} 사진 (${lr ? mine : sel.length}장)`;
     who.children[1].lastChild.data = `전체 사진 (${lr ? done.length : all.length}장)`;
-    gpsRow.hidden = lr;
+    gpsRow.hidden = size.hidden = lr;
     const turn = ++asked, p = await api("/google/plan", { method: "POST", json: { project_id: pid, source: chosen("src"), ids: ids() } });
     if (turn !== asked) return;
     info.textContent = p.bytes ? `보낼 용량 ${mb(p.bytes)}. 내보낸 파일을 다시 압축하지 않고 그대로 올려요. 위치 정보를 빼려면 Lightroom에서 내보낼 때 빼 주세요.` : "";
@@ -268,7 +272,7 @@ export async function saveDialog() {
   const list_ = ids(), alb = chosen("alb");
   if (!list_.length) throw new Error("저장할 사진이 없어요.");
   if (alb === "new" && !title.value.trim()) throw new Error("앨범 이름을 넣어 주세요.");
-  await api("/google/upload", { method: "POST", json: { project_id: pid, source: chosen("src"), ids: list_, album_id: alb === "old" ? exist.value : null, album_title: alb === "new" ? title.value.trim() : null, remove_location: chosen("src") === "app" && gps.checked, consent: true } });
+  await api("/google/upload", { method: "POST", json: { project_id: pid, source: chosen("src"), ids: list_, album_id: alb === "old" ? exist.value : null, album_title: alb === "new" ? title.value.trim() : null, remove_location: chosen("src") === "app" && gps.checked, edge: (chosen("src") === "app" && Number(chosen("size"))) || null, consent: true } });
   await uploadProgress();
 }
 

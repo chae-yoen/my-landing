@@ -40,6 +40,7 @@ class FakeGoogle:
         self.codes, self.access, self.refresh, self.revoked = {}, {}, {}, []
         self.sessions, self.deleted, self.polls = {}, [], 0
         self.albums, self.items, self.uploads, self.creating = {}, {}, {}, 0
+        self.lag, self.sending, self.most, self.clashes = 0, 0, 0, 0       # 보내는 데 걸리는 시간, 동시에 받은 수
         self.fail = []                          # [(경로 일부, 상태, 몇 번)]
         self.log, self.gen, self.n = [], 0, 0
         self.lock = threading.Lock()
@@ -204,6 +205,12 @@ class FakeGoogle:
                 if p == "uploads":
                     assert self.headers["X-Goog-Upload-Protocol"] == "raw" and self.headers["Content-Type"] == "application/octet-stream"
                     assert self.headers["X-Goog-Upload-Content-Type"].startswith("image/")
+                    with g.lock:
+                        g.sending += 1
+                        g.most = max(g.most, g.sending)
+                    time.sleep(g.lag)
+                    with g.lock:
+                        g.sending -= 1
                     t = g.next("up")
                     g.uploads[t] = body
                     return self.out(200, t.encode(), "text/plain")
@@ -222,6 +229,7 @@ class FakeGoogle:
                     with g.lock:
                         g.creating += 1
                         clash = g.creating > 1
+                        g.clashes += clash
                     time.sleep(.02)
                     with g.lock:
                         g.creating -= 1
@@ -234,8 +242,10 @@ class FakeGoogle:
                     for x in d["newMediaItems"]:
                         s = x["simpleMediaItem"]
                         data = g.uploads.get(s["uploadToken"])
-                        if data is None or s["fileName"] in getattr(g, "refuse", ()):
-                            res.append({"uploadToken": s["uploadToken"], "status": {"code": 13, "message": "Internal error"}})
+                        shy = getattr(g, "flaky", {})
+                        if data is None or s["fileName"] in getattr(g, "refuse", ()) or shy.get(s["fileName"]):
+                            shy[s["fileName"]] = shy.get(s["fileName"], 1) - 1
+                            res.append({"uploadToken": s["uploadToken"], "status": {"code": 13, "message": getattr(g, "why", "Internal error")}})
                             continue
                         mid = "m" + hashlib.sha256(data).hexdigest()[:12]       # 같은 파일은 같은 사진
                         g.items[mid] = {"name": s["fileName"], "data": data}

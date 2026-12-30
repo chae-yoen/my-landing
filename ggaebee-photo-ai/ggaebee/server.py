@@ -10,9 +10,9 @@ import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
-from urllib.parse import unquote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -29,7 +29,7 @@ from .imaging import loader
 from .lightroom import detect, embed
 from .routes import add_routes, receive
 from .store import Store, data_home, export_home
-from .studio import NotFound, Studio
+from .studio import NotFound, Studio, safe_name
 from .watch import EVERY, Watcher
 
 STATIC = Path(__file__).with_name("static")
@@ -93,6 +93,11 @@ class ExportIn(IdsIn):
     prefix: str | None = Field(None, max_length=60)       # 있으면 '이름_01_유형.jpg'로 정리
 
 
+class FinalIn(BaseModel):
+    edge: int | None = Field(None, ge=600, le=12000)
+    no_gps: bool = False
+
+
 class CleanupIn(BaseModel):
     ids: list[int] | None = None
 
@@ -126,9 +131,9 @@ def create_app(home: Path | None = None, export_dir: Path | None = None, *, secr
         claude_vision.use_secrets(box if cloud else None)
         # 서버는 메모리가 작아서 한 번에 한 장씩, 미리보기 보관도 적게 한다
         state["studio"] = Studio(store, out, lean=bool(cloud))
-        state["google"] = Sync(state["studio"], Auth(store, box, endpoints, redirect=f"{cloud.url}/api/google/callback" if cloud else None), retry_scale)
+        state["google"] = Sync(state["studio"], Auth(store, box, endpoints, redirect=f"{cloud.url}/api/google/callback" if cloud else None), retry_scale, resume=bool(cloud))
         state["watch"] = Watcher(state["studio"], watch_every)
-        app.state.studio = state["studio"]
+        app.state.studio, app.state.google = state["studio"], state["google"]
         yield
         state["watch"].close()
         state["google"].close()
@@ -275,8 +280,8 @@ def create_app(home: Path | None = None, export_dir: Path | None = None, *, secr
         return {"ok": True}
 
     @app.delete("/api/projects/{pid}")
-    def delete_project(pid: int):
-        S().remove_project(pid)
+    def delete_project(pid: int, record: bool = True):
+        S().remove_project(pid, record)
         return {"ok": True}
 
     # --- 사진 ---
@@ -325,8 +330,8 @@ def create_app(home: Path | None = None, export_dir: Path | None = None, *, secr
         return {"ok": True}
 
     @app.delete("/api/photos/{pid}")
-    def delete_photo(pid: int):
-        S().remove(pid)
+    def delete_photo(pid: int, record: bool = True):
+        S().remove(pid, record)
         return {"ok": True}
 
     @app.get("/api/photos/{pid}/thumb/{kind}")
@@ -456,6 +461,38 @@ def create_app(home: Path | None = None, export_dir: Path | None = None, *, secr
     @app.post("/api/export/stop")
     def export_stop():
         S().stop_export()
+        return {"ok": True}
+
+    def attached(name: str) -> dict:
+        return {"Content-Disposition": f"attachment; filename*=UTF-8''{quote(safe_name(name) + '.jpg', safe='')}"}
+
+    # 휴대폰 갤러리: 먼저 만들어 두고(POST), 브라우저의 내려받기로 받는다(GET)
+    @app.post("/api/photos/{pid}/final")
+    def final_make(pid: int, b: FinalIn):
+        s = S()
+        return {"size": len(s.render_final(s._ready([pid])[0], b.no_gps, b.edge))}
+
+    @app.get("/api/photos/{pid}/final")
+    def final_get(pid: int, edge: int | None = Query(None, ge=600, le=12000), no_gps: bool = False, name: str = Query("", max_length=200)):
+        s = S()
+        p = s._ready([pid])[0]
+        return Response(s.render_final(p, no_gps, edge), media_type="image/jpeg", headers=attached(name or Path(p["name"]).stem))
+
+    # --- 보정 기록 ---
+    @app.get("/api/records")
+    def records():
+        return S().records.list()
+
+    @app.get("/api/records/{rid}/image")
+    def record_image(rid: int, small: bool = False, name: str = Query("", max_length=200)):
+        f = S().records.image(rid, small)
+        if not f:
+            raise NotFound("이미 지운 기록이에요")
+        return FileResponse(f, media_type="image/jpeg", headers=attached(name) if name else {})
+
+    @app.post("/api/records/delete")
+    def record_delete(b: IdsIn):
+        S().records.delete(b.ids)
         return {"ok": True}
 
     @app.post("/api/presets")

@@ -11,6 +11,9 @@ import urllib.request
 from urllib.parse import urlencode, urlsplit
 
 
+STORAGE = "Google 계정의 저장 공간이 모자라요. 공간을 비운 뒤 '실패한 사진 다시 저장'을 눌러 주세요."
+
+
 class GoogleError(RuntimeError):
     """사용자에게 그대로 보여줄 수 있는 오류."""
 
@@ -73,6 +76,8 @@ def _describe(status: int, body: bytes) -> GoogleError:
         m = "클라이언트 ID나 보안 비밀번호가 맞지 않아요."
     elif code == "invalid_grant":
         m = "Google 로그인이 만료됐어요. 다시 연결해 주세요."
+    elif "storage" in low and ("enough" in low or "full" in low):
+        code, m = "storage", STORAGE
     elif status == 401:
         m = "Google 로그인이 만료됐어요. 다시 연결해 주세요."
     elif status == 403:
@@ -90,7 +95,7 @@ class Http:
         self._open = urllib.request.build_opener(_SameHostRedirect(), urllib.request.HTTPSHandler(context=_tls())).open
 
     def request(self, method: str, url: str, *, token: str | None = None, data=None, body: dict | None = None,
-                form: dict | None = None, headers: dict | None = None):
+                form: dict | None = None, headers: dict | None = None, timeout: float | None = None):
         h = {"User-Agent": "ggaebee-photo-ai", **(headers or {})}
         if body is not None:
             data, h["Content-Type"] = json.dumps(body).encode(), "application/json"
@@ -99,7 +104,7 @@ class Http:
         if token:
             h["Authorization"] = f"Bearer {token}"
         try:
-            return self._open(urllib.request.Request(url, data, h, method=method), timeout=self.timeout)
+            return self._open(urllib.request.Request(url, data, h, method=method), timeout=timeout or self.timeout)
         except urllib.error.HTTPError as e:
             with e:
                 raise _describe(e.code, e.read(20000)) from None

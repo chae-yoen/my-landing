@@ -3,9 +3,10 @@ import * as viewer from "./viewer.js";
 import * as panel from "./panel.js";
 import { aiDialog, lightroomDialog, presetDialog, sendDialog, statusDialog } from "./dialogs.js";
 import { pcDialog } from "./cloud.js";
-import { exportDialog } from "./export.js";
+import { exportDialog, galleryDialog } from "./export.js";
 import { myPresetDialog } from "./my_preset.js";
 import * as google from "./google.js";
+import { recordsDialog } from "./records.js";
 import * as share from "./share.js";
 
 const A = { config: null, projects: [], pid: null, photos: [], sel: new Set(), picking: false, cur: null, anchor: null, filter: { folder: null, type: null }, E: null, up: null, hist: new Map() };
@@ -252,6 +253,27 @@ setInterval(async () => {
   try { await refreshPhotos(); } catch { /* 다음 차례에 다시 시도 */ } finally { ticking = false; }
 }, 900);
 
+/** 아직 올리거나 보정하는 사진이 말없이 빠지지 않게, 저장하기 전에 기다린다. */
+async function settled() {
+  const busy = () => A.photos.filter((p) => ["queued", "working"].includes(p.status)).length;
+  if (busy() || A.up) {
+    let over = false;
+    const text = h("p"), look = () => {
+      const n = busy();
+      text.textContent = A.up ? "사진을 올리는 중이에요." : `${n}장을 보정하는 중이에요.`;
+      if (!n && !A.up) { over = true; $("#dialog").close(); }
+    };
+    look();
+    const timer = setInterval(look, 400);
+    const r = await dialog("보정이 끝나기를 기다리고 있어요", [text, h("p", { className: "hint" }, "지금 저장하면 이 사진들이 빠져요. 끝나면 저절로 다음으로 넘어가요.")], [["취소", null], ["지금 된 사진만 저장", "now"]]);
+    clearInterval(timer);
+    if (!over && r !== "now") return false;
+  }
+  const bad = targets().filter((id) => photo(id)?.status === "error").length;
+  if (bad) toast(`고른 사진 중 ${bad}장은 보정하지 못한 사진이라 빠져요.`, true);
+  return true;
+}
+
 // --- 프로젝트 ---
 async function loadProjects() { A.projects = await api("/projects"); }
 async function openProject(id) {
@@ -273,15 +295,21 @@ async function newProject() {
   await loadProjects(); await openProject(id);
   return true;
 }
+/** 지울 때 보정한 결과를 '보정 기록'에 남길지 묻는 칸 */
+function keepRecord() {
+  const c = h("input", { type: "checkbox", checked: true });
+  return [h("label", { className: "check" }, c, "보정한 결과는 '보정 기록'에 남겨 두기"), () => `?record=${c.checked}`];
+}
 async function manageProject(p) {
   const i = h("input", { type: "text", maxLength: 80, value: p.name });
   const r = await dialog("프로젝트 관리", h("label", { className: "fields" }, "이름", i), [["프로젝트 삭제", "del", "danger"], ["취소", null], ["이름 저장", "ok", "primary"]]);
   if (r === "ok" && i.value.trim()) await api(`/projects/${p.id}`, { method: "PATCH", json: { name: i.value.trim() } });
   else if (r === "del") {
     const n = p.id === A.pid ? A.photos.length : p.photos;
-    if (!(await dialog(`'${p.name}' 프로젝트를 삭제할까요?`, h("p", {}, `이 프로그램에 복사해 둔 사진 ${n}장과 보정 기록이 지워져요. 내 컴퓨터의 원본 사진과 이미 내보낸 파일은 그대로예요.`), [["취소", null], ["삭제", "ok", "danger"]]))) return;
+    const [rec, query] = keepRecord();
+    if (!(await dialog(`'${p.name}' 프로젝트를 삭제할까요?`, [h("p", {}, `이 프로그램에 복사해 둔 사진 ${n}장과 보정값이 지워져요. 폰이나 컴퓨터의 원본 사진과 이미 저장한 파일은 그대로예요.`), rec], [["취소", null], ["삭제", "ok", "danger"]]))) return;
     if (p.id === A.pid) { clearTimeout(saveTimer); saveTimer = null; }
-    await api(`/projects/${p.id}`, { method: "DELETE" });
+    await api(`/projects/${p.id}${query()}`, { method: "DELETE" });
     if (p.id === A.pid) { await loadProjects(); await openProject(A.projects[0]?.id ?? null); return; }
   } else return;
   await loadProjects(); sidebar();
@@ -369,7 +397,12 @@ async function batchAuto(ids) {
 }
 $("#btn-auto").onclick = act(() => batchAuto(targets()));
 $("#btn-auto-all").onclick = act(() => batchAuto(A.photos.map((p) => p.id)));
-$("#btn-export").onclick = act(async () => { await flush(); await exportDialog(A, targets()); });
+$("#btn-records").onclick = act(async () => {
+  await flush();
+  await recordsDialog(A, async (project, id) => { if (project !== A.pid) { await openProject(project); await loadProjects(); sidebar(); } if (photo(id)) await select(id); });
+});
+$("#btn-gallery").onclick = act(async () => { await flush(); if (await settled()) await galleryDialog(A, targets()); });
+$("#btn-export").onclick = act(async () => { await flush(); if (await settled()) await exportDialog(A, targets()); });
 $("#btn-lightroom").onclick = act(async () => { await flush(); await sendDialog(A, targets()); });
 $("#btn-mine").onclick = act(async () => {
   await flush();
@@ -390,10 +423,10 @@ $("#btn-status").onclick = act(() => statusDialog(A.config.cloud));
 $("#btn-select-all").onclick = () => { A.sel = new Set(visible().map((p) => p.id)); A.picking = true; paintSelection(); };
 $("#btn-unselect").onclick = unpick;
 $("#btn-remove").onclick = act(async () => {
-  const ids = targets();
-  if (!(await dialog(`${ids.length}장을 목록에서 뺄까요?`, h("p", {}, "이 프로그램의 복사본과 보정 기록만 지워져요. 내 컴퓨터의 원본 사진은 그대로예요."), [["취소", null], ["목록에서 빼기", "ok", "danger"]]))) return;
+  const ids = targets(), [rec, query] = keepRecord();
+  if (!(await dialog(`${ids.length}장을 목록에서 뺄까요?`, [h("p", {}, "이 프로그램의 복사본과 보정값만 지워져요. 폰이나 컴퓨터의 원본 사진은 그대로예요."), rec], [["취소", null], ["목록에서 빼기", "ok", "danger"]]))) return;
   clearTimeout(saveTimer); saveTimer = null;
-  for (const id of ids) await api(`/photos/${id}`, { method: "DELETE" });
+  for (const id of ids) await api(`/photos/${id}${query()}`, { method: "DELETE" });
   A.cur = null; A.E = null; A.sel.clear(); A.picking = false;
   await refreshPhotos();
   if (!A.photos.length) { viewer.open(null); panel.show(null); }
@@ -430,12 +463,13 @@ act(async () => {
     })(),
   });
   panel.show(null);
-  google.init({ A, refresh: async () => { await loadProjects(); await refreshPhotos(); sidebar(); }, ensureProject, pickFiles, pickFolder, flush, targets, phone });
+  google.init({ A, refresh: async () => { await loadProjects(); await refreshPhotos(); sidebar(); }, ensureProject, pickFiles, pickFolder, flush, targets, phone, settled });
   await loadProjects();
   const last = Number(localStorage.getItem("project"));
   await openProject(A.projects.find((p) => p.id === last)?.id ?? A.projects[0]?.id ?? null);
   if (!A.config.cloud) return;
   share.listen();
+  $("#btn-gallery").hidden = !share.android;
   await share.receive(A.config.extensions, A.projects.find((p) => p.id === A.pid)?.name, async (items, where) => {
     if (where === "new" && !(await newProject())) return false;
     await upload(items);

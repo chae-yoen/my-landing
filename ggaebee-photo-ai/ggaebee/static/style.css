@@ -152,6 +152,7 @@ body.login{display:grid;place-content:center;grid-template:none;height:100vh;hei
 
 @media(max-width:1100px){body{grid-template-columns:180px minmax(0,1fr) 290px}}
 @media(max-width:860px){
+.stripbar{flex-wrap:wrap}.stripbar .progress i{width:90px}.stripbar .progress{order:9;width:100%}
 body:not(.login){height:auto;overflow:visible;display:flex;flex-direction:column}html{overflow-x:clip}
 .top{gap:6px;padding:8px 0 6px}.brand{padding-inline:12px}.right-actions{margin:0}.sep{display:none}
 .actions,.right-actions,.viewbar,.seg{flex-wrap:nowrap}.actions,.right-actions,.viewbar{width:100%;overflow-x:auto;scrollbar-width:none;padding-inline:12px}
@@ -165,3 +166,7 @@ input:not([type=range],[type=checkbox],[type=radio]),select,textarea{font-size:1
 input[type=range]{height:30px;touch-action:pan-y}input[type=range]::-webkit-slider-thumb{width:22px;height:22px;margin-top:-9px}input[type=range]::-moz-range-thumb{width:20px;height:20px}
 }
 @media(prefers-reduced-motion:no-preference){.divider i{transition:transform .15s}.divider:hover i{transform:scale(1.1)}}
+
+.records input[type=search]{width:100%}.records h3{margin:14px 0 6px}.rec-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:6px}
+.rec{position:relative;padding:0;aspect-ratio:1;overflow:hidden}.rec img{width:100%;height:100%;object-fit:cover;display:block}.rec span{position:absolute;inset:auto 0 0;padding:2px 4px;font-size:11px;background:#000a;color:#fff}
+.rec-big{display:block;max-width:100%;max-height:60vh;max-height:60dvh;margin:0 auto;border-radius:8px}

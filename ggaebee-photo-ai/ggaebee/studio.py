@@ -23,13 +23,14 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from . import auto, categories, finals, my_preset
+from . import __version__, auto, categories, finals, my_preset
 from .ai import claude_vision, local_clip
 from .imaging import analyze as pixel
 from .imaging import loader
 from .imaging.develop import develop, develop_large
 from .lightroom import embed, xmp
 from .params import CURVES, LINEAR_CURVE, apply_strength, defaults, sanitize
+from .records import Records
 from .store import Store
 
 PREVIEW_EDGE = 2048
@@ -39,6 +40,7 @@ STYLE_GROUPS = {
     "travel": "GGAEBEE TRAVEL", "portrait": "GGAEBEE PORTRAIT", "product": "GGAEBEE PRODUCT",
     "space": "GGAEBEE SPACE", "night": "GGAEBEE NIGHT", "neutral": "GGAEBEE BASIC",
 }
+FINAL_CACHE = 1e9           # 만들어 둔 완성본을 보관하는 한도
 EXPORTS, EXPORT_TMP = "보정한 사진", ".만드는 중"
 TEMP_GROUP, PERSONAL_GROUP = "GGAEBEE TEMP", "GGAEBEE MY"
 
@@ -92,11 +94,13 @@ class Studio:
         self._export_lock = threading.Lock()
         self._export_thread: threading.Thread | None = None
         shutil.rmtree(self.export_dir / EXPORTS / EXPORT_TMP, ignore_errors=True)      # 만들다 꺼진 묶음
+        self.records = Records(self)
         # 지난번에 처리하다 꺼진 사진은 이어서 처리한다
         for r in store.all("SELECT id FROM photos WHERE status IN ('queued','working') ORDER BY id"):
             self.enqueue(r["id"])
 
     def close(self) -> None:
+        self.records.close()
         self._export_stop.set()
         if self._export_thread:
             self._export_thread.join()
@@ -141,36 +145,44 @@ class Studio:
         self.enqueue(pid)
         return pid
 
-    def remove(self, pid: int) -> None:
-        """목록에서 뺀다. 지워지는 것은 프로그램 안의 복사본뿐이다."""
+    def remove(self, pid: int, record: bool = True) -> None:
+        """목록에서 뺀다. 지워지는 것은 프로그램 안의 복사본뿐이고, record면 보정한 결과는 기록에 남긴다."""
         p = self.get(pid)
+        if record:
+            self.records.keep([p])
         self.store.run("DELETE FROM photos WHERE id=?", pid)
         # 지운 번호는 나중에 다른 사진이 쓸 수 있으므로 남은 업로드 기록과 엮이지 않게 한다
         self.store.run("DELETE FROM google_uploads WHERE photo_id=? AND final_id IS NULL AND state!='done'", pid)
         self.store.run("UPDATE google_uploads SET photo_id=NULL WHERE photo_id=?", pid)
         self._drop_files([p])
+        self.records.wake()
 
-    def remove_project(self, project_id: int) -> None:
+    def remove_project(self, project_id: int, record: bool = True) -> None:
         photos = self.store.all("SELECT * FROM photos WHERE project_id=?", project_id)
         done = self.store.all("SELECT * FROM finals WHERE project_id=?", project_id)
+        if record:
+            self.records.keep(photos)
         self.store.run("DELETE FROM projects WHERE id=?", project_id)
         self.store.run("DELETE FROM google_uploads WHERE project_id=? AND state!='done'", project_id)
         self.store.run("UPDATE google_uploads SET project_id=NULL, photo_id=NULL, final_id=NULL WHERE project_id=?", project_id)
         self.store.run("DELETE FROM settings WHERE key=?", f"reviewed:{project_id}")
         self._drop_files(photos)
+        self.records.wake()
         finals.drop_unused(self.store, done)
 
     def _drop_files(self, photos: list[dict]) -> None:
         for p in photos:
             for kind in "oe":
                 self._thumb_path(p["id"], kind).unlink(missing_ok=True)
-            if self.store.one("SELECT 1 AS x FROM photos WHERE sha=?", p["sha"]):
+            if self.store.one("SELECT 1 AS x FROM photos WHERE sha=?", p["sha"]) or self.records.needs(p["sha"]):
                 continue
             f = self.path(p)
             if f.exists():
                 f.chmod(0o666)      # 윈도우는 읽기 전용 파일을 지우지 못한다
                 f.unlink()
             (self.store.cache / f"{p['sha']}.png").unlink(missing_ok=True)
+            for f in self.store.cache.glob(f"final_{p['sha']}_*"):
+                f.unlink(missing_ok=True)
 
     # --- 처리 -------------------------------------------------------------------
     def enqueue(self, pid: int, force_auto: bool = False) -> None:
@@ -339,11 +351,41 @@ class Studio:
             if self._lean:
                 _trim()
 
+    def render_record(self, t: dict, edge: int) -> bytes:
+        """이미 목록에서 빠진 사진의 보정본. 촬영 정보와 위치는 넣지 않는다."""
+        with self._big:
+            return encode_jpeg(self._develop_full(t, t["values"], edge), 90)
+
     def render_final(self, p: dict, no_gps: bool = False, edge: int | None = None) -> bytes:
         """보정을 입힌 새 JPG. 촬영 정보는 남기고, edge를 주면 긴 변을 거기까지 줄인다."""
+        key = json.dumps([self.effective(p), p["as_shot"], (p["origin"] or {}).get("created"), no_gps, edge, __version__], sort_keys=True)
+        kept = self.store.cache / f"final_{p['sha']}_{hashlib.sha256(key.encode()).hexdigest()[:16]}.jpg"
+        try:
+            data = kept.read_bytes()
+            os.utime(kept)
+            return data
+        except OSError:
+            pass
         src = self.path(p)
         with self._big:
-            return finals.encode_final(self._develop_full(p, self.effective(p), edge), src, no_gps, (p["origin"] or {}).get("created"))
+            data = finals.encode_final(self._develop_full(p, self.effective(p), edge), src, no_gps, (p["origin"] or {}).get("created"))
+        self._keep_final(kept, data)
+        return data
+
+    def _keep_final(self, dest: Path, data: bytes) -> None:
+        """갤러리와 Google 포토에 이어서 저장할 때 다시 계산하지 않도록 잠시 둔다. 오래된 것부터 지운다."""
+        try:
+            tmp = dest.with_suffix(f".{threading.get_ident()}")
+            tmp.write_bytes(data)
+            os.replace(tmp, dest)
+            files = sorted(((f, f.stat()) for f in self.store.cache.glob("final_*")), key=lambda x: x[1].st_mtime, reverse=True)
+            total = 0
+            for f, st in files:
+                total += st.st_size
+                if total > FINAL_CACHE and f != dest:
+                    f.unlink()
+        except OSError:     # 자리가 없거나 다른 작업이 먼저 지웠다. 없어도 다시 만들면 된다
+            pass
 
     def _thumb_path(self, pid: int, kind: str) -> Path:
         return self.store.cache / f"thumb_{pid}_{kind}.jpg"

@@ -133,4 +133,4 @@ class Photos:
         body = {"newMediaItems": [{"simpleMediaItem": {"uploadToken": t, "fileName": n[:255]}} for t, n in items]}
         if album_id:
             body["albumId"] = album_id
-        return self._call("POST", f"{self.ep.library}/mediaItems:batchCreate", cancel, notify, body=body).get("newMediaItemResults", [])
+        return self._call("POST", f"{self.ep.library}/mediaItems:batchCreate", cancel, notify, body=body, timeout=300).get("newMediaItemResults", [])

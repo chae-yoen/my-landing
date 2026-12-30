@@ -43,6 +43,8 @@ class UploadIn(PlanIn):
     album_id: str | None = None
     album_title: str | None = Field(None, max_length=500)
     remove_location: bool = False
+    edge: int | None = Field(None, ge=600, le=12000)
+    again: bool = False         # 전에 올린 사진도 다시 올린다
     consent: bool = False
 
 
@@ -141,7 +143,7 @@ def add_routes(app: FastAPI, state: dict, max_upload: int, local: bool = True) -
     def google_upload(b: UploadIn):
         if not b.consent:
             raise ValueError("Google 포토에 저장하려면 먼저 확인이 필요해요")
-        G().start_upload(b.project_id, b.source, b.ids, {"id": b.album_id, "title": b.album_title or ""}, b.remove_location)
+        G().start_upload(b.project_id, b.source, b.ids, {"id": b.album_id, "title": b.album_title or ""}, b.remove_location, b.edge, b.again)
         return {"ok": True}
 
     @app.post("/api/google/upload/retry")

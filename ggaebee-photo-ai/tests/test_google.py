@@ -274,6 +274,55 @@ def test_partial_failure_then_retry(app, g, tmp_path):
     assert (j["added"], j["failed"]) == (1, []) and len(next(iter(g.albums.values()))["items"]) == 3
 
 
+def test_google_accepting_only_some_is_sent_again(app, g, tmp_path):
+    """30장 중 16장만 저장된 채로 끝나지 않는다: 빠진 사진만 저절로 다시 보낸다."""
+    login(app)
+    pr, _ = ready(app, tmp_path, 5)
+    g.flaky = {f"p{i}_보정.jpg": 1 for i in (1, 3)} | {"p4_보정.jpg": 2}
+    j = save(app, pr, album_title="깨비 AI 보정 완료")
+    assert (j["added"], j["failed"], j["sent"]) == (5, [], 5) and len(next(iter(g.albums.values()))["items"]) == 5
+    # Google 포토에서 지운 사진은 건너뛴 뒤에 다시 올릴 수 있다
+    g.items.clear()
+    j = save(app, pr, album_title="깨비 AI 보정 완료")
+    assert (j["added"], j["dup"]) == (0, 5) and not g.items
+    assert app.post("/api/google/upload", json={**j["redo"], "again": True, "consent": True}).status_code == 200
+    j = job(app, "upload")
+    assert (j["added"], j["dup"]) == (5, 0) and len(g.items) == 5
+
+
+def test_full_storage_is_explained(app, g, tmp_path):
+    login(app)
+    pr, _ = ready(app, tmp_path, 2)
+    g.refuse, g.why = {"p1_보정.jpg"}, "The remaining storage in the user's account is not enough to perform this operation."
+    j = save(app, pr)
+    assert j["added"] == 1 and "저장 공간이 모자라요" in j["failed"][0]["error"] and g.count("batchCreate") == 1
+
+
+def test_server_restart_continues_by_itself(g, tmp_path):
+    from ggaebee.cloud import Cloud
+    secrets, web = MemorySecrets(), "https://x.example.com"
+
+    def boot():
+        return TestClient(create_app(tmp_path / "home", tmp_path / "exp", secret_store=secrets, endpoints=g.endpoints, retry_scale=.004, cloud=Cloud(web, "correct-horse-battery", "k")), base_url=web)
+    with boot() as c:
+        c.post("/login", json={"password": "correct-horse-battery"})
+        a = c.app.state.google.auth
+        a.set_client(CLIENT, SECRET)
+        g.refresh["r1"] = [SAVE]
+        secrets.set(REFRESH, "r1")
+        a.store.set_setting("google_account", {"email": "me@example.com", "scopes": [SAVE]})
+        pr, _ = ready(c, tmp_path, 8)
+        g.lag = .3
+        r = c.post("/api/google/upload", json={"project_id": pr, "source": "app", "consent": True})
+        assert r.status_code == 200, r.text
+        time.sleep(.2)
+    assert not g.items
+    g.lag = 0
+    with boot() as c:
+        c.post("/login", json={"password": "correct-horse-battery"})
+        assert job(c, "upload")["added"] == 8 and len(g.items) == 8
+
+
 def test_interrupted_upload_continues_after_restart(make, g, tmp_path):
     with make() as c:
         login(c)
@@ -301,14 +350,49 @@ def test_deleted_album_is_explained(app, g, tmp_path):
     assert j["state"] == "done" and j["added"] >= 1 and len(g.albums) == 1
 
 
-def test_many_items_go_in_batches_of_fifty(app, g, tmp_path):
+def test_many_items_go_in_small_groups_one_at_a_time(app, g, tmp_path):
     login(app)
     pr = project(app)
     for i in range(53):
         r = app.post(f"/api/projects/{pr}/finals", content=save_jpg(tmp_path / "f.jpg", scene(60, 40, seed=i)).read_bytes(), headers={"X-Filename": f"f{i}.jpg"})
         assert r.status_code == 200, r.text
     j = save(app, pr, source="lightroom", album_title="깨비 AI 보정 완료")
-    assert j["added"] == 53 and g.count("batchCreate") == 2 and len(next(iter(g.albums.values()))["items"]) == 53
+    assert j["added"] == j["sent"] == 53 and g.count("batchCreate") == 6 and g.clashes == 0
+    assert [g.items[i]["name"] for i in next(iter(g.albums.values()))["items"]] == [f"f{i}.jpg" for i in range(53)]
+
+
+def test_photos_are_sent_together_in_order(app, g, tmp_path):
+    """보내기는 여러 장을 함께, 앨범에는 고른 차례대로."""
+    login(app)
+    pr, _ = ready(app, tmp_path, 8)
+    g.lag = .15
+    j = save(app, pr, album_title="깨비 AI 보정 완료", edge=600)
+    assert (j["added"], j["failed"]) == (8, []) and 3 <= g.most <= 6 and g.clashes == 0
+    assert [g.items[i]["name"] for i in next(iter(g.albums.values()))["items"]] == [f"p{i}_보정.jpg" for i in range(8)]
+
+
+def test_stopping_and_size_survive_a_retry(app, g, tmp_path):
+    login(app)
+    pr = project(app)
+    for i in range(9):
+        upload(app, save_jpg(tmp_path / f"b{i}.jpg", scene(900, 600, seed=i)), project=pr)
+    wait(app, pr)
+    g.lag = .3
+    assert app.post("/api/google/upload", json={"project_id": pr, "source": "app", "consent": True, "edge": 600}).status_code == 200
+    for _ in range(200):
+        if g.sending:
+            break
+        time.sleep(.01)
+    app.post("/api/google/cancel/upload")
+    j = job(app, "upload")
+    assert j["state"] == "cancelled" and len(j["failed"]) == 9 and not g.items
+    before = g.count("/uploads")
+    assert before < 9
+    g.lag = 0
+    app.post("/api/google/upload/retry", json={"project_id": pr})
+    j = job(app, "upload")
+    assert j["added"] == 9 and g.count("/uploads") == 9         # 이미 간 사진은 다시 보내지 않는다
+    assert {max(Image.open(io.BytesIO(x["data"])).size) for x in g.items.values()} == {600}
 
 
 # --- 라이트룸에서 내보낸 사진 ------------------------------------------------------

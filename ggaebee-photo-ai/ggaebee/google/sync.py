@@ -14,16 +14,19 @@ from pathlib import Path
 from .. import finals
 from ..imaging import loader
 from .auth import Auth
-from .http import Cancelled, GoogleError, with_retry
+from .http import STORAGE, Cancelled, GoogleError, with_retry
 from .photos import BATCH, Photos, seconds, sniff
 
 TOKEN_LIFE = 20 * 3600      # 업로드 토큰은 하루 동안 유효하다. 여유를 두고 다시 올린다
 URL_LIFE = 50 * 60          # 사진 주소는 60분 동안 유효하다
 RENDER_VERSION = "final-1"
+GROUP = 10                  # 한 번에 목록에 넣는 수. 많이 묶으면 Google의 답이 늦어 연결이 끊기고, 일부만 저장된 채 끝날 수 있다
+SENDERS = 6                 # 사진 보내기는 동시에 해도 되고(공식 문서), 목록에 넣기(batchCreate)는 한 번에 하나씩만 해야 한다
 
 
 class Sync:
-    def __init__(self, studio, auth: Auth, retry_scale: float = 1.0):
+    def __init__(self, studio, auth: Auth, retry_scale: float = 1.0, resume: bool = False):
+        """resume은 서버용: 저장하다가 서버가 다시 켜지면 남은 사진을 이어서 저장한다."""
         self.studio, self.store, self.auth = studio, studio.store, auth
         self.api = Photos(auth, retry_scale)
         self.scale = retry_scale
@@ -31,10 +34,23 @@ class Sync:
         self.uploading: dict | None = None
         self._cancel = {"import": threading.Event(), "upload": threading.Event()}
         self._threads: list[threading.Thread] = []
-        # 저장하다가 꺼진 것은 저절로 다시 올리지 않고, 사용자가 누를 때 이어서 한다
+        self._closing = False
+        if resume and self._resume():
+            return
+        # 내 컴퓨터에서 쓸 때는 저절로 다시 올리지 않고, 사용자가 누를 때 이어서 한다
         self.store.run("UPDATE google_uploads SET state='error', error='저장하는 중에 프로그램이 꺼졌어요' WHERE state IN ('queued','sent')")
 
+    def _resume(self) -> bool:
+        a, last = self.auth.account(), self.store.setting("google_resumed", 0)
+        rows = self.store.all("SELECT * FROM google_uploads WHERE state IN ('queued','sent') AND account IS ? AND client IS ? ORDER BY id", (a or {}).get("email"), self.auth.client_id)
+        if not rows or not a or a.get("expired") or time.time() - last < 600:      # 저장하다가 거듭 꺼진다면 멈추고 사용자에게 맡긴다
+            return False
+        self.store.set_setting("google_resumed", time.time())
+        self._start("upload", self._new_upload(rows[0]["project_id"], len(rows)), self._retry, rows)
+        return True
+
     def close(self) -> None:
+        self._closing = True
         self.auth.cancel_login()
         for e in self._cancel.values():
             e.set()
@@ -248,7 +264,7 @@ class Sync:
         return {"count": len(t), "date": dates[0] if dates else None, "bytes": sum(r["bytes"] for r in t) if source == "lightroom" else None,
                 "without_location": sum(1 for r in t if source != "lightroom" and not (r["meta"] or {}).get("has_gps"))}
 
-    def start_upload(self, project_id: int, source: str, ids: list[int] | None, album: dict, no_gps: bool) -> dict:
+    def start_upload(self, project_id: int, source: str, ids: list[int] | None, album: dict, no_gps: bool, edge: int | None = None, again: bool = False) -> dict:
         self.auth.require("upload")
         if self._busy(self.uploading):
             raise GoogleError("이미 저장하는 중이에요.")
@@ -257,7 +273,8 @@ class Sync:
         if not rows:
             raise GoogleError("저장할 완성 사진이 없어요.")
         job = self._new_upload(project_id, len(rows))
-        return self._start("upload", job, self._upload, rows, source, album, no_gps)
+        job["redo"] = {"project_id": project_id, "source": source, "ids": [], "remove_location": no_gps, "edge": edge}     # 건너뛴 사진을 다시 올릴 때 쓴다
+        return self._start("upload", job, self._upload, rows, source, album, no_gps, edge, again)
 
     def retry_upload(self, project_id: int) -> dict:
         self.auth.require("upload")
@@ -272,8 +289,8 @@ class Sync:
         return self._start("upload", job, self._retry, rows)
 
     def _new_upload(self, project_id: int, total: int) -> dict:
-        self.uploading = {"state": "running", "project_id": project_id, "total": total, "done": 0, "added": 0, "dup": 0,
-                          "failed": [], "bytes": 0, "album": None, "note": "", "error": None}
+        self.uploading = {"state": "running", "project_id": project_id, "total": total, "done": 0, "sent": 0, "added": 0, "dup": 0,
+                          "failed": [], "bytes": 0, "album": None, "note": "", "error": None, "redo": None}
         return self.uploading
 
     def _album(self, job: dict, album: dict, cancel) -> tuple[str | None, str | None]:
@@ -296,33 +313,38 @@ class Sync:
         job["album"] = {"title": hit["title"], "url": hit["url"]}
         return hit["id"], hit["title"]
 
-    def _key(self, r: dict, source: str, no_gps: bool) -> str:
+    def _key(self, r: dict, source: str, no_gps: bool, edge: int | None) -> str:
         """같은 결과물인지 가리는 값. 보정값이 바뀌면 다른 사진으로 친다."""
         if source == "lightroom":
             return "final:" + r["sha"]
-        v = json.dumps([r["sha"], self.studio.effective(r), no_gps, RENDER_VERSION], sort_keys=True)
+        v = json.dumps([r["sha"], self.studio.effective(r), no_gps, RENDER_VERSION, *([edge] if edge else [])], sort_keys=True)
         return "app:" + hashlib.sha256(v.encode()).hexdigest()
 
-    def _upload(self, job: dict, cancel, rows: list[dict], source: str, album: dict, no_gps: bool) -> None:
+    def _upload(self, job: dict, cancel, rows: list[dict], source: str, album: dict, no_gps: bool, edge: int | None, again: bool) -> None:
         album_id, album_title = self._album(job, album, cancel)
+        job["redo"]["album_id"] = album_id
         email, client = (self.auth.account() or {}).get("email"), self.auth.client_id
         note = lambda t: job.update(note=t)  # noqa: E731
         todo, link = [], []
         for r in rows:
-            key = self._key(r, source, no_gps)
+            key = self._key(r, source, no_gps, edge)
             old = self.store.all("SELECT * FROM google_uploads WHERE key=? AND state='done' AND account IS ? AND client IS ? ORDER BY id DESC", key, email, client)
+            if again:       # Google 포토에서 지운 사진. 아직 있다면 Google이 같은 사진으로 알아본다
+                old = []
             if any(o["album_id"] == album_id for o in old) or (old and album_id is None):
                 job["dup"] += 1
                 job["done"] += 1
+                job["sent"] += 1
+                job["redo"]["ids"].append(r["id"])
                 continue
             stem = Path(r["name"]).stem
             name = r["name"] if source == "lightroom" else f"{stem}_보정.jpg"
             # 같은 결과물의 실패 기록이 있으면 새 줄을 만들지 않고 이어서 쓴다
             self.store.run("DELETE FROM google_uploads WHERE key=? AND state='error' AND account IS ? AND client IS ?", key, email, client)
             uid = self.store.run(
-                "INSERT INTO google_uploads(project_id,photo_id,final_id,name,key,album_id,album,account,client,no_gps,state,created) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO google_uploads(project_id,photo_id,final_id,name,key,album_id,album,account,client,no_gps,edge,state,created) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 r["project_id"], r["id"] if source != "lightroom" else r["photo_id"], r["id"] if source == "lightroom" else None,
-                name, key, album_id, album_title, email, client, int(no_gps), "queued", time.time())
+                name, key, album_id, album_title, email, client, int(no_gps), None if source == "lightroom" else edge, "queued", time.time())
             row = self.store.one("SELECT * FROM google_uploads WHERE id=?", uid)
             (link.append((row, old[0])) if old else todo.append(row))
         for i in range(0, len(link), BATCH):        # 이미 올린 사진은 다시 올리지 않고 앨범에만 넣는다
@@ -330,6 +352,7 @@ class Sync:
             try:
                 self.api.add_to_album(album_id, [o["media_id"] for _, o in part], cancel, note)
                 for row, o in part:
+                    job["sent"] += 1
                     self._done(job, row, o["media_id"], o["url"])
             except GoogleError as e:
                 if e.code in ("expired", "disconnected"):
@@ -360,41 +383,81 @@ class Sync:
         p = self.store.photo(row["photo_id"])
         if not p or p["vals"] is None:
             raise GoogleError("사진이 목록에서 빠져서 다시 올릴 수 없어요.")
-        return self.studio.render_final(p, bool(row["no_gps"])), "image/jpeg"
+        return self.studio.render_final(p, bool(row["no_gps"]), row["edge"]), "image/jpeg"
 
     def _send(self, job: dict, cancel, rows: list[dict]) -> None:
-        note = lambda t: job.update(note=t)  # noqa: E731
-        ready: list[dict] = []
-        left = {r["id"] for r in rows}
+        """끝내 저장하지 못한 사진은 하나도 빠짐없이 실패로 남긴다. 그 전에 두 번까지 알아서 다시 해 본다."""
+        left = {r["id"]: r for r in rows}
         try:
-            for n, row in enumerate(rows):
-                if cancel.is_set():
-                    raise Cancelled
+            for n in range(3):
+                again: list[dict] = []
                 try:
-                    if not row["token"] or time.time() - (row["token_at"] or 0) > TOKEN_LIFE:
-                        data, mime = self._bytes(row)
-                        if not row["final_id"]:     # 다시 시도하는 사이에 보정값이 바뀌었을 수 있다
-                            row["key"] = self._key(self.store.photo(row["photo_id"]), "app", bool(row["no_gps"]))
-                        row["token"] = self.api.upload_bytes(data, mime, cancel, note)
-                        job["bytes"] += len(data)
-                        self.store.run("UPDATE google_uploads SET state='sent', key=?, token=?, token_at=? WHERE id=?", row["key"], row["token"], time.time(), row["id"])
-                    ready.append(row)
-                except (GoogleError, loader.UnsupportedImage, OSError) as e:
-                    if isinstance(e, GoogleError) and e.code in ("expired", "disconnected", "api_disabled", "network"):
+                    self._pass(job, cancel, list(left.values()), left, again if n < 2 else None)
+                except GoogleError as e:
+                    if e.code != "network" or n == 2:
                         raise
-                    left.discard(row["id"])
-                    self._fail(job, row, str(e))
-                if len(ready) == BATCH or n == len(rows) - 1 and ready:
-                    batch, ready = ready, []
-                    self._create(job, cancel, batch, left)
+                if not left:
+                    return
+                job["sent"] = job["total"] - len(left)
+                job["note"] = f"{len(left)}장이 아직 저장되지 않아서 다시 보내고 있어요"
+                if cancel.wait((3, 15)[n] * self.scale):
+                    raise Cancelled
         except BaseException as e:
+            if self._closing and isinstance(e, Cancelled):
+                raise       # 다시 켜지면 이어서 할 수 있게 그대로 둔다
             why = "저장을 멈췄어요" if isinstance(e, Cancelled) else str(e) if isinstance(e, GoogleError) else "저장하는 중에 문제가 생겼어요"
-            for r in rows:
-                if r["id"] in left:
-                    self._fail(job, r, why)
+            for r in list(left.values()):
+                self._fail(job, r, why)
             raise
+        finally:
+            job["note"] = ""
 
-    def _create(self, job: dict, cancel, batch: list[dict], left: set) -> None:
+    def _pass(self, job: dict, cancel, rows: list[dict], left: dict, again: list | None) -> None:
+        """만들기는 한 장씩, 보내기는 여러 장을 함께 한다. 앞 사진이 가는 동안 다음 사진을 만든다."""
+        turn, count, quit_ = threading.Lock(), threading.Lock(), threading.Event()
+
+        def send(row: dict) -> None:
+            if not row["token"] or time.time() - (row["token_at"] or 0) > TOKEN_LIFE:
+                with turn:      # 여기서 줄을 세워야 화면에서 확대해 보는 일이 뒤로 밀리지 않는다
+                    if cancel.is_set() or quit_.is_set():
+                        raise Cancelled
+                    data, mime = self._bytes(row)
+                    if not row["final_id"]:     # 다시 시도하는 사이에 보정값이 바뀌었을 수 있다
+                        row["key"] = self._key(self.store.photo(row["photo_id"]), "app", bool(row["no_gps"]), row["edge"])
+                row["token"], row["token_at"] = self.api.upload_bytes(data, mime, cancel, lambda t: job.update(note=t)), time.time()
+                self.store.run("UPDATE google_uploads SET state='sent', key=?, token=?, token_at=? WHERE id=?", row["key"], row["token"], row["token_at"], row["id"])
+                with count:
+                    job["bytes"] += len(data)
+            with count:
+                job["sent"] += 1
+
+        ready: list[dict] = []
+        with ThreadPoolExecutor(SENDERS, thread_name_prefix="google-put") as pool:
+            work = [pool.submit(send, r) for r in rows]
+            try:
+                for n, (row, w) in enumerate(zip(rows, work), 1):       # 앨범에 고른 차례대로 들어가게 순서를 지킨다
+                    try:
+                        w.result()
+                        ready.append(row)
+                    except (GoogleError, loader.UnsupportedImage, OSError) as e:
+                        if isinstance(e, GoogleError) and e.code in ("expired", "disconnected", "api_disabled", "network", "storage"):
+                            raise
+                        with count:
+                            job["sent"] += 1
+                        left.pop(row["id"])
+                        self._fail(job, row, str(e))
+                    if ready and (n == len(rows) or len(ready) == GROUP):
+                        if cancel.is_set():
+                            raise Cancelled
+                        batch, ready = ready, []
+                        self._create(job, cancel, batch, left, again)
+            except BaseException:
+                quit_.set()
+                for w in work:
+                    w.cancel()
+                raise       # 보내던 사진이 끝난 뒤에 빠져나간다
+
+    def _create(self, job: dict, cancel, batch: list[dict], left: dict, again: list | None) -> None:
         note = lambda t: job.update(note=t)  # noqa: E731
         groups: dict = {}
         for r in batch:
@@ -408,15 +471,21 @@ class Sync:
                     raise GoogleError("앨범을 찾을 수 없어요. Google 포토에서 지웠다면 새 앨범 이름으로 다시 저장해 주세요.", "album") from e
                 raise
             by_token = {x.get("uploadToken"): x for x in out}
-            for r in rows:
-                x = by_token.get(r["token"]) or {}
-                left.discard(r["id"])
+            for i, r in enumerate(rows):        # 답은 보낸 차례대로 온다
+                x = by_token.get(r["token"]) or (out[i] if len(out) == len(rows) and not out[i].get("uploadToken") else {})
                 item, st = x.get("mediaItem"), x.get("status") or {}
                 if item and item.get("id") and not st.get("code"):
+                    left.pop(r["id"])
                     self._done(job, r, item["id"], item.get("productUrl"))
-                else:
-                    self.store.run("UPDATE google_uploads SET token=NULL WHERE id=?", r["id"])
-                    self._fail(job, r, f"Google이 이 사진을 저장하지 못했어요. {str(st.get('message', ''))[:120]}".strip())
+                    continue
+                r["token"] = None
+                self.store.run("UPDATE google_uploads SET token=NULL WHERE id=?", r["id"])
+                full = "storage" in str(st.get("message", "")).lower()
+                if again is not None and not full:
+                    again.append(r)
+                    continue
+                left.pop(r["id"])
+                self._fail(job, r, STORAGE if full else f"Google이 이 사진을 저장하지 못했어요. {str(st.get('message', ''))[:120]}".strip())
 
     def history(self, project_id: int) -> list[dict]:
         return self.store.all("SELECT id, name, album, state, url, error, account, created, final_id IS NOT NULL AS lightroom FROM google_uploads WHERE project_id=? ORDER BY id DESC LIMIT 1000", project_id)
