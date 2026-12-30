@@ -147,6 +147,9 @@ const isAndroid = /Android/i.test(navigator.userAgent), isIOS = /iPhone|iPad|iPo
 // 네이버 글·댓글 창을 어디서 열지: app(네이버 앱) / chrome / samsung / browser(휴대폰에 맡기기)
 let openPref = localStorage.getItem('kk_open2') || (localStorage.getItem('kk_open') === 'browser' && !isAndroid ? 'browser' : 'app');
 if (openPref === 'samsung' && !isAndroid) openPref = 'browser';
+// 안드로이드 '깨비 답방' 앱 안에서 열렸으면: 네이버 글은 앱 안에서 열고, AI 댓글을 입력칸에 자동으로 넣어 줘요
+// ([등록]·공감은 사용자가 직접). 앱이 아니면 이 값은 false 이고 예전과 똑같이 동작해요.
+const APP = !!(window.KkaebiApp && typeof window.KkaebiApp.openNaver === 'function');
 let lastApproved = JSON.parse(sessionStorage.getItem('kk_last') || 'null');
 
 function setTab(t) {
@@ -162,6 +165,7 @@ if (document.body.classList.contains('app')) {
   // 네이버에서 등록하고 깨비로 돌아오면 바로 등록 확인 → 확인된 블로그는 곧장 대기열에서 빠져요
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { refresh(); checkNow(); } });
   window.addEventListener('focus', () => checkNow());
+  window.kkResume = () => { refresh(); checkNow(); };  // 앱: 네이버 화면에서 돌아왔을 때
 }
 
 let checking = false;
@@ -278,7 +282,7 @@ async function deleteRun(id, source) {
 // 고른 앱을 직접 지정해서 열어요. (안드로이드는 intent 주소에 앱 패키지를 적으면 '열기: Chrome / NAVER' 선택 창이 뜨지 않아요.
 // 그 앱이 없으면 browser_fallback_url 로 보통 주소를 열어요.)
 function naverUrl(u) {
-  if (!u || !/^https?:\/\//.test(u)) return u;
+  if (APP || !u || !/^https?:\/\//.test(u)) return u;  // 앱: 보통 주소 그대로(앱이 자기 화면에서 열어요)
   const enc = encodeURIComponent(u), rest = u.replace(/^https?:\/\//, '');
   const intent = (path, scheme, pkg) => 'intent://' + path + '#Intent;scheme=' + scheme + ';package=' + pkg + ';S.browser_fallback_url=' + enc + ';end';
   if (openPref === 'app') {
@@ -290,10 +294,10 @@ function naverUrl(u) {
   return u;
 }
 function openNaver(u) {
-  if (openPref === 'browser') window.open(u, '_blank', 'noopener'); else location.href = naverUrl(u);
+  if (APP) KkaebiApp.openNaver(u, ''); else if (openPref === 'browser') window.open(u, '_blank', 'noopener'); else location.href = naverUrl(u);
 }
 function nLink(u, attrs, ...kids) {
-  return h('a', Object.assign({href: naverUrl(u)}, openPref === 'browser' ? {target: '_blank', rel: 'noopener'} : {}, attrs || {}), ...kids);
+  return h('a', Object.assign({href: naverUrl(u)}, openPref === 'browser' && !APP ? {target: '_blank', rel: 'noopener'} : {}, attrs || {}), ...kids);
 }
 function renderReview(m, force, prev) {
   if (!S) return;
@@ -343,8 +347,8 @@ function reviewCard(i) {
   const go = async (force) => {
     const text = ta.value.trim();
     if (!text) { toast('댓글 내용이 비어 있어요'); return; }
-    try { await navigator.clipboard.writeText(text); } catch (e) {}
-    const win = (S.run.mode === '테스트' || openPref !== 'browser') ? null : window.open('about:blank', '_blank');
+    if (!APP) { try { await navigator.clipboard.writeText(text); } catch (e) {} }
+    const win = (S.run.mode === '테스트' || openPref !== 'browser' || APP) ? null : window.open('about:blank', '_blank');
     const j = await act('approve', {id: i.id, text, force: !!force});
     if (j.ok && j.test) { if (win) win.close(); toast('테스트 모드: 기록만 저장했어요(실제 등록 안 함)'); delete drafts[i.id]; refresh(); return; }
     if (!j.ok) {
@@ -355,8 +359,13 @@ function reviewCard(i) {
     }
     delete drafts[i.id];
     lastApproved = Object.assign({}, i, {comment_text: text}); sessionStorage.setItem('kk_last', JSON.stringify(lastApproved));
-    if (win) win.location.href = j.url; else location.href = naverUrl(j.url);
-    toast('📋 댓글을 복사했어요! 네이버 댓글 칸을 길게 눌러 붙여넣고 [등록]을 눌러 주세요', 6000);
+    if (APP) {
+      KkaebiApp.openNaver(j.url, text);
+      toast('✍ 댓글을 입력칸에 넣어 줄게요! [등록]이랑 공감만 눌러 주세요', 5000);
+    } else {
+      if (win) win.location.href = j.url; else location.href = naverUrl(j.url);
+      toast('📋 댓글을 복사했어요! 네이버 댓글 칸을 길게 눌러 붙여넣고 [등록]을 눌러 주세요', 6000);
+    }
     refresh();
   };
   return h('div', {cls: 'card'},
@@ -378,7 +387,7 @@ function approvedCard(i) {
     h('div', {cls: 'who'}, i.nick, h('span', {cls: 'pill approved'}, '등록 확인 대기')),
     nLink(i.mobile_url, {cls: 'title'}, '「' + i.title + '」'),
     h('div', {cls: 'final'}, i.comment_text),
-    h('div', {cls: 'msg o'}, '네이버 댓글 칸에 붙여넣고 [등록]을 누르면 몇 초 안에 자동으로 확인돼요. 깨비로 돌아오면 바로 확인해요.'),
+    h('div', {cls: 'msg o'}, (APP ? '네이버 화면에서 [등록]을 누르면' : '네이버 댓글 칸에 붙여넣고 [등록]을 누르면') + ' 몇 초 안에 자동으로 확인돼요. 깨비로 돌아오면 바로 확인해요.'),
     h('div', {cls: 'btns'},
       h('button', {onclick: async () => { try { await navigator.clipboard.writeText(i.comment_text); } catch (e) {} openNaver(i.comment_url); }}, '📋 다시 복사·열기'),
       h('button', {onclick: async () => { const j = await act('verify', {id: i.id}); if (j.done) { showDone(i); } else toast(j.msg || j.error, 4000); refresh(); }}, '✔ 등록했어요')),
@@ -444,8 +453,9 @@ async function renderSettings(m) {
       h('label', {}, '내 블로그 아이디'), F.my_blog_id,
       h('div', {cls: 'hint'}, '내 댓글을 목록에서 빼고, 이웃 글에 내 댓글이 올라왔는지 확인할 때 써요. 네이버 비밀번호는 필요 없어요(받지도 저장하지도 않아요).'),
       h('label', {cls: 'ck'}, F.test_mode, '테스트 모드 (실제 등록 없이 기록만 남기기)'),
-      h('label', {}, '댓글 창 여는 방법'), openSeg,
-      h('div', {cls: 'hint'}, '고른 앱으로 \'어느 앱으로 열까요?\' 묻지 않고 바로 열어요. 내 네이버 계정이 로그인된 앱을 골라 주세요(그래야 바로 [등록]할 수 있어요). 고른 앱이 휴대폰에 없으면 기본 브라우저로 열려요. [휴대폰에 맡기기]는 예전처럼 휴대폰이 정해요(고르는 창이 뜰 수 있어요). 이 설정은 이 휴대폰에만 저장돼요.'),
+      h('label', {}, '댓글 창 여는 방법'), APP ? h('div', {cls: 'msg o'}, '📱 깨비 앱으로 쓰는 중: 네이버 글은 앱 안에서 열리고, AI 댓글이 입력칸에 자동으로 들어가요. [등록]과 공감만 직접 눌러 주세요. (네이버 로그인은 앱 안에서 처음 한 번만)') : openSeg,
+      APP ? h('div', {cls: 'btns'}, h('button', {onclick: () => KkaebiApp.changeServer()}, '앱: 서버 주소 바꾸기')) : null,
+      APP ? null : h('div', {cls: 'hint'}, '고른 앱으로 \'어느 앱으로 열까요?\' 묻지 않고 바로 열어요. 내 네이버 계정이 로그인된 앱을 골라 주세요(그래야 바로 [등록]할 수 있어요). 고른 앱이 휴대폰에 없으면 기본 브라우저로 열려요. [휴대폰에 맡기기]는 예전처럼 휴대폰이 정해요(고르는 창이 뜰 수 있어요). 이 설정은 이 휴대폰에만 저장돼요.'),
       h('button', {cls: 'primary', onclick: save}, '저장')),
     h('div', {cls: 'card'}, h('div', {cls: 'who'}, '🤖 AI 댓글'),
       h('label', {}, 'AI API 키 ' + (j.key.set ? '(등록됨: ' + j.key.masked + ')' : '(없음)')), key,

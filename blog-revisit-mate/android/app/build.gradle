@@ -1,0 +1,43 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.kkaebi.mate'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'com.kkaebi.mate'
+        minSdk 24
+        targetSdk 35
+        versionCode 1
+        versionName '1.0'
+    }
+
+    // 앱 서명 키는 저장소에 넣지 않는다. 키 파일 경로와 비밀번호를 환경 변수로 주면 그 키로 서명하고,
+    // 없으면 보통 디버그 키로 서명한다(CI 는 빌드가 되는지만 확인).
+    def ks = System.getenv("KKAEBI_KEYSTORE")
+    signingConfigs {
+        if (ks && file(ks).exists()) {
+            kkaebi {
+                storeFile file(ks)
+                storePassword System.getenv("KKAEBI_KEYSTORE_PASS")
+                keyAlias 'kkaebi'
+                keyPassword System.getenv("KKAEBI_KEYSTORE_PASS")
+            }
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig = (ks && file(ks).exists()) ? signingConfigs.kkaebi : signingConfigs.debug
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    buildFeatures {
+        buildConfig true
+    }
+}

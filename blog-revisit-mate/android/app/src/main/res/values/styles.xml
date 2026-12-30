@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="KkaebiTheme" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:colorPrimary">#03C75A</item>
+        <item name="android:colorPrimaryDark">#03C75A</item>
+        <item name="android:colorAccent">#03C75A</item>
+        <item name="android:statusBarColor">#03C75A</item>
+        <item name="android:windowBackground">#F5F6F8</item>
+    </style>
+</resources>
