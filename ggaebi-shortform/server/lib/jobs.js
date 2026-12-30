@@ -1,6 +1,7 @@
 // 오래 걸리는 작업(분석·렌더링·내보내기)의 진행률·예상 시간·취소 관리
 import { withUsageContext } from './usage.js';
 import crypto from 'node:crypto';
+import { isNoSpaceError, noSpaceMessage, pruneCaches } from './diskspace.js';
 
 const jobs = new Map();
 const endListeners = [];
@@ -50,7 +51,11 @@ export function finishJob(job, result) {
 
 export function failJob(job, err) {
   job.status = err?.cancelled || job.controller.signal.aborted ? 'cancelled' : 'error';
-  job.error = job.status === 'cancelled' ? '사용자가 취소했어요' : (err?.message || String(err));
+  if (job.status === 'error' && isNoSpaceError(err) && !err.noSpace) {
+    // 공간이 없어서 실패했으면 바로 중간 파일 정리 (다시 누르면 될 수 있게)
+    try { pruneCaches({ busyProjects: runningProjectIds().filter((id) => id !== job.projectId) }); } catch { /* 무시 */ }
+    job.error = noSpaceMessage();
+  } else job.error = job.status === 'cancelled' ? '사용자가 취소했어요' : (err?.message || String(err));
   job.finishedAt = Date.now();
   emitEnd(job);
 }
@@ -67,6 +72,11 @@ export function getJob(id) {
   if (!j) return null;
   const { controller, ...rest } = j;
   return { ...rest, elapsedSec: Math.round(((j.finishedAt || Date.now()) - j.startedAt) / 1000) };
+}
+
+/** 지금 작업이 돌고 있는 프로젝트 id들 */
+export function runningProjectIds() {
+  return [...new Set([...jobs.values()].filter((j) => j.status === 'running').map((j) => j.projectId).filter(Boolean))];
 }
 
 export function jobsForProject(projectId) {

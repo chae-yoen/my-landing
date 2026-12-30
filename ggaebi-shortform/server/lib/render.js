@@ -284,6 +284,17 @@ async function renderVideoClip(project, scene, spec, outFile, { signal, onProgre
   });
 }
 
+/** 이번 렌더링에 쓸 장면 클립 파일과 길이 (공간 계산·정리용, 아무것도 만들지 않음) */
+export function plannedClips(project, tl, quality = 'standard') {
+  const cacheDir = path.join(projectDir(project.id), 'cache', 'clips');
+  const layout = layoutScenes(tl.scenes);
+  return tl.scenes.map((scene, i) => {
+    const item = layout.items[i];
+    const file = path.join(cacheDir, `${specHash(clipSpec(project, tl, scene, item, quality === 'high' ? 'high' : 'standard'))}.mp4`);
+    return { file, seconds: item.clipDuration, cached: fs.existsSync(file) };
+  });
+}
+
 /** 모든 장면 클립 준비 (캐시 활용). 반환: [{file, item}] */
 export async function prepareClips(project, tl, { quality = 'standard', signal, onProgress } = {}) {
   const dir = projectDir(project.id);

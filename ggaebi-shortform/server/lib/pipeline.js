@@ -12,7 +12,9 @@ import { getSettings } from './config.js';
 import { projectDir, addLog, recentMusicIds } from './store.js';
 import { analyzeVideoShots, expandVideoShots, SHOTS_VERSION } from './videoShots.js';
 import { generateTrack, recommendTracks, getTrack } from './music/library.js';
-import { prepareClips, composeFinal, VARIANTS } from './render.js';
+import { prepareClips, composeFinal, VARIANTS, plannedClips } from './render.js';
+import { ensureSpace, pruneProjectClips } from './diskspace.js';
+import { runningProjectIds } from './jobs.js';
 import { generatePostsRules } from './posts.js';
 import { runFfmpeg } from './ffmpeg.js';
 import { makeOutroBackground, aiImageAvailable } from './outroBg.js';
@@ -200,6 +202,13 @@ export async function renderStep(p, variantId = 'full', { signal, onProgress, qu
   const dir = projectDir(p.id);
   const variant = VARIANTS[variantId] || VARIANTS.full;
   const q = quality || variant.quality || getSettings().renderQuality || 'standard';
+  // 저장공간 확보: 새로 만들 장면 클립(초당 약 5MB) + 묶음·완성 영상 + 여유분. 모자라면 중간 파일부터 정리
+  const planned = plannedClips(p, p.timeline, q);
+  const newSec = planned.filter((c) => !c.cached).reduce((a, c) => a + c.seconds, 0);
+  const totalSec = p.timeline.total || planned.reduce((a, c) => a + c.seconds, 0);
+  const needed = (newSec * 5.5 + totalSec * 4 + 150) * 1024 * 1024;
+  const space = ensureSpace(needed, { busyProjects: [...runningProjectIds(), p.id], current: { dir, keep: planned.map((c) => c.file) } });
+  if (space.cleaned > 0) addLog(p, `저장공간 확보: 예전 임시 파일 ${Math.round(space.cleaned / 1048576)}MB 정리`);
   const clipsInfo = await prepareClips(p, p.timeline, { quality: q, signal, onProgress: (f) => onProgress?.(f * 0.65, '장면 클립 만드는 중') });
   const rendersDir = path.join(dir, 'renders');
   fs.mkdirSync(rendersDir, { recursive: true });
@@ -208,6 +217,8 @@ export async function renderStep(p, variantId = 'full', { signal, onProgress, qu
   const out = path.join(rendersDir, name);
   await composeFinal(p, p.timeline, clipsInfo, variantId, out, { signal, quality: q, onProgress: (f) => onProgress?.(0.65 + f * 0.35, '전환·자막·음악 합성 중') });
   const size = fs.statSync(out).size;
+  // 지금 영상에 안 쓰는 예전 장면 클립 정리 (편집·렌더링할 때마다 쌓여서 볼륨이 꽉 차던 문제)
+  try { pruneProjectClips(dir, clipsInfo.clips.map((c) => c.file)); } catch { /* 정리 실패는 렌더링 결과와 무관 */ }
   const rec = { id: `r_${stamp}_${variantId}`, variant: variantId, label: variant.label, file: path.relative(dir, out).split(path.sep).join('/'), createdAt: new Date().toISOString(), duration: p.timeline.total, size, quality: q };
   if (variant.captions) {
     // 썸네일·커버 업로드용 이미지: 커버 장면(없으면 첫 화면)을 실제 영상에서 그대로 추출

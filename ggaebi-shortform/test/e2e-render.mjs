@@ -50,6 +50,27 @@ const info = ffprobe(out);
 ok(info.width === 1080 && info.height === 1920 && info.videoCodec === 'h264' && info.audioCodec === 'aac' && Math.abs(info.duration - 20) < 0.1, `MP4 렌더링 ${info.width}x${info.height} ${info.videoCodec}/${info.audioCodec} ${info.duration}s`);
 ok(rec.coverPng && fs.existsSync(path.join(projectDir(p.id), rec.coverPng)), `썸네일용 커버 이미지 ${rec.coverPng}`);
 p.renders.push(rec);
+{
+  // 저장공간: 예전 장면 클립(10분 넘은 것)은 정리되고 지금 쓰는 클립은 남음, 공간이 모자라면 알기 쉬운 오류
+  const { pruneProjectClips, pruneCaches, ensureSpace, isNoSpaceError } = await import('../server/lib/diskspace.js');
+  const { plannedClips } = await import('../server/lib/render.js');
+  const clipDir = path.join(projectDir(p.id), 'cache', 'clips');
+  const stale = path.join(clipDir, 'old_unused.mp4');
+  fs.writeFileSync(stale, Buffer.alloc(1024));
+  const old = new Date(Date.now() - 60 * 60 * 1000);
+  fs.utimesSync(stale, old, old);
+  const cur = plannedClips(p, p.timeline, 'standard');
+  pruneProjectClips(projectDir(p.id), cur.map((c) => c.file));
+  ok(!fs.existsSync(stale) && cur.every((c) => fs.existsSync(c.file)), `안 쓰는 장면 클립 정리, 지금 클립 ${cur.length}개 유지`);
+  fs.writeFileSync(stale, Buffer.alloc(1024));
+  fs.utimesSync(stale, old, old);
+  pruneCaches({ busyProjects: [] });
+  ok(!fs.existsSync(stale), '서버 전체 임시 파일 정리');
+  let err = null;
+  try { ensureSpace(Number.MAX_SAFE_INTEGER, { busyProjects: [p.id] }); } catch (e) { err = e; }
+  ok(err && isNoSpaceError(err) && /저장공간이 부족해요/.test(err.message), `공간 부족 안내: ${err?.message.slice(0, 40)}…`);
+  ok(isNoSpaceError(new Error('영상 변환 중 오류가 났어요 (FFmpeg 코드 228): x')), 'FFmpeg 코드 228 = 저장공간 부족으로 인식');
+}
 const pkg = await buildCapcutPackage(p);
 ok(pkg.files.some((f) => /^02_장면클립\/01_/.test(f)) && pkg.files.includes('05_자막/subtitles.srt') && pkg.files.includes('timeline.json') && pkg.files.includes('04_오디오/background_music.mp3') && pkg.files.includes('08_커버/커버.png') && pkg.files.some((f) => f === '02_장면클립/01_커버.mp4') && pkg.files.some((f) => /_엔딩\.mp4$/.test(f)), `캡컷 ZIP ${pkg.name} (${(pkg.size / 1e6).toFixed(1)}MB, 파일 ${pkg.files.length}개)`);
 await postsStep(p);

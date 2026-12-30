@@ -118,6 +118,23 @@ export default function Settings() {
           </table>
         )}
         <p className="small muted">데이터 폴더: {status.dataDir} · 프로젝트 용량 {fmtBytes(status.dataSize)}</p>
+        {status.disk && (
+          <p className="small" data-testid="disk-info">
+            💾 남은 저장공간 <b>{fmtBytes(status.disk.free)}</b> / 전체 {fmtBytes(status.disk.total)}
+            {status.disk.free < 1024 * 1024 * 1024 && <span className="muted"> — 1GB 아래면 렌더링이 실패할 수 있어요</span>}{' '}
+            <button
+              className="btn small"
+              data-testid="storage-cleanup"
+              onClick={async () => {
+                const r = await api.post('/api/storage/cleanup', {});
+                reloadStatus();
+                toast(r.freed > 0 ? `렌더링 임시 파일 ${r.freedText} 정리했어요` : '정리할 임시 파일이 없어요');
+              }}
+            >
+              🧹 임시 파일 정리
+            </button>
+          </p>
+        )}
       </section>
     </div>
   );

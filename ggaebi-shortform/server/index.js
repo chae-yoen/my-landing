@@ -20,7 +20,8 @@ import { withUsageContext, usageSummary } from './lib/usage.js';
 import { prefetchBlog, scheduleMediaPrefetch, settlePrefetch } from './lib/prefetch.js';
 import { pushPublicKey, subscribePush, unsubscribePush, notifyProject } from './lib/push.js';
 import { analyzeBlogStep, analyzeMediaStep, planStep, renderStep, postsStep, verifyCaptionsStep, toneSamples, ensureNarrationAudio, buildNarrationScript, chooseMusicForProject, sceneFrameFile } from './lib/pipeline.js';
-import { runJob, getJob, cancelJob, jobsForProject, updateJob, onJobEnd } from './lib/jobs.js';
+import { runJob, getJob, cancelJob, jobsForProject, updateJob, onJobEnd, runningProjectIds } from './lib/jobs.js';
+import { diskInfo, pruneCaches, fmtMB } from './lib/diskspace.js';
 import { aiAvailable, aiOcrScreenshots, aiResearchPlace, aiResearchProduct, placeSourceNote, aiRegenerateScene, estimateCost, recentUsage, MODEL_PRICES } from './lib/ai.js';
 import {
   ensureBuiltinLibrary, libraryStatus, allTracks, getTrack, addUserTrack, updateUserTrack, deleteUserTrack, deleteGeneratedTrack, listSfx, recommendTracks,
@@ -287,6 +288,11 @@ function cleanupFiles(files) {
 }
 
 // ---------------- 상태·설정 ----------------
+// 렌더링 중간 파일 정리 (완성 영상·사진·캡컷 ZIP은 그대로)
+app.post('/api/storage/cleanup', wrap(async (req, res) => {
+  const freed = pruneCaches({ busyProjects: runningProjectIds() });
+  res.json({ freed, freedText: fmtMB(freed), disk: diskInfo() });
+}));
 app.get('/api/status', wrap(async (req, res) => {
   res.json({
     app: '깨비의 AI 숏폼 메이커',
@@ -297,6 +303,7 @@ app.get('/api/status', wrap(async (req, res) => {
     settings: getSettings(),
     dataDir: DATA_DIR,
     dataSize: dirSize(path.join(DATA_DIR, 'projects')),
+    disk: diskInfo(),
   });
 }));
 
@@ -1377,6 +1384,16 @@ if (fs.existsSync(WEB_DIST)) {
 } else {
   app.get('/', (req, res) => res.send('<meta charset="utf-8"><p>화면 파일이 아직 빌드되지 않았어요. <code>npm run build</code>를 실행해 주세요.</p>'));
 }
+
+// 켤 때와 6시간마다 렌더링 중간 파일 정리 (볼륨이 꽉 차서 렌더링이 실패하지 않게)
+const autoPrune = () => {
+  try {
+    const freed = pruneCaches({ busyProjects: runningProjectIds() });
+    if (freed > 0) console.log(`  🧹 렌더링 임시 파일 ${fmtMB(freed)} 정리`);
+  } catch (e) { console.error('[prune]', e.message); }
+};
+setTimeout(autoPrune, 30 * 1000).unref();
+setInterval(autoPrune, 6 * 60 * 60 * 1000).unref();
 
 const PORT = Number(process.env.PORT) || getSettings().port || 5178;
 const HOST = process.env.HOST || '127.0.0.1';
